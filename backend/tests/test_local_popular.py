@@ -550,6 +550,38 @@ def test_filtered_route_preserves_the_sum_of_verified_legacy_alias_views(monkeyp
     attach.assert_not_awaited()
 
 
+def test_expired_legacy_labels_keep_high_views_and_full_unique_pages_without_source_search(monkeypatch):
+    import json
+    from test_catalog_updates import Cache
+    store = Cache()
+    monkeypatch.setattr(card_metadata, 'cache', store)
+    monkeypatch.setattr(local_popular.truyenqq_service, 'cache', store)
+    for stem, number, title in [('book', 1001, 'Old top'), ('other', 1002, 'Other old')]:
+        local_popular.truyenqq_service._item({'id': str(number), 'title': title,
+            'url': f'https://truyenqqko.com/truyen-tranh/{stem}-{number}',
+            'cover_urls': ['https://example.com/cover.jpg']})
+    for key in list(store.values):
+        if key.startswith(('truyenqq:cover-hint:', 'catalog:qq-sync:')):
+            store.values.pop(key)
+    monkeypatch.setattr(manga, '_fetch_local_views_lookup', lambda db: {
+        'book': 110, 'book-1001': 5, 'other-old': 60})
+    # The second old slug had an independently verified alternate title.
+    store.values['catalog:card-metadata:v1:other-old'] = json.dumps(qq('other-1002'))
+    monkeypatch.setattr(card_metadata, 'get_many', AsyncMock(side_effect=AssertionError('No per-title source calls')))
+    monkeypatch.setattr(local_popular, 'remember_matches', lambda values: None)
+    natives = [{'slug': f'filler-{i}'} for i in range(40)] + [{'slug': 'book-1001'}, {'slug': 'other-1002'}]
+    source = AsyncMock(return_value={'data': {'items': natives, 'params': {'pagination': {
+        'totalItemsPerPage': 42, 'totalPages': 1, 'totalItems': 42}}}})
+    monkeypatch.setattr(local_popular.truyenqq_service, 'get_filtered', source)
+    async def run():
+        args = dict(limit=24, genres=[], status='', show_mature=True, hidden={}, db=EmptyDB())
+        return [(await local_popular.qq_popular(page=page, **args))['data']['items'] for page in (1, 2)]
+    first, second = asyncio.run(run())
+    assert [(row['slug'], row['views']) for row in first[:2]] == [('book-1001', 115), ('other-1002', 60)]
+    assert len(first) == 24 and len(second) == 18
+    assert len({row['slug'] for row in first + second}) == 42
+
+
 def test_unverified_old_aliases_do_not_block_a_full_page_or_trigger_bulk_search(monkeypatch):
     lookup = {"ready-1": 40, "unmapped-old-title": 100}
     monkeypatch.setattr(manga, "_fetch_local_views_lookup", lambda db: lookup)

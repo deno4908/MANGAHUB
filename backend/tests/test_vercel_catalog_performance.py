@@ -241,7 +241,8 @@ def test_qq_page_publishes_cover_aliases_in_two_nonblocking_expiry_batches(monke
             assert ttl == qq.COVER_SOURCE_SECONDS
             assert len(values) == 96
             assert all(key.startswith("truyenqq:cover-source:v1:") for key in values)
-            assert all(set(json.loads(raw)) == {"url", "cover_urls"} for raw in values.values())
+            assert all(set(json.loads(raw)) == {"url", "cover_urls", "card"} for raw in values.values())
+            assert all(json.loads(raw)['card']['name'] == 'Book' for raw in values.values())
     cache.set_many.side_effect = batch
     monkeypatch.setattr(qq, "cache", cache)
     items = [{"id": str(i + 1000), "url": f"https://truyenqqko.com/truyen-tranh/book-{i}-{i + 1000}",

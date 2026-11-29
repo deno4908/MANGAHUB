@@ -572,11 +572,20 @@ def _cover_source(value):
 
 def _store_cover_hints(hints):
     cache.set_many(hints, ttl=86400)
-    # Keep only the stable source image reference longer. Chapter/card labels
-    # retain their original expiry and normal update/invalidation behavior.
-    sources = {key.replace("truyenqq:cover-hint:", "truyenqq:cover-source:v1:", 1): json.dumps(source)
-               for key, raw in hints.items() if key.startswith("truyenqq:cover-hint:")
-               and (source := _cover_source(_decode_cached(raw)))}
+    # Preserve the verified identity with the existing last-good image reference.
+    # Otherwise older OTruyen view counters lose their QQ label after one day
+    # and disappear from popularity, despite still having a valid source URL.
+    # Fresh listing/detail labels always take precedence over this fallback.
+    sources = {}
+    for key, raw in hints.items():
+        if not key.startswith("truyenqq:cover-hint:"):
+            continue
+        hint = _decode_cached(raw)
+        source = _cover_source(hint)
+        if source:
+            if isinstance(hint.get('card'), dict):
+                source['card'] = hint['card']
+            sources[key.replace("truyenqq:cover-hint:", "truyenqq:cover-source:v1:", 1)] = json.dumps(source)
     if sources:
         cache.set_many(sources, ttl=COVER_SOURCE_SECONDS)
 
@@ -594,7 +603,7 @@ def _cached_cover_source(identifier):
         for kind in ("cover-hint:", "cover-source:v1:"):
             hint = _decode_cached(values.get(f"truyenqq:{kind}{slug}"))
             if _cover_source(hint):
-                return hint, canonical
+                return _cover_source(hint), canonical
         for kind in ("detail:", "detail-last-good:"):
             payload = _decode_cached(values.get(f"truyenqq:{kind}{slug}")) or {}
             item = (payload.get("data") or {}).get("item") or {}
@@ -639,7 +648,13 @@ async def get_category_manga(slug, page=1):
 @surface_stale_hints
 async def get_filtered(*, genres=(), page=1, sort="updated_desc", status=None, overlay_latest=True,
                        background_refresh=True, refresh_timeout=None):
-    value = await _catalog_page("discover", page=page, genres=genres, sort=sort, status=status,
+    # Home and unfiltered Latest describe the same newest-chapter collection.
+    # Share its short-lived source/HTML snapshot instead of maintaining a
+    # separate advanced-search order and fetching both paths through the relay.
+    official_latest = sort == 'updated_desc' and not genres and not status
+    method, args, options = ('collection', ('latest', page), {}) if official_latest else (
+        'discover', (), {'page': page, 'genres': genres, 'sort': sort, 'status': status})
+    value = await _catalog_page(method, *args, **options,
         background_refresh=background_refresh, refresh_timeout=refresh_timeout,
         latest_overlay={'page': page, 'genres': genres, 'status': status, 'latest_order': sort == 'updated_desc'} if overlay_latest else None)
     return value
@@ -662,17 +677,18 @@ def _cached_detail_identifier(slug, values=None):
     canonical = str(metadata.get("slug") or "")
     if metadata.get("source") == "truyenqq" and re.fullmatch(r"[a-zA-Z0-9]+(?:-+[a-zA-Z0-9]+)*-\d+", canonical):
         return canonical
-    hint_key = f"truyenqq:cover-hint:{slug}"
-    hint = _json_cached(hint_key) if values is None else _decode_cached(values.get(hint_key))
-    if isinstance(hint, dict) and isinstance(hint.get("url"), str):
-        try:
-            stem, identifier, chapter = identity(hint["url"])
-            canonical = f"{stem}-{identifier}"
-            title = str((hint.get("card") or {}).get("name") or "")
-            if chapter is None and (slug in {stem, canonical, identifier} or (title and normalized(title) == normalized(slug))):
-                return canonical
-        except ValueError:
-            pass
+    for prefix in ('truyenqq:cover-hint:', 'truyenqq:cover-source:v1:'):
+        hint_key = prefix + slug
+        hint = _json_cached(hint_key) if values is None else _decode_cached(values.get(hint_key))
+        if isinstance(hint, dict) and isinstance(hint.get("url"), str):
+            try:
+                stem, identifier, chapter = identity(hint["url"])
+                canonical = f"{stem}-{identifier}"
+                title = str((hint.get("card") or {}).get("name") or "")
+                if chapter is None and (slug in {stem, canonical, identifier} or (title and normalized(title) == normalized(slug))):
+                    return canonical
+            except ValueError:
+                pass
     return slug
 
 
@@ -743,7 +759,8 @@ async def get_manga_detail(slug):
     legacy = not re.fullmatch(r"[a-zA-Z0-9]+(?:-+[a-zA-Z0-9]+)*-\d+", slug)
     keys = [fresh_key, stale_key, retry_key, 'truyenqq:list:truyen-moi:1']
     if legacy:
-        keys += [f'truyenqq:cover-hint:{slug}', f'catalog:card-metadata:v1:{slug}']
+        from fastapi_app.services.card_metadata import metadata_keys
+        keys += metadata_keys(slug)
     values = await asyncio.to_thread(cache.get_many, keys)
     cached, stale = _decode_cached(values.get(fresh_key)), _decode_cached(values.get(stale_key))
     identifier = _cached_detail_identifier(slug, values) if legacy else slug

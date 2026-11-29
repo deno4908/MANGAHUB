@@ -85,6 +85,62 @@ def test_native_qq_card_warms_legacy_alias_without_chapter_crawl(memory, monkeyp
     source.assert_not_awaited()
 
 
+def test_verified_legacy_ranking_survives_expired_short_card_labels(memory, monkeypatch):
+    from fastapi_app.services import local_popular
+    native = qq._item(native_qq())
+    for key in list(memory):
+        if key.startswith(('truyenqq:cover-hint:', 'catalog:qq-sync:')):
+            memory.pop(key)
+    source = AsyncMock(side_effect=AssertionError('No source call for an already verified alias'))
+    monkeypatch.setattr(qq, 'run_live', source)
+    labels = local_popular._cached_labels([LEGACY, native['slug']])
+    assert labels[LEGACY]['slug'] == labels[native['slug']]['slug'] == native['slug']
+    assert labels[LEGACY]['title'] == TITLE
+    assert labels[LEGACY]['genres'] == ['Romance']
+    assert (asyncio.run(cards.get_many([LEGACY])))[LEGACY] == labels[LEGACY]
+    source.assert_not_awaited()
+
+
+def test_long_lived_qq_label_cannot_override_confirmed_missing_or_other_identity(memory):
+    qq._item(native_qq())
+    hint = 'truyenqq:cover-hint:' + LEGACY
+    memory.pop(hint)
+    memory['catalog:qq-sync:v1:' + LEGACY] = 'missing'
+    assert cards.cached_metadata(LEGACY) is None
+    memory.pop('catalog:qq-sync:v1:' + LEGACY)
+    source = 'truyenqq:cover-source:v1:' + LEGACY
+    saved = json.loads(memory[source])
+    saved['card']['slug'] = 'unrelated-book-456'
+    memory[source] = json.dumps(saved)
+    assert cards.cached_metadata(LEGACY) is None
+
+
+def test_last_good_legacy_detail_uses_canonical_qq_identity_for_ranking(memory):
+    canonical = LEGACY + '-18078'
+    memory['truyenqq:detail-last-good:' + LEGACY] = json.dumps({'data': {'item': {
+        'source': 'truyenqq', 'slug': LEGACY, 'source_slug': canonical,
+        'name': TITLE, 'category': [{'name': 'Romance'}]}}})
+    label = cards.cached_metadata(LEGACY)
+    assert label['slug'] == canonical
+    assert label['title'] == TITLE
+
+
+def test_existing_cover_reference_alone_still_avoids_resolving_an_old_title_again(memory):
+    canonical = LEGACY + '-18078'
+    memory['truyenqq:cover-source:v1:' + LEGACY] = json.dumps({
+        'url': 'https://truyenqqko.com/truyen-tranh/' + canonical,
+        'cover_urls': ['https://example.com/cover.jpg']})
+    assert qq._cached_detail_identifier(LEGACY, memory) == canonical
+
+
+def test_previously_verified_alternate_title_keeps_its_qq_ranking_label(memory):
+    memory['truyenqq:cover-source:v1:ookami-to-koushinryou'] = json.dumps({
+        'url': 'https://truyenqqko.com/truyen-tranh/spice-and-wolf-123',
+        'cover_urls': ['https://example.com/cover.jpg'],
+        'card': {'slug': 'spice-and-wolf-123', 'name': 'Spice and Wolf', 'category': []}})
+    assert cards.cached_metadata('ookami-to-koushinryou')['slug'] == 'spice-and-wolf-123'
+
+
 def test_uncached_legacy_qq_uses_basic_and_reuses_authoritative_title(memory, monkeypatch):
     source = AsyncMock(return_value=native_qq())
     monkeypatch.setattr(qq, "run_live", source)

@@ -39,6 +39,31 @@ def source_page():
         'page': 3, 'total_pages': 8, 'fetched_at': '2026-11-02T00:00:00+00:00'}
 
 
+def test_unfiltered_latest_browse_and_home_share_the_official_listing(stored, monkeypatch):
+    async def run():
+        # Browse must not retain its own advanced-search snapshot after Home
+        # has already fetched the official newest-chapter collection.
+        home = await qq.get_list(page=1)
+        browse = await qq.get_filtered(page=1, genres=[], status=None, sort='updated_desc', overlay_latest=False)
+        assert browse['data']['items'] == home['data']['items']
+        qq.run_live.assert_awaited_once_with('collection', 'latest', 1)
+        page_two = await qq.get_filtered(page=2, genres=(), status='', sort='updated_desc', overlay_latest=False)
+        assert page_two['data']['items']
+        assert qq.run_live.await_count == 2
+        assert qq.run_live.call_args.args == ('collection', 'latest', 2)
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize('options', [
+    {'genres': ['action'], 'sort': 'updated_desc', 'status': None},
+    {'genres': [], 'sort': 'updated_desc', 'status': 'completed'},
+    {'genres': [], 'sort': 'views_desc', 'status': None},
+])
+def test_filtered_and_popular_browse_keep_the_source_filter_endpoint(stored, options):
+    asyncio.run(qq.get_filtered(page=2, overlay_latest=False, **options))
+    qq.run_live.assert_awaited_once_with('discover', page=2, **options)
+
+
 @pytest.fixture
 def stored(monkeypatch):
     store = CountedCache()

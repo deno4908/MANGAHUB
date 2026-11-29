@@ -56,19 +56,24 @@ def _read(key, values=None):
 
 
 def _from_qq(item):
-    return {"id": item["slug"], "slug": item["slug"], "source": "truyenqq",
+    canonical = item.get('source_slug') or item['slug']
+    return {"id": canonical, "slug": canonical, "source": "truyenqq",
             "title": item.get("name", ""), "cover_url": item.get("cover_url", ""),
-            "genres": [genre["name"] for genre in item.get("category", [])],
-            "tags": [genre["slug"] for genre in item.get("category", [])],
-            "status": item.get("status", "ongoing"), "chapters_latest": item.get("chaptersLatest", [])}
+            "genres": [genre["name"] for genre in item.get("category", []) if genre.get('name')],
+            "tags": [genre["slug"] for genre in item.get("category", []) if genre.get('slug')],
+            "status": item.get("status", "ongoing"), "chapters_latest": item.get("chaptersLatest", []),
+            "content_rating": item.get("content_rating", "")}
 
 
 def metadata_keys(identifier):
     return [f"truyenqq:cover-hint:{identifier}", f"truyenqq:detail:{identifier}",
-            f"catalog:card-metadata:v1:{identifier}", f"catalog:qq-sync:v1:{identifier}"]
+            f"catalog:card-metadata:v1:{identifier}", f"catalog:qq-sync:v1:{identifier}",
+            f"truyenqq:cover-source:v1:{identifier}", f"truyenqq:detail-last-good:{identifier}"]
 
 
 def cached_metadata(identifier, values=None):
+    if values is None:
+        values = cache.get_many(metadata_keys(identifier))
     hint = _read(f"truyenqq:cover-hint:{identifier}", values) or {}
     item = hint.get("card")
     if not item:
@@ -76,7 +81,31 @@ def cached_metadata(identifier, values=None):
         item = detail.get("data", {}).get("item")
     if isinstance(item, dict) and item.get("name") and item.get("slug"):
         return _from_qq(item)
-    return _read(f"catalog:card-metadata:v1:{identifier}", values)
+    status_key = f"catalog:qq-sync:v1:{identifier}"
+    if values.get(status_key) == 'missing':
+        return None  # A confirmed removal wins over last-good public labels.
+    existing = _read(f"catalog:card-metadata:v1:{identifier}", values)
+    if existing:
+        return existing
+    detail = _read(f"truyenqq:detail-last-good:{identifier}", values) or {}
+    item = (detail.get('data') or {}).get('item') or {}
+    if item.get('source') == 'truyenqq' and item.get('name') and item.get('slug'):
+        return _from_qq(item)
+    hint = _read(f"truyenqq:cover-source:v1:{identifier}", values) or {}
+    item = hint.get('card')
+    if not isinstance(item, dict) or not item.get('name'):
+        return None
+    try:
+        stem, number, chapter = qq.identity(hint['url'])
+        canonical = f'{stem}-{number}'
+        # This exact alias-to-URL binding was stored by a successful QQ read,
+        # including alternate titles whose old OTruyen slug differs from QQ.
+        # Validate the card against that URL; never infer a numeric suffix.
+        if chapter is None and item.get('slug') == canonical:
+            return _from_qq(item)
+    except (ValueError, TypeError, KeyError):
+        pass
+    return None
 
 
 @coalesce_reads(scope=qq._source_read_scope)
@@ -106,7 +135,7 @@ async def _qq_metadata(identifier, title=None, *, source_timeout=None):
                          if valid_title
                          else await qq.run_live("basic", identifier))
                 item = _from_qq(await asyncio.to_thread(qq._item, value))
-                await asyncio.to_thread(cache.set, f"catalog:card-metadata:v1:{identifier}", json.dumps(item), ttl=3600)
+                await asyncio.to_thread(cache.set, f"catalog:card-metadata:v1:{identifier}", json.dumps(item), ttl=qq.COVER_SOURCE_SECONDS)
                 return item
             except HTTPException as error:
                 if error.status_code == 404:
