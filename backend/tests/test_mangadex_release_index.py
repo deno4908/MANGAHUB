@@ -1,8 +1,10 @@
 import asyncio
 import copy
+import gc
 import json
 import time
 import uuid
+import weakref
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, Mock
 
@@ -89,6 +91,45 @@ def test_refresh_index_codec_cannot_hold_a_ready_reader_image(store, monkeypatch
 
 def ids(result):
     return [item["slug"] for item in result["data"]["items"]]
+
+
+def test_browse_sort_cache_does_not_pin_full_catalogs_from_retired_versions(store):
+    class ObservedRow(dict):
+        pass
+
+    references = []
+    for version in range(8):
+        rows = [ObservedRow(chapter(n)) for n in range(1, 61)]
+        value = state(rows)
+        references.append(weakref.ref(rows[0]))
+        result = index._select_page(value, 1, 24, {'safe'}, set(), set(), [], '',
+                                    'latest', None, 0, {}, None)
+        assert result[1:3] == (60, 1)
+        assert [index.manga_relation(row)['id'] for row in result[0]] == [mid(n) for n in range(60, 36, -1)]
+        del rows, value, result
+
+    # Only the two prepared versions may retain full metadata. Older sorted
+    # lists must keep lightweight IDs; shared snapshots can be reopened later.
+    gc.collect()
+    assert all(reference() is None for reference in references[:-2]), (
+        'Changing catalog versions retained full old catalogs in the sort cache')
+    assert all(reference() is not None for reference in references[-2:])
+
+
+def test_sorted_page_cache_rehydrates_rows_from_the_current_snapshot_without_refiltering(store, monkeypatch):
+    value = state([chapter(n) for n in range(1, 61)])
+    options = (2, 24, {'safe'}, set(), set(), [], '', 'latest', None, 0, {}, None)
+    first = index._select_page(value, *options)
+    # A different worker/disk read can materialize a separate object graph for
+    # the same immutable version. Cached order must not retain the prior graph.
+    reloaded = copy.deepcopy(value)
+    sorter = Mock(side_effect=AssertionError('Warm pagination filtered the full catalog again'))
+    monkeypatch.setattr(index, '_filter_and_sort', sorter)
+    second = index._select_page(reloaded, *options)
+    assert second == first
+    relation = index.manga_relation(second[0][0])
+    assert relation is index.manga_relation(reloaded['rows'][relation['id']])
+    sorter.assert_not_called()
 
 
 def test_full_pages_are_unique_and_never_rescan_chapters_on_deep_links(store, monkeypatch):

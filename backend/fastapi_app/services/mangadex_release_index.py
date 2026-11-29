@@ -285,8 +285,12 @@ def _select_page(state, page, limit, ratings, excluded, tags, statuses, keyword,
     with _selection_lock:
         selected = _selections.get(key)
         if selected is None:
-            selected = _filter_and_sort(state, ratings, excluded, tags, statuses, keyword, sort,
-                                        year, min_rating, statistics, original_languages)
+            # Keep only the immutable order. Retaining row objects here pins
+            # whole retired catalog versions (including all title/tag metadata)
+            # long after the two prepared versions and local snapshots expire.
+            selected = tuple(manga_relation(row)["id"] for row in _filter_and_sort(
+                state, ratings, excluded, tags, statuses, keyword, sort,
+                year, min_rating, statistics, original_languages))
             _selections[key] = selected
             while len(_selections) > 64:
                 _selections.popitem(last=False)
@@ -294,8 +298,8 @@ def _select_page(state, page, limit, ratings, excluded, tags, statuses, keyword,
             _selections.move_to_end(key)
     total = len(selected)
     page = min(max(1, page), max(1, (total + limit - 1) // limit))
-    return [{**row, "browse_statistics": statistics.get(manga_relation(row)["id"], {})}
-            for row in selected[(page - 1) * limit:page * limit]], total, page, state["version"]
+    return [{**state["rows"][mid], "browse_statistics": statistics.get(mid, {})}
+            for mid in selected[(page - 1) * limit:page * limit]], total, page, state["version"]
 
 
 def _filter_and_sort(state, ratings, excluded, tags, statuses, keyword, sort, year, min_rating,
