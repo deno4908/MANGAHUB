@@ -1,0 +1,39 @@
+name: Verify shared discovery catalog
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'backend/fastapi_app/services/mixed_*.py'
+      - 'backend/tests/test_mixed_*.py'
+      - 'src/pages/*BrowseManga*'
+      - 'src/hooks/useMixedBrowsePrefetch*'
+      - 'src/lib/mixedBrowse.ts'
+      - 'src/components/manga/BrowseSourceTabs*'
+      - '.github/workflows/verify-mixed-catalog.yml'
+permissions:
+  contents: read
+jobs:
+  shared-catalog:
+    runs-on: ubuntu-latest
+    env:
+      FLASK_SECRET_KEY: ci-only-not-a-production-secret
+      JWT_SECRET_KEY: ci-only-not-a-production-secret
+      FLASK_DEBUG: 'true'
+      FRONTEND_URL: http://localhost:8080
+      SECURITY_REQUIRE_REDIS: 'false'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: backend/requirements*.txt
+      - run: npm ci --no-audit --no-fund
+      - run: python -m pip install -r backend/requirements-test.txt
+      - run: npx vitest run src/hooks/useMixedBrowsePrefetch.test.tsx src/pages/MixedBrowseManga.test.tsx src/components/manga/BrowseSourceTabs.test.tsx src/pages/BrowseManga.ranking.test.tsx src/pages/BrowseManga.genres.test.tsx
+      - run: python -m pytest tests/test_mixed_catalog.py tests/test_mixed_browse.py -q
+        working-directory: backend

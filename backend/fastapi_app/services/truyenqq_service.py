@@ -275,6 +275,13 @@ def _item(value: dict, observed=None, *, cover_hints=None) -> dict:
 
 
 def _page(value: dict) -> dict:
+    # Observe the same verified response, without another source/Worker read.
+    # A disposable public index must never make the existing source fail.
+    try:
+        from fastapi_app.services.mixed_browse import observe_qq
+        observe_qq(value)
+    except Exception as error:
+        logger.debug('Mixed QQ observation deferred (%s)', type(error).__name__)
     cover_hints = {}
     items = [_item(item, value.get("fetched_at"), cover_hints=cover_hints) for item in value.get("items", [])]
     _store_cover_hints(cover_hints)

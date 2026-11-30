@@ -6358,6 +6358,32 @@ async def _indexed_mangadex_browse(**options):
         return _mangadex_unavailable_response()
 
 
+@router.get("/browse-all")
+async def browse_all(
+    page: int = Query(1, ge=1), limit: int = Query(24, ge=1, le=24),
+    sort: str = Query("popular", pattern="^(latest|popular|rating|alphabetical)$"),
+    genre_slugs: str = Query("", max_length=2000), status: str = Query("", pattern="^(|ongoing|completed|hiatus|cancelled)$"),
+    keyword: str = Query("", max_length=200),
+    year: int | None = Query(None, ge=1000, le=3000), min_rating: float = Query(0, ge=0, le=5),
+    show_mature: bool = Query(False), feed_snapshot: str = Query("", max_length=64),
+    db=Depends(get_supabase_public),
+):
+    from fastapi_app.services import mixed_browse
+    from fastapi_app.services.mixed_catalog_store import CatalogPreparing
+    from sqlite3 import Error as CatalogStorageError
+    try:
+        return await mixed_browse.page(db=db, hidden=await _get_hidden_slugs(db), page=page, limit=limit,
+            sort=sort, genres=[value for value in genre_slugs.split(',') if value.strip()],
+            status=status, keyword=keyword, year=year, min_rating=min_rating, mature=show_mature,
+            snapshot=feed_snapshot)
+    except CatalogPreparing:
+        return JSONResponse(status_code=202, content={'data': {'items': [], 'index_pending': True}},
+            headers={'Cache-Control': 'no-store', 'Retry-After': '5'})
+    except (RuntimeError, OSError, asyncio.TimeoutError, CatalogStorageError) as error:
+        logger.warning('Mixed catalog unavailable (%s)', type(error).__name__)
+        raise HTTPException(status_code=503, detail='Chưa tải được danh sách truyện. Vui lòng thử lại.')
+
+
 @router.get("/mangadex/browse")
 async def mangadex_browse(
     page: int = Query(1, ge=1), limit: int = Query(24, ge=1, le=24),

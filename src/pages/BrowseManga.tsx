@@ -24,6 +24,8 @@ import { MangaGridSkeleton } from '@/components/manga/Skeletons';
 import { SlidersHorizontal, X, BookOpen, Loader2, Tags, ArrowRight } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import type { Manga, SortOption } from '@/types/manga';
+import BrowseSourceTabs, { type BrowseSource } from '@/components/manga/BrowseSourceTabs';
+import MixedBrowseManga from './MixedBrowseManga';
 
 const normalizeTag = (value: string) =>
   (value || '')
@@ -1613,7 +1615,7 @@ const getNextMangaDexDemandLimit = (
   );
 };
 
-const BrowseManga = () => {
+const SingleSourceBrowseManga = () => {
   const { filters, setFilter } = useMangaStore();
   const isLoggedIn = useUserStore((s) => s.isLoggedIn);
   const authUser = useUserStore((s) => s.user);
@@ -1714,7 +1716,7 @@ const BrowseManga = () => {
   const categoriesQuery = useCategories(isMangaDexSourceTab ? 'mangadex' : 'all');
   const categories = categoriesQuery.data || [];
 
-  const setBrowseSource = (nextSource: BrowseSourceTab) => {
+  const setBrowseSource = (nextSource: BrowseSource) => {
     if (nextSource === activeSource) return;
 
     const nextParams = new URLSearchParams(searchParams);
@@ -1723,8 +1725,9 @@ const BrowseManga = () => {
     } else {
       nextParams.set('source', nextSource);
     }
-    applyBrowseFiltersToSearchParams(nextParams, nextSource, filters);
-    const rememberedPage = getRememberedBrowsePage(buildBrowsePageMemoryKey(nextSource, filters));
+    applyBrowseFiltersToSearchParams(nextParams, nextSource === 'all' ? 'truyenqq' : nextSource, filters);
+    const rememberedPage = nextSource === 'all' ? 1 : getRememberedBrowsePage(buildBrowsePageMemoryKey(nextSource, filters));
+    if (nextSource === 'all' && filters.search) nextParams.set('q', filters.search);
     if (rememberedPage > 1) {
       nextParams.set('page', String(rememberedPage));
     } else {
@@ -5364,28 +5367,7 @@ const BrowseManga = () => {
         </button>
       </div>
 
-      <div className="mb-6 flex items-center gap-2">
-        <button
-          onClick={() => setBrowseSource('truyenqq')}
-          className={`px-3 py-1.5 rounded-lg text-sm font-semibold transition-all ${
-            isOTruyenSourceTab
-              ? 'bg-primary text-primary-foreground comic-shadow'
-              : 'bg-secondary text-muted-foreground hover:text-foreground border border-border/50'
-          }`}
-        >
-          TruyenQQ
-        </button>
-        <button
-          onClick={() => setBrowseSource('mangadex')}
-          className={`px-3 py-1.5 rounded-lg text-sm font-semibold transition-all ${
-            isMangaDexSourceTab
-              ? 'bg-primary text-primary-foreground comic-shadow'
-              : 'bg-secondary text-muted-foreground hover:text-foreground border border-border/50'
-          }`}
-        >
-          MangaDex
-        </button>
-      </div>
+      <BrowseSourceTabs active={activeSource} onChange={setBrowseSource} />
 
       <div className="flex gap-8">
         <div className="hidden lg:block w-64 shrink-0">
@@ -5534,6 +5516,11 @@ const BrowseManga = () => {
       </div>
     </div>
   );
+};
+
+const BrowseManga = () => {
+  const [params] = useSearchParams();
+  return params.get('source') === 'all' ? <MixedBrowseManga /> : <SingleSourceBrowseManga />;
 };
 
 export default BrowseManga;

@@ -1,0 +1,68 @@
+import asyncio
+from types import SimpleNamespace
+from unittest.mock import Mock, AsyncMock
+
+from fastapi_app.services import mixed_browse as browse, truyenqq_service as qq, mangadex_service as mdx
+from fastapi_app.services.mixed_catalog_store import CatalogStore
+
+ID = '11111111-1111-4111-8111-111111111111'
+
+
+def test_shared_statistics_merge_verified_old_aliases_and_deduplicate_ratings_per_user(monkeypatch, tmp_path):
+    target = CatalogStore(tmp_path / 'public.sqlite3')
+    target.replace_source('truyenqq', [{'id': 'new-123', 'title': 'Title', 'aliases': ['old-name']}], 'qq')
+    target.replace_source('mangadex', [{'id': ID, 'title': 'Other', 'aliases': ['mdx-' + ID]}], 'mdx')
+    monkeypatch.setattr(browse, 'store', lambda: target)
+    data = {'manga_views': [{'manga_slug': 'old-name', 'views': 8}, {'manga_slug': 'new-123', 'views': 2},
+            {'manga_slug': ID, 'views': 4}],
+        'ratings': [{'manga_slug': 'old-name', 'user_id': 'u', 'score': 1, 'updated_at': '2026-01-01'},
+            {'manga_slug': 'new-123', 'user_id': 'u', 'score': 5, 'updated_at': '2026-01-02'}]}
+    class Query:
+        def __init__(self, table): self.table = table
+        def select(self, fields): return self
+        def order(self, field): return self
+        def range(self, start, end): return self
+        def execute(self): return SimpleNamespace(data=data[self.table])
+    browse.refresh_statistics(SimpleNamespace(table=Query))
+    values = target.page(mature=True)['items']
+    assert [(row['id'], row['views'], row['rating_average'], row['rating_count']) for row in values] == [
+        ('new-123', 10, 5, 1), (ID, 4, 0, 0)]
+    with target.connection() as db:
+        public = ''.join(row[0] for row in db.execute('SELECT payload FROM cards'))
+        assert 'user_id' not in public and 'updated_at' not in public
+
+
+def test_combined_page_hydrates_only_visible_cards_without_fetching_source_or_images(monkeypatch, tmp_path):
+    target = CatalogStore(tmp_path / 'public.sqlite3')
+    raw = {'id': '123', 'slug': 'sample', 'url': 'https://truyenqqko.com/truyen-tranh/sample-123',
+        'title': 'QQ sample', 'genres': ['Action'], 'status': 'Đang Cập Nhật',
+        'updated_at': '2 Phút Trước', 'cover_urls': ['https://i.hinhhinh.com/sample.jpg'],
+        'latest_chapter': {'number': '5'}}
+    row = {'id': 'chapter-id', 'attributes': {'chapter': '2', 'translatedLanguage': 'vi', 'readableAt': '2026-11-30T01:00:00Z'},
+        'relationships': [{'type': 'manga', 'id': ID, 'attributes': {'title': {'vi': 'MDX sample'},
+            'status': 'ongoing', 'contentRating': 'safe', 'year': 2026,
+            'tags': [{'attributes': {'name': {'en': 'Action'}}}]}}]}
+    target.replace_source('truyenqq', [browse.qq_card(raw, '2026-11-30T01:01:00+00:00')], 'qq')
+    target.replace_source('mangadex', [browse.mdx_card(row)], 'mdx')
+    target.replace_statistics([], 'known-empty')
+    monkeypatch.setattr(browse, 'store', lambda: target)
+    monkeypatch.setattr(browse, 'sync_mangadex', lambda: None)
+    monkeypatch.setattr(browse, '_next_stats', float('inf'))
+    monkeypatch.setattr(browse, '_refresh_qq_on_demand', lambda: None)
+    hint = Mock()
+    monkeypatch.setattr(qq, '_store_cover_hints', hint)
+    network = AsyncMock(side_effect=AssertionError('No source/image fetch in pagination'))
+    monkeypatch.setattr(mdx, '_request_json', network)
+    result = asyncio.run(browse.page(db=None, hidden={}, genres=['action'], sort='latest'))
+    assert [item['name'] for item in result['data']['items']] == ['MDX sample', 'QQ sample']
+    assert result['data']['items'][0]['cover_url'] == '/api/manga/mangadex-cover/' + ID
+    assert result['data']['items'][0]['chaptersLatest'][0]['translated_language'] == 'vi'
+    assert hint.call_count == 1 and 'truyenqq:cover-hint:sample-123' in hint.call_args.args[0]
+    network.assert_not_called()
+    hidden = asyncio.run(browse.page(db=None, hidden={'sample': 'hidden'}, genres=['action'], sort='latest'))
+    assert [item['name'] for item in hidden['data']['items']] == ['MDX sample']
+
+
+def test_genres_mean_the_same_thing_on_both_sources():
+    assert browse.genre_groups(['isekai']) == browse.genre_groups(['xuyen-khong'])
+    assert browse.genre_groups(['reincarnation']) != browse.genre_groups(['isekai'])

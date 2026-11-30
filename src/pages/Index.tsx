@@ -1,3 +1,5 @@
+import { useMixedBrowsePrefetch } from '@/hooks/useMixedBrowsePrefetch';
+import { mixedFilters } from '@/lib/mixedBrowse';
 import { useMemo, useEffect, useState, useCallback } from 'react';
 import { motion } from 'framer-motion';
 import { Link } from 'react-router-dom';
@@ -1003,6 +1005,7 @@ const Index = () => {
   // stable instead of flashing the initial skeleton on every recovery attempt.
   const hasHomepageLoadFailed = isHomepageError || (!data && homepageErrorCount > 0);
   const isHomepageCoreReady = !isInitialMergedLoading || hasHomepageLoadFailed;
+  useMixedBrowsePrefetch(Boolean(data) && !isHomepageFetching && !hasHomepageLoadFailed, mixedFilters(), showMatureContent, [1, 2]);
   const homeBannerData = data?.mangadex;
   const isHomeBannerError = (data?.unavailableSources.includes('mangadex') && !homeBannerData?.items.length)
     || (hasHomepageLoadFailed && !data);

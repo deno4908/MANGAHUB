@@ -1238,6 +1238,17 @@ export const mangaApi = {
   },
   getCombinedList: (type = "truyen-moi", page = 1, maxChapters = 120) =>
     publicApi<any>(`/api/manga/list-combined/${type}?page=${page}&max_chapters=${maxChapters}`),
+  getMixedBrowse: (options: {
+    page: number; sort: string; genreSlugs: string[]; status?: string; year?: number | null;
+    minRating: number; keyword: string; showMature: boolean; snapshot?: string; signal?: AbortSignal;
+  }) => {
+    const query = new URLSearchParams({ page: String(options.page), limit: '24', sort: options.sort,
+      genre_slugs: options.genreSlugs.join(','), status: options.status || '', keyword: options.keyword,
+      min_rating: String(options.minRating), show_mature: String(options.showMature),
+      feed_snapshot: options.snapshot || '' });
+    if (options.year) query.set('year', String(options.year));
+    return publicApi<any>(`/api/manga/browse-all?${query}`, { signal: options.signal, timeoutMs: 12_000, skipAuth: true });
+  },
   getCategories: () => publicApi<any>("/api/manga/categories"),
   getCategoryManga: (slug: string, page = 1) =>
     publicApi<any>(`/api/manga/category/${slug}?page=${page}`),

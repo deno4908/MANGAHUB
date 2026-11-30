@@ -1,0 +1,60 @@
+import { act, cleanup, renderHook } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { ReactNode } from 'react';
+import { mangaApi } from '@/lib/api';
+import { mixedBrowseOptions, mixedFilters } from '@/lib/mixedBrowse';
+import { useMixedBrowsePrefetch } from './useMixedBrowsePrefetch';
+
+let client: QueryClient;
+beforeEach(() => {
+  vi.useFakeTimers();
+  client = new QueryClient();
+  Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' });
+  Object.defineProperty(navigator, 'connection', { configurable: true, value: { saveData: false, effectiveType: '4g' } });
+  Object.defineProperty(navigator, 'hardwareConcurrency', { configurable: true, value: 8 });
+  vi.spyOn(mangaApi, 'getMixedBrowse').mockResolvedValue({ data: { feed_snapshot: 'both-sources', items: [],
+    params: { pagination: { currentPage: 1, totalItemsPerPage: 24, totalItems: 0 } } } });
+});
+afterEach(() => { cleanup(); client.clear(); vi.useRealTimers(); vi.restoreAllMocks(); });
+const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>;
+
+it('waits until Home is ready and warms at most two JSON pages sequentially, reusing cache on navigation', async () => {
+  const hook = renderHook(({ ready }) => useMixedBrowsePrefetch(ready, mixedFilters(), false, [1, 2, 3, 4]),
+    { wrapper, initialProps: { ready: false } });
+  await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
+  expect(mangaApi.getMixedBrowse).not.toHaveBeenCalled();
+  hook.rerender({ ready: true });
+  await act(async () => { await vi.advanceTimersByTimeAsync(3499); });
+  expect(mangaApi.getMixedBrowse).not.toHaveBeenCalled();
+  await act(async () => { await vi.advanceTimersByTimeAsync(15001); });
+  expect(mangaApi.getMixedBrowse).toHaveBeenCalledTimes(2);
+  expect(mangaApi.getMixedBrowse).toHaveBeenLastCalledWith(expect.objectContaining({ page: 2, snapshot: 'both-sources' }));
+  await client.fetchQuery(mixedBrowseOptions(client, mixedFilters(), false, 1));
+  expect(mangaApi.getMixedBrowse).toHaveBeenCalledTimes(2);
+});
+
+it.each([{ saveData: true, effectiveType: '4g' }, { saveData: false, effectiveType: '2g' }])('does not spend background requests on a constrained connection %j', async connection => {
+  Object.defineProperty(navigator, 'connection', { configurable: true, value: connection });
+  renderHook(() => useMixedBrowsePrefetch(true, mixedFilters(), false, [1, 2]), { wrapper });
+  await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
+  expect(mangaApi.getMixedBrowse).not.toHaveBeenCalled();
+});
+
+it('does not start background work while foreground requests are pending', async () => {
+  vi.spyOn(client, 'isFetching').mockReturnValue(1);
+  renderHook(() => useMixedBrowsePrefetch(true, mixedFilters(), false, [1, 2]), { wrapper });
+  await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
+  expect(mangaApi.getMixedBrowse).not.toHaveBeenCalled();
+});
+
+it('does not start work in a hidden tab or after leaving Home', async () => {
+  const hook = renderHook(() => useMixedBrowsePrefetch(true, mixedFilters(), false, [1, 2]), { wrapper });
+  hook.unmount();
+  await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
+  expect(mangaApi.getMixedBrowse).not.toHaveBeenCalled();
+  Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
+  renderHook(() => useMixedBrowsePrefetch(true, mixedFilters(), false, [1, 2]), { wrapper });
+  await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
+  expect(mangaApi.getMixedBrowse).not.toHaveBeenCalled();
+});

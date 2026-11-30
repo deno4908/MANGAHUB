@@ -25,7 +25,7 @@ Repository: [deno4908/MANGAHUB](https://github.com/deno4908/MANGAHUB). Website t
 
 | Nhóm | Các chức năng có trong mã nguồn |
 | --- | --- |
-| Khám phá truyện | Trang chủ, banner, mới cập nhật, phổ biến, đánh giá cao; chọn nguồn, tìm kiếm và gợi ý nhanh theo tên truyện/tác giả. |
+| Khám phá truyện | Trang chủ, banner, mới cập nhật, phổ biến, đánh giá cao; tab Tất cả truyện trộn QQ và MangaDex tiếng Việt, lọc và sắp xếp chung trước khi chia 24 bộ/trang; giữ hai tab nguồn riêng, tìm kiếm và gợi ý nhanh theo tên truyện/tác giả. |
 | Danh sách và bộ lọc | Thể loại, từ khóa, trạng thái, sắp xếp cập nhật/phổ biến/A–Z và phân trang. Các bộ lọc được áp dụng theo khả năng từng nguồn. |
 | MangaDex | Danh mục, chi tiết, bìa, chương tiếng Việt, chỉ mục cập nhật theo chương, chương mới nhất bổ sung cho thẻ và gợi ý tìm kiếm. |
 | TruyenQQ | Thu thập danh sách, chi tiết và chương bằng scraper tích hợp; relay nguồn tùy chọn; giữ dữ liệu đã lấy thành công khi nguồn tạm lỗi. |

@@ -36,6 +36,7 @@ backend/venv/
 
 # Rebuildable scraper and image caches
 backend/.image_cache/
+backend/.mixed-catalog/
 backend/.runtime_cache.json
 backend/truyenapi/.inspection/
 backend/truyenapi/.logs/

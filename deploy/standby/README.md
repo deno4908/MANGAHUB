@@ -271,3 +271,51 @@ background, including for preflights and writes. Backend authentication and
 CSRF still run, and a write is never replayed. This adds no health probes or
 image Worker invocations. It cannot repair a QQ source challenge or provide
 source data that has never been cached successfully.
+
+## Shared QQ and MangaDex discovery catalog
+
+`/manga?source=all` uses `/api/manga/browse-all`. It requires a complete QQ
+manifest and the existing Vietnamese MangaDex release index before returning
+cards. It never substitutes one source while the other is preparing. All four
+orders and the genre/status/year/minimum-rating/search/maturity/moderation
+filters run before pagination. Popularity and ratings use MangaHub counters,
+including verified historical aliases, rather than QQ's unrelated source views.
+
+Prepare public QQ metadata from an allowed connection, without user cookies:
+
+```bash
+cd backend
+python scripts/prepare_qq_catalog.py --output .mixed-catalog/qq-manifest.json
+```
+
+This finite, resumable task fetches listing HTML only, with two bounded workers;
+it does not download images or call a MangaHub Worker. If the source denies
+the server connection, prepare this public manifest on an allowed machine and
+copy it to the standby server. Do not run the crawl on every deployment or
+user request. The source itself does not label every title with genres; absent
+genres are not guessed from the title.
+
+On the native server, after the existing Vietnamese release index is ready:
+
+```bash
+sudo -u mangahub /opt/mangahub/venv/bin/python \
+  /opt/mangahub/standby/backend/scripts/build_mixed_catalog.py \
+  --env-file /etc/mangahub/standby.env \
+  --qq-manifest /opt/mangahub/standby/backend/.mixed-catalog/qq-manifest.json
+```
+
+The disposable SQLite index defaults to `backend/.mixed-catalog/catalog-v2.sqlite3`;
+`MIXED_CATALOG_PATH` can override it. Keep its directory writable by the app
+and outside Nginx's public root. It has a 128 MiB page limit, a 2 MiB SQLite
+page cache and at most eight 15-minute selections containing compact row IDs.
+It stores public card metadata and aggregate counters, never auth decisions,
+user IDs, individual ratings, tokens or image bodies. Existing QQ responses
+update it without a second fetch; an on-demand shared latest-page read is
+limited to once per minute while the tab is used. MangaDex adopts the existing
+release index. Health-monitor frequency and image Worker exclusions do not change.
+
+Home can warm two small discovery JSON pages after its main data has loaded.
+The browser loads them sequentially during idle time, reuses the exact query
+cache and skips background work on hidden tabs, offline/slow/data-saving
+connections, or while foreground requests are pending. Discovery warms only
+the next two pages. This does not preload image bodies or create a polling loop.

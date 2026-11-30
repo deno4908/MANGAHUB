@@ -85,10 +85,11 @@ const FilterPanel = () => {
   const queryClient = useQueryClient();
   const [searchParams] = useSearchParams();
   const isMangaDexSource = searchParams.get('source') === 'mangadex';
-  const { data: categories = [] } = useCategories(isMangaDexSource ? 'mangadex' : 'truyenqq');
+  const isAllSources = searchParams.get('source') === 'all';
+  const { data: categories = [] } = useCategories(isAllSources ? 'all' : isMangaDexSource ? 'mangadex' : 'truyenqq');
 
   const prefetchGenre = (slug: string, pages: number[] = [1]) => {
-    if (!slug) return;
+    if (!slug || isAllSources) return;
     pages.forEach((page) => {
       queryClient.prefetchQuery({
         queryKey: ['manga', 'category', slug, page],
@@ -106,7 +107,7 @@ const FilterPanel = () => {
     setFilter('genres', genres);
   };
 
-  const statuses = isMangaDexSource
+  const statuses = isMangaDexSource || isAllSources
     ? ['ongoing', 'completed', 'hiatus', 'cancelled'] as const
     : ['ongoing', 'completed'] as const;
   const years = Array.from({ length: 10 }, (_, i) => new Date().getFullYear() - i);
