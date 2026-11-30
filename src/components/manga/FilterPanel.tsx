@@ -85,7 +85,7 @@ const FilterPanel = () => {
   const queryClient = useQueryClient();
   const [searchParams] = useSearchParams();
   const isMangaDexSource = searchParams.get('source') === 'mangadex';
-  const isAllSources = searchParams.get('source') === 'all';
+  const isAllSources = !isMangaDexSource && searchParams.get('source') !== 'truyenqq';
   const { data: categories = [] } = useCategories(isAllSources ? 'all' : isMangaDexSource ? 'mangadex' : 'truyenqq');
 
   const prefetchGenre = (slug: string, pages: number[] = [1]) => {

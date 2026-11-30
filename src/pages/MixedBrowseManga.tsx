@@ -22,7 +22,7 @@ export default function MixedBrowseManga() {
   const selected = useMemo(() => mixedFilters(new URLSearchParams(url)), [url]);
   const selectedKey = JSON.stringify(selected);
   const storeKey = JSON.stringify({ ...filters, translatedLanguage: 'vi' });
-  const last = useRef({ url: '', filters: '' });
+  const last = useRef<{ url: string | null; filters: string }>({ url: null, filters: '' });
   // URL navigation (including Back/Forward) wins over persisted store state.
   // A filter click then writes its new state to the URL and resets page/order.
   useEffect(() => {
@@ -54,11 +54,11 @@ export default function MixedBrowseManga() {
     if (source === 'all') return;
     const next = new URLSearchParams(params);
     next.delete('page');
-    if (source === 'truyenqq') next.delete('source'); else next.set('source', source);
+    next.set('source', source);
     setParams(next);
   };
   const data = query.data;
-  return <div className="container mx-auto px-4 py-8">
+  return <div className="container mx-auto px-4 py-8" data-browse-scroll data-browse-ready={query.isSuccess}>
     <div className="flex items-center justify-between mb-6">
       <div className="flex items-center gap-3"><div className="accent-line" /><h1 className="ed-heading text-2xl">Khám Phá Truyện</h1></div>
       <button onClick={() => setShowFilter(!showFilter)} className="lg:hidden flex items-center gap-2 px-3 py-2 rounded-lg bg-muted text-sm font-medium text-muted-foreground hover:text-foreground transition-colors border border-border">

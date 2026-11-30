@@ -18,6 +18,7 @@ import { authApi, clearBanLock, FORCE_FORBIDDEN_EVENT, FORCE_LOGOUT_EVENT, FORCE
 import type { MaintenanceState } from "./lib/api";
 import { lazyPage } from './lib/lazyPage';
 import RouteErrorBoundary from './components/RouteErrorBoundary';
+import RouteScroll from './components/RouteScroll';
 
 // ─── Lazy-loaded pages (code-split per route) ───
 const Index = lazyPage(() => import("./pages/Index"));
@@ -410,12 +411,6 @@ const MaintenancePage = ({ maintenance }: { maintenance: MaintenanceState }) => 
   );
 };
 
-const ScrollToTop = () => {
-  const { pathname } = useLocation();
-  useEffect(() => { window.scrollTo(0, 0); }, [pathname]);
-  return null;
-};
-
 const AuthLoader = ({ maintenanceLocked = false }: { maintenanceLocked?: boolean } = {}) => {
   const loadUser = useUserStore(s => s.loadUser);
   const loadSettings = useSettingsStore(s => s.loadSettings);
@@ -667,7 +662,7 @@ const AppContent = () => {
         {/* Mount the same gate now so session/access checks overlap maintenance.
             Only the loader is revealed until maintenance also finishes. */}
         <div className="min-h-screen bg-background">
-          <ScrollToTop />
+          <RouteScroll />
           <AuthLoader />
           <PageLoader />
         </div>
@@ -681,7 +676,7 @@ const AppContent = () => {
   if (showMaintenanceLock) {
     return (
       <div className="flex min-h-screen flex-col bg-background">
-        <ScrollToTop />
+        <RouteScroll />
         <AuthLoader maintenanceLocked />
         <Navbar maintenanceMode />
         <main className="flex-1">
@@ -702,7 +697,7 @@ const AppContent = () => {
     <SiteAccessGate>
     <div className="flex flex-col min-h-screen">
       <ReadingHistorySync />
-      <ScrollToTop />
+      <RouteScroll />
       <AuthLoader maintenanceLocked={Boolean(maintenance?.enabled && !isAdmin)} />
       {!hideChrome && <Navbar maintenanceMode={maintenanceChrome} />}
       <main className="flex-1">

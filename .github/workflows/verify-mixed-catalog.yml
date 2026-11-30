@@ -11,6 +11,8 @@ on:
       - 'src/hooks/useMixedBrowsePrefetch*'
       - 'src/lib/mixedBrowse.ts'
       - 'src/components/manga/BrowseSourceTabs*'
+      - 'src/components/RouteScroll*'
+      - 'src/App.tsx'
       - '.github/workflows/verify-mixed-catalog.yml'
 permissions:
   contents: read
@@ -36,6 +38,6 @@ jobs:
           cache-dependency-path: backend/requirements*.txt
       - run: npm ci --no-audit --no-fund
       - run: python -m pip install -r backend/requirements-test.txt
-      - run: npx vitest run src/hooks/useMixedBrowsePrefetch.test.tsx src/pages/MixedBrowseManga.test.tsx src/components/manga/BrowseSourceTabs.test.tsx src/pages/BrowseManga.ranking.test.tsx src/pages/BrowseManga.genres.test.tsx
+      - run: npx vitest run src/hooks/useMixedBrowsePrefetch.test.tsx src/pages/MixedBrowseManga.test.tsx src/components/manga/BrowseSourceTabs.test.tsx src/components/RouteScroll.test.tsx src/pages/BrowseManga.ranking.test.tsx src/pages/BrowseManga.genres.test.tsx
       - run: python -m pytest tests/test_mixed_catalog.py tests/test_mixed_browse.py tests/test_standby_capacity.py tests/test_standby_dependency_waits.py -q
         working-directory: backend

@@ -4,7 +4,7 @@ import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { mangaApi } from '@/lib/api';
 import { useMangaStore } from '@/store/mangaStore';
-import MixedBrowseManga from './MixedBrowseManga';
+import BrowseManga from './BrowseManga';
 
 vi.mock('@/components/manga/FilterPanel', () => ({ default: () => <button onClick={() => useMangaStore.getState().setFilter('sort', 'latest')}>Sort latest</button> }));
 vi.mock('@/components/manga/MangaGrid', () => ({ default: ({ manga }: any) => <div data-testid="cards">{manga.map((m: any) => m.title).join(',')}</div> }));
@@ -24,8 +24,25 @@ function Location() {
   return <><span data-testid="url">{useLocation().search}</span><button onClick={() => navigate(-1)}>Back</button></>;
 }
 function show(url = '/manga?source=all') {
-  return render(<QueryClientProvider client={client}><MemoryRouter initialEntries={[url]}><MixedBrowseManga /><Location /></MemoryRouter></QueryClientProvider>);
+  return render(<QueryClientProvider client={client}><MemoryRouter initialEntries={[url]}><BrowseManga /><Location /></MemoryRouter></QueryClientProvider>);
 }
+
+it('opens the shared catalog by default, initializes filters from an empty URL and keeps QQ explicitly selectable', async () => {
+  useMangaStore.getState().setFilter('sort', 'latest');
+  const api = vi.spyOn(mangaApi, 'getMixedBrowse').mockImplementation(async opts => payload(opts.page));
+  vi.spyOn(mangaApi, 'getCategories').mockResolvedValue({ data: { items: [] } });
+  const qq = vi.spyOn(mangaApi, 'getOTruyenFiltered').mockResolvedValue(payload(1));
+  show('/manga');
+  await screen.findByTestId('cards');
+  expect(screen.getByRole('button', { name: 'Tất cả truyện' })).toHaveAttribute('aria-pressed', 'true');
+  expect(api).toHaveBeenCalledWith(expect.objectContaining({ sort: 'popular', page: 1 }));
+  expect(useMangaStore.getState().filters.sort).toBe('popular');
+  expect(qq).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'TruyenQQ' }));
+  await waitFor(() => expect(screen.getByTestId('url')).toHaveTextContent('source=truyenqq'));
+  expect(screen.getByRole('button', { name: 'TruyenQQ' })).toHaveAttribute('aria-pressed', 'true');
+  await waitFor(() => expect(qq).toHaveBeenCalled());
+});
 
 it('waits for the unified response, keeps server order and pages using the same selection', async () => {
   let finish!: (value: unknown) => void;

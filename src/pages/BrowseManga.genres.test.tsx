@@ -37,7 +37,7 @@ function show(url: string) {
 }
 
 it('offers a quiet unsupported-genre state without issuing an invalid QQ request, and switches source with all filters intact', async () => {
-  show('/manga?genre=action,villainess&sort=latest&status=ongoing');
+  show('/manga?source=truyenqq&genre=action,villainess&sort=latest&status=ongoing');
   await screen.findByRole('heading', { name: 'Thể loại này chưa có trên TruyenQQ' });
   expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   expect(mangaApi.getCategoryManga).not.toHaveBeenCalled();
@@ -52,7 +52,7 @@ it('offers a quiet unsupported-genre state without issuing an invalid QQ request
 });
 
 it('removes only unsupported genres while retaining supported genres and other filters', async () => {
-  show('/manga?genre=action,villainess&sort=latest&status=ongoing');
+  show('/manga?source=truyenqq&genre=action,villainess&sort=latest&status=ongoing');
   fireEvent.click(await screen.findByRole('button', { name: 'Bỏ thể loại không hỗ trợ' }));
   await waitFor(() => expect(useMangaStore.getState().filters.genres).toEqual(['action']));
   expect(useMangaStore.getState().filters).toMatchObject({ status: 'ongoing', sort: 'latest' });
@@ -61,14 +61,14 @@ it('removes only unsupported genres while retaining supported genres and other f
 });
 
 it('accepts QQ genre aliases instead of incorrectly marking Isekai unsupported', async () => {
-  show('/manga?genre=isekai&sort=latest');
+  show('/manga?source=truyenqq&genre=isekai&sort=latest');
   await waitFor(() => expect(mangaApi.getCategoryManga).toHaveBeenCalledWith('xuyen-khong', 1));
   expect(screen.queryByRole('heading', { name: 'Thể loại này chưa có trên TruyenQQ' })).not.toBeInTheDocument();
 });
 
 it('retains a retry for real upstream failures on a supported QQ genre', async () => {
   vi.mocked(mangaApi.getOTruyenFiltered).mockRejectedValue(new Error('Source unavailable'));
-  show('/manga?genre=action');
+  show('/manga?source=truyenqq&genre=action');
   expect(await screen.findByRole('alert', {}, { timeout: 4000 })).toHaveTextContent('Chưa tải được danh sách truyện từ TruyenQQ');
   expect(screen.getByRole('button', { name: 'Thử lại' })).toBeInTheDocument();
   expect(screen.queryByRole('heading', { name: 'Thể loại này chưa có trên TruyenQQ' })).not.toBeInTheDocument();

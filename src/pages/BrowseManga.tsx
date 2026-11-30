@@ -1720,11 +1720,7 @@ const SingleSourceBrowseManga = () => {
     if (nextSource === activeSource) return;
 
     const nextParams = new URLSearchParams(searchParams);
-    if (nextSource === 'truyenqq') {
-      nextParams.delete('source');
-    } else {
-      nextParams.set('source', nextSource);
-    }
+    nextParams.set('source', nextSource);
     applyBrowseFiltersToSearchParams(nextParams, nextSource === 'all' ? 'truyenqq' : nextSource, filters);
     const rememberedPage = nextSource === 'all' ? 1 : getRememberedBrowsePage(buildBrowsePageMemoryKey(nextSource, filters));
     if (nextSource === 'all' && filters.search) nextParams.set('q', filters.search);
@@ -5352,7 +5348,7 @@ const SingleSourceBrowseManga = () => {
     );
 
   return (
-    <div className="container mx-auto px-4 py-8">
+    <div className="container mx-auto px-4 py-8" data-browse-scroll data-browse-ready={!isTabLoadingState && displayItems.length > 0}>
       <div className="flex items-center justify-between mb-6">
         <div className="flex items-center gap-3">
           <div className="accent-line" />
@@ -5520,7 +5516,8 @@ const SingleSourceBrowseManga = () => {
 
 const BrowseManga = () => {
   const [params] = useSearchParams();
-  return params.get('source') === 'all' ? <MixedBrowseManga /> : <SingleSourceBrowseManga />;
+  const source = params.get('source');
+  return source === 'truyenqq' || source === 'mangadex' ? <SingleSourceBrowseManga /> : <MixedBrowseManga />;
 };
 
 export default BrowseManga;
