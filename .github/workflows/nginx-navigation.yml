@@ -8,6 +8,7 @@ on:
       - deploy/standby/test_nginx_navigation.py
       - deploy/standby/nginx-api-auth.conf.template
       - deploy/standby/test_nginx_api_auth.py
+      - deploy/standby/test_nginx_http2.py
       - .github/workflows/nginx-navigation.yml
   pull_request:
     paths:
@@ -15,6 +16,7 @@ on:
       - deploy/standby/test_nginx_navigation.py
       - deploy/standby/nginx-api-auth.conf.template
       - deploy/standby/test_nginx_api_auth.py
+      - deploy/standby/test_nginx_http2.py
       - .github/workflows/nginx-navigation.yml
 
 permissions:
@@ -27,9 +29,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install Nginx for isolated loopback tests
         run: |
-          if ! command -v nginx >/dev/null; then
-            sudo apt-get update -qq
-            sudo apt-get install -y nginx
-          fi
+          sudo apt-get update -qq
+          sudo apt-get install -y nginx python3-h2 python3-cryptography
       - name: Verify HTML handoff, API writes and origin access gates
         run: python3 -m unittest discover -s deploy/standby -p 'test_nginx_*.py'

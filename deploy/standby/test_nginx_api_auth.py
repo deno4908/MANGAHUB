@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import shutil
 import socket
+import ssl
 import subprocess
 import tempfile
 import threading
@@ -61,6 +62,35 @@ class PublicAPIOriginTests(unittest.TestCase):
         server = 'server {' + template.rsplit('\nserver {', 1)[1]
         server = server.replace('listen 443 ssl;', f'listen 127.0.0.1:{cls.port};')
         server = re.sub(r'^\s*ssl_\w+ [^;]+;\s*$', '', server, flags=re.M)
+        if getattr(cls, 'tls_fixture', False):
+            from datetime import datetime, timedelta, timezone
+            from cryptography import x509
+            from cryptography.hazmat.primitives import hashes, serialization
+            from cryptography.hazmat.primitives.asymmetric import rsa
+            from cryptography.x509.oid import NameOID
+            key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+            name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, 'localhost')])
+            now = datetime.now(timezone.utc)
+            certificate = (x509.CertificateBuilder().subject_name(name).issuer_name(name)
+                .public_key(key.public_key()).serial_number(x509.random_serial_number())
+                .not_valid_before(now - timedelta(minutes=1)).not_valid_after(now + timedelta(days=1))
+                .add_extension(x509.SubjectAlternativeName([x509.DNSName('localhost')]), critical=False)
+                .sign(key, hashes.SHA256()))
+            cls.certificate = root / 'localhost.crt'
+            cls.certificate.write_bytes(certificate.public_bytes(serialization.Encoding.PEM))
+            private_key = root / 'localhost.key'
+            private_key.write_bytes(key.private_bytes(serialization.Encoding.PEM,
+                serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+            private_key.chmod(0o600)
+            server = server.replace(f'listen 127.0.0.1:{cls.port};',
+                f'listen 127.0.0.1:{cls.port} ssl;')
+            server = server.replace('server {', 'server {\n'
+                f'ssl_certificate {cls.certificate};\nssl_certificate_key {private_key};', 1)
+            cls.tls_context = ssl.create_default_context(cafile=str(cls.certificate))
+            cls.tls_context.set_alpn_protocols(['http/1.1'])
+        else:
+            # TLS/ALPN is exercised by the HTTP/2 subclass on supported Nginx.
+            server = re.sub(r'^\s*http2 on;\s*$', '', server, flags=re.M)
         server = server.replace('include /etc/nginx/mangahub-origin-rules/*.conf;', 'allow 127.0.0.1; deny all;')
         server = server.replace('127.0.0.1:8000', f'127.0.0.1:{cls.backend.server_port}')
         cls.timing = root / 'api-timing.log'
@@ -97,7 +127,9 @@ class PublicAPIOriginTests(unittest.TestCase):
                    'X-MangaHub-Origin-Secret': 'untrusted-secret', 'X-MangaHub-CSRF': 'fixture', 'Origin': origin}
         if authorized:
             headers['Authorization'] = 'Bearer fixture'
-        connection = http.client.HTTPConnection('127.0.0.1', self.port, timeout=3)
+        connection = (http.client.HTTPSConnection('localhost', self.port, timeout=3, context=self.tls_context)
+            if getattr(self, 'tls_fixture', False) else
+            http.client.HTTPConnection('127.0.0.1', self.port, timeout=3))
         try:
             connection.request(method, path, body=body, headers=headers)
             response = connection.getresponse()

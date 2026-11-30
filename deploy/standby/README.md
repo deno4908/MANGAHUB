@@ -181,6 +181,29 @@ this configuration does not provide unlimited capacity or guaranteed uptime.
 
 ## Free-plan image routing
 
+### Cloudflare-to-origin connection reuse
+
+On Nginx 1.25.1 or newer, both TLS vhosts enable HTTP/2 and advertise a maximum
+of 64 concurrent streams per connection. Cloudflare's HTTP/2 to Origin feature
+is available on the Free plan and enabled by default. Confirm it remains enabled
+under Speed / Settings / Protocol Optimization. This lets image and API reads
+reuse TLS connections without changing browser image concurrency or sending
+another request. The origin API timing log records the negotiated protocol
+without URLs, client addresses or credentials.
+
+Validate with `nginx -t`, then reload Nginx gracefully; do not restart the
+backend. Run `python3 -m unittest discover -s deploy/standby -p 'test_nginx_*.py'`
+with Nginx, h2 and cryptography installed. The TLS fixture negotiates ALPN h2,
+sends authorized/unauthorized reads concurrently for the same image URL, and
+checks that a submitted refresh body reaches the backend once. The separate
+cleartext fixtures continue testing HTTP/1.1 compatibility and navigation.
+
+This is transport optimization, not a public CDN image cache. Protected image
+responses retain `private, no-store` and their per-request access checks.
+Do not override them with Cache Everything or a forced edge TTL: a cache hit
+could otherwise bypass a later whitelist, logout or revocation decision.
+Images remain outside Worker routes, so this change adds no Worker invocations.
+
 The `quota-relief` operation installs explicit no-script routes for image
 endpoints on `api`/`standby` and static assets on the two frontend hosts. This
 keeps their high-volume downloads out of the Workers invocation quota. JSON

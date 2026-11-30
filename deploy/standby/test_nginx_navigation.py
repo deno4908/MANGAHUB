@@ -63,6 +63,9 @@ class StandbyNavigationTests(unittest.TestCase):
         server = 'server {' + template.rsplit('\nserver {', 1)[1]
         server = server.replace('listen 443 ssl;', f'listen 127.0.0.1:{cls.port};')
         server = re.sub(r'^\s*ssl_\w+ [^;]+;\s*$', '', server, flags=re.M)
+        # This fixture deliberately tests cleartext HTTP/1.1 navigation.
+        # TLS/ALPN and simultaneous H2 streams have their own integration test.
+        server = re.sub(r'^\s*http2 on;\s*$', '', server, flags=re.M)
         server = server.replace('include /etc/nginx/mangahub-origin-rules/*.conf;', 'allow 127.0.0.1; deny all;')
         server = server.replace('/opt/mangahub/standby/dist', str(dist))
         server = server.replace('/opt/mangahub;', str(dist) + ';')

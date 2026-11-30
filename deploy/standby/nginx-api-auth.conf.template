@@ -43,7 +43,7 @@ map $uri $mh_api_timing_family {
     ~^/api/manga/(truyenqq/cover|mangadex-cover)/ "cover";
     ~^/auth/ "auth";
 }
-log_format mh_api_timing escape=json '{"at":"$time_iso8601","kind":"$mh_api_timing_family",'
+log_format mh_api_timing escape=json '{"at":"$time_iso8601","kind":"$mh_api_timing_family","origin_protocol":"$server_protocol",'
     '"method":"$request_method","status":$status,"total_s":$request_time,'
     '"upstream_headers_s":"$upstream_header_time","upstream_s":"$upstream_response_time",'
     '"bytes":$body_bytes_sent,"cache":"$upstream_http_x_cache"}';
@@ -56,6 +56,10 @@ server {
 }
 server {
     listen 443 ssl;
+    # Cloudflare can reuse one TLS connection for concurrent image/API streams.
+    # Requires Nginx >= 1.25.1; auth checks and Worker exclusions stay intact.
+    http2 on;
+    http2_max_concurrent_streams 64;
     server_name api.mangahub.art auth.mangahub.art;
     server_tokens off;
     include /etc/nginx/mangahub-origin-rules/*.conf;

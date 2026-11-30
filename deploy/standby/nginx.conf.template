@@ -69,6 +69,9 @@ server {
 }
 server {
     listen 443 ssl;
+    # Cloudflare-to-origin multiplexing; requires Nginx >= 1.25.1.
+    http2 on;
+    http2_max_concurrent_streams 64;
     server_name standby.mangahub.art;
     server_tokens off;
     include /etc/nginx/mangahub-origin-rules/*.conf;
