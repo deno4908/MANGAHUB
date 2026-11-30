@@ -31,6 +31,47 @@ fetch alone would skip the router and break source access during Vercel outages.
 QQ source failures preserve browser recovery hints and do not count as host
 outages. Never publish secrets in frontend variables, logs or headers.
 
+## Native security Redis
+
+When the native VPS serves API and authentication after the external security
+store has been retired, `REDIS_SECURITY_URL` can point to a dedicated local
+Redis instance. Keep `SECURITY_REQUIRE_REDIS=true` and TLS verification enabled.
+The existing content cache on port 6379 uses eviction and is disposable; using
+another database number on that same instance does not isolate security keys
+from its eviction policy.
+
+The templates [mangahub-security-redis.service](mangahub-security-redis.service)
+and [redis-security.conf.template](redis-security.conf.template) define a
+separate instance on loopback TLS port 6380, with a 32 MB key budget,
+`noeviction`, AOF persistence and `appendfsync always`. Keep the generated
+`/etc/redis/mangahub-security.secret.conf` readable only by root and the Redis
+service group. No Redis port needs an AWS inbound rule or a public DNS record.
+
+Before changing the app environment:
+
+1. Install the unit and Redis configuration with the deployment's existing
+   local TLS certificate and CA. Generate a distinct password outside Git.
+2. Start the new service and verify authenticated TLS, its memory policy and
+   AOF settings. Write a random maintenance key with a short expiry, restart
+   only the new Redis, verify the key survived, then delete that test key.
+3. Back up the private app environment. Set `REDIS_SECURITY_URL` to the new
+   loopback TLS URI, including the trusted CA path. Preserve `REDIS_URL` and
+   the content cache. With the content fallback configured, the existing
+   `mh:security:store-cutover:v1` guard rejects JWTs from older login sessions.
+4. Install [native-security-redis.conf](native-security-redis.conf) as the
+   standby service's `security-redis.conf` systemd drop-in. Initialize the
+   cutover in the new store, drain active requests and restart the app once.
+5. Verify that old sessions are rejected, a new login completes, CSRF and
+   credentialed CORS remain enforced, and auth rate limits use the local store.
+
+If the previous store is unavailable, its session and revocation ledger cannot
+be copied safely. Require a fresh login after cutover. Accounts, whitelist,
+reading history, bookmarks and follows remain in Supabase. This is an explicit
+store migration, not automatic authentication failover. Before allowing another
+backend origin to serve authenticated requests again, connect it to the same
+security authority through a private verified connection; do not run independent
+revocation ledgers or reopen the Redis port publicly.
+
 ## Selection and recovery
 
 With `DAILY_HEALTH_SHARED=true`, one persisted health snapshot is refreshed

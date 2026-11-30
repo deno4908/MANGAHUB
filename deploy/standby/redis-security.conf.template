@@ -1,0 +1,29 @@
+# Separate from the disposable, evicting content cache on port 6379.
+# The installer generates a root/redis-readable file containing requirepass.
+include /etc/redis/mangahub-security.secret.conf
+bind 127.0.0.1 ::1
+protected-mode yes
+port 0
+tls-port 6380
+tls-cert-file /etc/redis/mangahub-tls/server.crt
+tls-key-file /etc/redis/mangahub-tls/server.key
+tls-ca-cert-file /etc/redis/mangahub-tls/ca.crt
+tls-auth-clients no
+daemonize no
+supervised no
+loglevel notice
+logfile ""
+databases 1
+maxclients 128
+maxmemory 32mb
+maxmemory-policy noeviction
+dir /var/lib/mangahub-security-redis
+save ""
+appendonly yes
+appendfsync always
+no-appendfsync-on-rewrite no
+aof-load-truncated no
+auto-aof-rewrite-percentage 100
+auto-aof-rewrite-min-size 16mb
+rename-command FLUSHALL ""
+rename-command FLUSHDB ""

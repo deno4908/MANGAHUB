@@ -1364,6 +1364,13 @@ def refresh_token():
                 cached_session = _wait_for_cached_refresh_result(_refresh_token_cache_key(refresh_token))
                 if cached_session and _refresh_payload_is_fresh(cached_session):
                     cached_access_token = str(cached_session.get("access_token") or "")
+                    from redis_runtime import enforce_security_cutover
+                    from fastapi import HTTPException as ApiHTTPException
+                    try:
+                        enforce_security_cutover(cached_access_token)
+                    except ApiHTTPException:
+                        return _json({"error": "Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại."},
+                                     401, clear_refresh=True)
                     cached_payload = _decode_access_token_payload(cached_access_token)
                     cached_user_id = str(cached_payload.get("sub") or "").strip()
                     if presented_user_id and cached_user_id and presented_user_id != cached_user_id:
