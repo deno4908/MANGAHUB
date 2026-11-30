@@ -6,6 +6,7 @@ The health loop does not add Redis work to an image or reader's request.
 import asyncio
 import hmac
 import json
+import logging
 import os
 import time
 from pathlib import Path
@@ -56,9 +57,20 @@ class OriginStatusMiddleware:
         self.active = 0
         self.ready_at = 0
         self.monitor = None
+        self.catalog_warmup = None
         # Policy/database reads may fill the application's default I/O pool.
         # Redis readiness must still run and stop assigning excess traffic.
         self.probe_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='standby-readiness')
+
+    async def _warm_catalog(self):
+        from fastapi_app.services.mixed_browse import warm_index
+        started = time.monotonic()
+        try:
+            prepared = await asyncio.to_thread(warm_index)
+            logging.getLogger(__name__).info('Shared catalog startup prepared=%s seconds=%.3f',
+                prepared, time.monotonic() - started)
+        except Exception as error:
+            logging.getLogger(__name__).warning('Shared catalog startup deferred (%s)', type(error).__name__)
 
     async def _monitor(self):
         while True:
@@ -95,10 +107,17 @@ class OriginStatusMiddleware:
             async def lifecycle(message):
                 if message['type'] == 'lifespan.startup.complete':
                     self.monitor = asyncio.create_task(self._monitor())
+                    # The native wrapper owns this lifespan even when inner
+                    # mounted FastAPI startup warmups are disabled. Local public
+                    # metadata only; no source/Worker/health fetch is added.
+                    self.catalog_warmup = asyncio.create_task(self._warm_catalog())
                 elif message['type'].startswith('lifespan.shutdown') and self.monitor:
                     self.monitor.cancel()
                     await asyncio.gather(self.monitor, return_exceptions=True)
                     self.probe_pool.shutdown(wait=False, cancel_futures=True)
+                    if self.catalog_warmup:
+                        self.catalog_warmup.cancel()
+                        await asyncio.gather(self.catalog_warmup, return_exceptions=True)
                 await send(message)
             return await self.app(scope, receive, lifecycle)
         if scope['type'] != 'http':

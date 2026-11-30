@@ -66,6 +66,28 @@ def test_cancelled_reader_releases_its_capacity_slot(standby):
     asyncio.run(scenario())
 
 
+def test_native_lifespan_warms_local_catalog_once_without_blocking_requests(standby, monkeypatch):
+    import threading
+    from unittest.mock import Mock
+    from fastapi_app.services import mixed_browse
+    called = threading.Event()
+    warm = Mock(side_effect=lambda: called.set() or True)
+    monkeypatch.setattr(mixed_browse, 'warm_index', warm)
+    with TestClient(standby.app) as client:
+        assert called.wait(1)
+        for _ in range(3):
+            assert client.get('/api/plain').status_code == 200
+    assert warm.call_count == 1
+
+
+def test_catalog_warmup_failure_does_not_disable_the_native_app(standby, monkeypatch):
+    from unittest.mock import Mock
+    from fastapi_app.services import mixed_browse
+    monkeypatch.setattr(mixed_browse, 'warm_index', Mock(side_effect=RuntimeError('public index not ready')))
+    with TestClient(standby.app) as client:
+        assert client.get('/api/plain').json() == {'full_app': True}
+
+
 def test_readiness_keeps_running_when_default_database_threads_are_busy(standby, monkeypatch):
     import threading
     from concurrent.futures import ThreadPoolExecutor
