@@ -15,6 +15,12 @@ loglevel notice
 logfile ""
 databases 1
 maxclients 128
+# Bound connection memory independently of persistent session/revocation keys.
+maxmemory-clients 8mb
+client-query-buffer-limit 16mb
+proto-max-bulk-len 16mb
+# The same authority also carries bounded catalog coordination snapshots.
+client-output-buffer-limit normal 8mb 4mb 10
 maxmemory 32mb
 maxmemory-policy noeviction
 dir /var/lib/mangahub-security-redis
@@ -23,7 +29,10 @@ appendonly yes
 appendfsync always
 no-appendfsync-on-rewrite no
 aof-load-truncated no
-auto-aof-rewrite-percentage 100
-auto-aof-rewrite-min-size 16mb
+# Compact repeated session/rate-limit updates without discarding live keys.
+aof-use-rdb-preamble yes
+aof-rewrite-incremental-fsync yes
+auto-aof-rewrite-percentage 50
+auto-aof-rewrite-min-size 8mb
 rename-command FLUSHALL ""
 rename-command FLUSHDB ""

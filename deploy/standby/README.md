@@ -72,6 +72,49 @@ backend origin to serve authenticated requests again, connect it to the same
 security authority through a private verified connection; do not run independent
 revocation ledgers or reopen the Redis port publicly.
 
+### RAM and disk limits on the 1 GB VPS
+
+The two stores have separate budgets; never enable eviction on the security
+instance to make space. Expiring security keys retain their original TTLs;
+the signing key and migration cutoff intentionally have no expiry.
+
+| Store | Redis allocation budget | Connection buffers | Process RAM ceiling | Swap ceiling | Disk persistence |
+| --- | --- | --- | --- | --- | --- |
+| Content cache | 96 MiB, `allkeys-lru` | 32 MiB aggregate, 256 clients | 160 MiB | 128 MiB | Disabled |
+| Security | 32 MiB, `noeviction` | 8 MiB aggregate, 128 clients | 96 MiB | 32 MiB | AOF, fsync on every write |
+
+Connection buffers count toward Redis memory accounting; they are not extra
+cache capacity. Process limits allow for allocator overhead and background AOF
+rewrites. This authority also holds catalog coordination snapshots; keep room
+for those larger records when setting client limits. The security connection
+limits allow up to 16 MiB per input/value and 8 MiB of queued output per client.
+A stalled client may be disconnected to protect memory; existing security keys
+remain.
+
+Include [redis-content-limits.conf](redis-content-limits.conf) **last** in the
+existing private `/etc/redis/redis.conf`. Install
+[redis-content-resources.conf](redis-content-resources.conf) as its indicated
+systemd drop-in. Keep the cache's TLS and credentials unchanged. On an existing
+server, apply only these supported settings with authenticated local `CONFIG
+SET`, persist them in the config files, then apply the swap ceiling with
+`systemctl set-property --runtime redis-server.service MemorySwapMax=128M`.
+Do not restart or flush a warm cache just to apply these limits. Verify existing
+client buffers and swap are below the new limits before changing them.
+
+The security AOF automatically compacts at 50% growth once it reaches 8 MiB;
+its RDB preamble and incremental fsync keep rewrite work bounded. Compaction
+preserves live sessions, revocations and their expiries. It needs temporary disk
+space for both old and new files: keep at least 256 MiB free, and more when
+other services use the same filesystem. AOF rewrite failure or unrelated files
+can still fill a disk; `maxmemory` is not a filesystem quota. Never delete live
+AOF files, shorten revocation TTLs or disable persistence to reclaim space.
+
+Both Redis units log to the journal with a 50-message/30-second rate limit.
+Journal disk retention remains controlled by the host's journald configuration.
+These settings add no Cloudflare requests, external health probes or source
+fetches. Verify authenticated PING, unchanged permanent security keys, expiring
+test records and successful AOF compaction after applying them.
+
 ## Selection and recovery
 
 With `DAILY_HEALTH_SHARED=true`, one persisted health snapshot is refreshed
