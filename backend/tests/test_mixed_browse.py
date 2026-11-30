@@ -51,6 +51,8 @@ def test_combined_page_hydrates_only_visible_cards_without_fetching_source_or_im
     monkeypatch.setattr(browse, '_refresh_qq_on_demand', lambda: None)
     hint = Mock()
     monkeypatch.setattr(qq, '_store_cover_hints', hint)
+    cached_covers = Mock(return_value={})
+    monkeypatch.setattr(mdx.cache, 'get_many', cached_covers)
     network = AsyncMock(side_effect=AssertionError('No source/image fetch in pagination'))
     monkeypatch.setattr(mdx, '_request_json', network)
     result = asyncio.run(browse.page(db=None, hidden={}, genres=['action'], sort='latest'))
@@ -61,6 +63,11 @@ def test_combined_page_hydrates_only_visible_cards_without_fetching_source_or_im
     network.assert_not_called()
     hidden = asyncio.run(browse.page(db=None, hidden={'sample': 'hidden'}, genres=['action'], sort='latest'))
     assert [item['name'] for item in hidden['data']['items']] == ['MDX sample']
+    cached_url = f'https://uploads.mangadex.org/covers/{ID}/current.jpg'
+    cached_covers.return_value = {f'mangadex:cover-url:v2:{ID}': cached_url}
+    warm = asyncio.run(browse.page(db=None, hidden={}, genres=['action'], sort='latest'))
+    assert warm['data']['items'][0]['cover_url'] == cached_url
+    network.assert_not_called()
 
 
 def test_genres_mean_the_same_thing_on_both_sources():

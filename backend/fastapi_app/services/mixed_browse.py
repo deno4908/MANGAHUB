@@ -274,14 +274,21 @@ async def page(*, db, hidden, **options):
     options['hidden'] = sorted(hidden_ids)
     options['genres'] = genre_groups(options.get('genres', []))
     result = await asyncio.to_thread(target.page, **options)
+    visible_mdx = [card['id'] for card in result['items'] if card.get('raw', {}).get('relationships') is not None]
+    # Reuse the current thumbnail references so warm mixed cards take exactly
+    # the existing image path. No additional metadata/source request is made.
+    cover_refs = await asyncio.to_thread(mdx.cache.get_many,
+        [f'mangadex:cover-url:v2:{mid}{suffix}' for mid in visible_mdx for suffix in ('', ':stale')]) if visible_mdx else {}
     items, hints = [], {}
     for card in result['items']:
         if card.get('raw', {}).get('relationships') is not None:
             row = card['raw']
             from fastapi_app.services.mangadex_release_index import manga_relation, release_order
             attrs = manga_relation(row).get('attributes') or {}
+            cover = next((url for suffix in ('', ':stale')
+                if (url := mdx._valid_cover_url(card['id'], cover_refs.get(f"mangadex:cover-url:v2:{card['id']}{suffix}")))), '')
             manga = mdx._parse_manga(attrs, card['id'], authors=[], artists=[],
-                cover_url=f"/api/manga/mangadex-cover/{card['id']}")
+                cover_url=cover or f"/api/manga/mangadex-cover/{card['id']}")
             stamp = release_order(row)[0]
             manga['local_last_published_at'] = stamp
             item = mdx._to_legacy_item(manga)
