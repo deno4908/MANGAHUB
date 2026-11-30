@@ -28,6 +28,7 @@ _qq_next_refresh = 0.0
 _qq_tasks = {}
 _aliases = {}
 _aliases_revision = None
+_alias_lock = threading.Lock()
 
 
 @lru_cache(maxsize=1)
@@ -135,6 +136,12 @@ def sync_mangadex(force=False):
 
 
 def alias_lookup():
+    # Parallel cards/statistics reads share one decoded map on a 1 GiB VPS.
+    with _alias_lock:
+        return _alias_lookup()
+
+
+def _alias_lookup():
     global _aliases, _aliases_revision
     target = store()
     revision = (str(target.path), target.revision())
@@ -149,6 +156,14 @@ def alias_lookup():
     result = {key: next(iter(values)) for key, values in matches.items() if len(values) == 1}
     _aliases, _aliases_revision = result, revision
     return result
+
+
+def warm_index():
+    if not store().version('truyenqq'):
+        return False
+    sync_mangadex()
+    alias_lookup()
+    return True
 
 
 def refresh_statistics(db):

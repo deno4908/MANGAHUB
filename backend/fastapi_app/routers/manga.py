@@ -1699,6 +1699,9 @@ async def _warmup_mangadex_catalog() -> None:
             try:
                 started = time.monotonic()
                 prepared = await asyncio.to_thread(mangadex_release_index.warm_index)
+                if prepared:
+                    from fastapi_app.services import mixed_browse
+                    await asyncio.to_thread(mixed_browse.warm_index)
                 logger.info('MangaDex index startup warmup prepared=%s seconds=%.3f', prepared, time.monotonic() - started)
             except Exception:
                 logger.debug('MangaDex index warmup deferred; normal reads remain available')

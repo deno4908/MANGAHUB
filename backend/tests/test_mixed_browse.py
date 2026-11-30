@@ -66,3 +66,17 @@ def test_combined_page_hydrates_only_visible_cards_without_fetching_source_or_im
 def test_genres_mean_the_same_thing_on_both_sources():
     assert browse.genre_groups(['isekai']) == browse.genre_groups(['xuyen-khong'])
     assert browse.genre_groups(['reincarnation']) != browse.genre_groups(['isekai'])
+
+
+def test_parallel_first_reads_decode_aliases_only_once(monkeypatch, tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    target = CatalogStore(tmp_path / 'public.sqlite3')
+    target.replace_source('truyenqq', [{'id': 'title-1', 'title': 'Title', 'aliases': ['old-title']}], 'qq')
+    monkeypatch.setattr(browse, 'store', lambda: target)
+    original = target.identities
+    identities = Mock(side_effect=original)
+    monkeypatch.setattr(target, 'identities', identities)
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        result = list(pool.map(lambda _: browse.alias_lookup(), range(8)))
+    assert identities.call_count == 1
+    assert all(value['old-title'] == ('truyenqq', 'title-1') for value in result)
