@@ -68,7 +68,10 @@ const OptimizedImage = memo(({
   const cachedInitialSrc = loadedCache.has(normalizedSrc)
     ? normalizedSrc
     : (normalizedFallbackSrc && loadedCache.has(normalizedFallbackSrc) ? normalizedFallbackSrc : normalizedSrc);
-  const alreadyCached = loadedCache.has(cachedInitialSrc);
+  // A previously decoded private URL is not a browser cache hit once its
+  // bounded blob cache expired (or was cleared on access loss).
+  const alreadyCached = loadedCache.has(cachedInitialSrc) &&
+    (!(cacheCover && canCacheCover(cachedInitialSrc)) || !!cachedCover(cachedInitialSrc));
 
   const [activeSrc, setActiveSrc]   = useState(cachedInitialSrc);
   const [loaded, setLoaded]         = useState(alreadyCached);
@@ -79,6 +82,8 @@ const OptimizedImage = memo(({
   const [recoverAttempts, setRecoverAttempts] = useState(0);
   const [coverResource, setCoverResource] = useState<{ source: string; attempt: number; url: string }>();
   const [visible, setVisible] = useState(priority || alreadyCached);
+  const [retryAfterAt, setRetryAfterAt] = useState(0);
+  const [recoveryWake, setRecoveryWake] = useState(0);
 
   const hasRemoteCandidate =
     isRemoteUrl(normalizedSrc) || isRemoteUrl(normalizedFallbackSrc);
@@ -89,7 +94,9 @@ const OptimizedImage = memo(({
       : (isRemoteUrl(normalizedSrc) ? 10_000 : 0);
 
   const containerRef = useRef<HTMLDivElement>(null);
+  const imageRef = useRef<HTMLImageElement>(null);
   const loadedRef = useRef(alreadyCached);
+  const previousSrc = useRef<string>();
 
   useEffect(() => {
     loadedRef.current = loaded;
@@ -132,7 +139,10 @@ const OptimizedImage = memo(({
       setError(false);
 
       if (isPrimarySource && normalizedFallbackSrc && activeSrc !== normalizedFallbackSrc) {
-        if (isNoCoverSrc(normalizedFallbackSrc)) reportUnavailable?.(normalizedSrc);
+        if (isNoCoverSrc(normalizedFallbackSrc)) {
+          reportUnavailable?.(normalizedSrc);
+          if (hasRemoteCandidate) setNeedsRecover(true);
+        }
         setActiveSrc(normalizedFallbackSrc);
         return;
       }
@@ -161,17 +171,23 @@ const OptimizedImage = memo(({
 
   // ── Reset when src prop changes ────────────────────────────────────────────
   useEffect(() => {
+    // Metadata often supplies a better fallback while a cover is loading (or
+    // already recovering). Updating that URL must not restart the primary.
+    if (previousSrc.current === normalizedSrc) return;
+    previousSrc.current = normalizedSrc;
     const cachedSrc = loadedCache.has(normalizedSrc)
       ? normalizedSrc
       : (normalizedFallbackSrc && loadedCache.has(normalizedFallbackSrc) ? normalizedFallbackSrc : normalizedSrc);
     setActiveSrc(cachedSrc);
-    const cached = loadedCache.has(cachedSrc);
+    const cached = loadedCache.has(cachedSrc) &&
+      (!(cacheCover && canCacheCover(cachedSrc)) || !!cachedCover(cachedSrc));
     loadedRef.current = cached;
     setLoaded(cached);
     setError(false);
     setRetryCount(0);
     setNeedsRecover(false);
     setRecoverAttempts(0);
+    setRetryAfterAt(0);
     if (cached) setInView(true);
   }, [normalizedSrc, normalizedFallbackSrc]);
 
@@ -185,6 +201,7 @@ const OptimizedImage = memo(({
   const handleLoad = useCallback(() => {
     if (!isNoCoverSrc(activeSrc)) {
       loadedCache.add(activeSrc);
+      setRetryAfterAt(0);
     }
     loadedRef.current = true;
     setLoaded(true);
@@ -197,13 +214,27 @@ const OptimizedImage = memo(({
     setRecoverAttempts(0);
   }, [activeSrc, hasRemoteCandidate, recoverAttempts, maxRecoverAttempts]);
 
-  const handleError = useCallback(() => {
+  const handleError = useCallback((reason?: unknown) => {
     loadedCache.delete(activeSrc);
     if (cacheCover) invalidateCover(activeSrc);
     loadedRef.current = false;
+    const retryAfter = Number((reason as { retryAfterMs?: number } | undefined)?.retryAfterMs);
+    if (Number.isFinite(retryAfter) && retryAfter > 0) {
+      // The source is cooling down. A different alias/proxy is still the same
+      // source, so show the local cover and wait instead of retrying immediately.
+      setRetryAfterAt(Date.now() + Math.min(60_000, retryAfter));
+      setLoaded(false);
+      setError(false);
+      setNeedsRecover(true);
+      setActiveSrc(themedFallbackSrc);
+      return;
+    }
     // Primary failed; switch to the fallback source if available.
     if (activeSrc === normalizedSrc && normalizedFallbackSrc && activeSrc !== normalizedFallbackSrc) {
-      if (isNoCoverSrc(normalizedFallbackSrc)) reportUnavailable?.(normalizedSrc);
+      if (isNoCoverSrc(normalizedFallbackSrc)) {
+        reportUnavailable?.(normalizedSrc);
+        if (hasRemoteCandidate) setNeedsRecover(true);
+      }
       setLoaded(false);
       setActiveSrc(normalizedFallbackSrc);
       return;
@@ -233,7 +264,7 @@ const OptimizedImage = memo(({
     const resource = acquireCover(activeSrc, priority ? 'visible' : 'normal');
     void resource.promise.then(url => {
       if (mounted) setCoverResource({ source: activeSrc, attempt: retryCount, url });
-    }, () => { if (mounted) coverErrorRef.current(); });
+    }, reason => { if (mounted) coverErrorRef.current(reason); });
     return () => { mounted = false; resource.release(); };
   }, [activeSrc, retryCount, inView, error, useCoverCache, priority]);
 
@@ -252,8 +283,10 @@ const OptimizedImage = memo(({
   // ── Auto-retry with back-off ───────────────────────────────────────────────
   useEffect(() => {
     if (!error || retryCount >= maxRetries) return;
-    const delay = retryCount === 0 ? 1000 : 2500;
+    if (!visible || document.hidden || navigator.onLine === false) return;
+    const delay = Math.max(retryCount === 0 ? 1000 : 2500, retryAfterAt - Date.now());
     const t = setTimeout(() => {
+      if (document.hidden || navigator.onLine === false) return;
       loadedRef.current = false;
       setLoaded(false);
       setActiveSrc(normalizedSrc);
@@ -261,23 +294,25 @@ const OptimizedImage = memo(({
       setRetryCount(r => r + 1);
     }, delay);
     return () => clearTimeout(t);
-  }, [error, retryCount, maxRetries, normalizedSrc]);
+  }, [error, retryCount, maxRetries, normalizedSrc, visible, retryAfterAt, recoveryWake]);
 
   // If a card ended up showing placeholder cover, keep trying to recover real cover in background.
   useEffect(() => {
     // Wait for the current attempt to finish. Previously this timer kept
     // rotating sources while a download was still queued or in flight.
-    if (!inView || !needsRecover || !hasRemoteCandidate || (!isNoCoverSrc(activeSrc) && !error)) return;
+    if (!visible || document.hidden || navigator.onLine === false || !needsRecover || !hasRemoteCandidate || (!isNoCoverSrc(activeSrc) && !error)) return;
     if (recoverAttempts >= maxRecoverAttempts) {
       setNeedsRecover(false);
       return;
     }
 
-    const delay = recoverAttempts === 0
+    const backoff = recoverAttempts === 0
       ? 800
       : Math.min(6000, 1200 * (recoverAttempts + 1));
+    const delay = Math.max(backoff, retryAfterAt - Date.now());
 
     const t = setTimeout(() => {
+      if (document.hidden || navigator.onLine === false) return;
       // Alternate between proxy and CDN on each attempt for better recovery odds
       const candidates = [normalizedSrc, normalizedFallbackSrc].filter(
         (u) => isRemoteUrl(u) && !isNoCoverSrc(u),
@@ -311,6 +346,9 @@ const OptimizedImage = memo(({
     normalizedFallbackSrc,
     activeSrc,
     error,
+    visible,
+    retryAfterAt,
+    recoveryWake,
   ]);
 
   // A temporary CDN outage must not pin a mounted card to the placeholder
@@ -334,6 +372,19 @@ const OptimizedImage = memo(({
     };
   }, [visible, activeSrc, error, hasRemoteCandidate, recoverAttempts, maxRecoverAttempts]);
 
+  useEffect(() => {
+    if (!visible || loaded && !error && !needsRecover) return;
+    const wake = () => {
+      if (!document.hidden && navigator.onLine !== false) setRecoveryWake(value => value + 1);
+    };
+    window.addEventListener('online', wake);
+    document.addEventListener('visibilitychange', wake);
+    return () => {
+      window.removeEventListener('online', wake);
+      document.removeEventListener('visibilitychange', wake);
+    };
+  }, [visible, loaded, error, needsRecover]);
+
   // Build src with cache-buster on retries
   const remoteSrc = retryCount === 0
     ? activeSrc
@@ -342,6 +393,24 @@ const OptimizedImage = memo(({
     ? (coverResource?.source === activeSrc && coverResource.attempt === retryCount
       ? coverResource.url : cachedCover(activeSrc))
     : remoteSrc;
+
+  // A completed private blob can miss the browser load/error event after a tab
+  // resumes. Reveal decoded bytes directly; only a genuinely stalled decode
+  // enters the existing bounded recovery. Queued/network downloads have their
+  // own deadline and must never be cancelled by this timer.
+  useEffect(() => {
+    if (!useCoverCache || !imgSrc || loaded || error || document.hidden) return;
+    const check = () => {
+      const image = imageRef.current;
+      if (image?.complete && image.naturalWidth > 0) { handleLoad(); return true; }
+      return false;
+    };
+    if (check()) return;
+    const timer = window.setTimeout(() => {
+      if (!document.hidden && !check()) coverErrorRef.current();
+    }, 10_000);
+    return () => window.clearTimeout(timer);
+  }, [useCoverCache, imgSrc, loaded, error, handleLoad, recoveryWake]);
 
   return (
     <div
@@ -368,6 +437,7 @@ const OptimizedImage = memo(({
 
       {inView && !error && imgSrc && (
         <motion.img
+          ref={imageRef}
           initial={alreadyCached ? false : { opacity: 0 }}
           animate={{ opacity: loaded ? 1 : 0 }}
           transition={{ duration: alreadyCached ? 0 : 0.25, ease: 'easeOut' }}

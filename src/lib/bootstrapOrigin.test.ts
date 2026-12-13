@@ -113,3 +113,24 @@ it('opens a QQ chapter over the frontend connection with one request and leaves 
   expect(send.mock.calls[0][0]).toBe('https://standby.mangahub.art/api/manga/chapter/qq--book-123--2');
   expect(bootstrapOriginRoute('https://api.mangahub.art/api/manga/truyenqq/image/book-123/2/1',{headers})).toBeNull();
 });
+
+it.each(['/api/bookmarks/', '/api/bookmarks/follows', '/api/history/'])('reads private library %s on standby without preflight or extra probes', async path => {
+  const url = `https://api.mangahub.art${path}`;
+  const send = vi.fn().mockResolvedValue(reply()); vi.stubGlobal('fetch', send);
+  expect((await fetchWithTimeout(url, { headers })).ok).toBe(true);
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(send.mock.calls[0][0]).toBe(`https://standby.mangahub.art${path}`);
+  expect(new Headers(send.mock.calls[0][1].headers).get('Authorization')).toBe(headers.Authorization);
+  for (const method of ['POST', 'DELETE', 'PATCH']) expect(bootstrapOriginRoute(url, { headers, method })).toBeNull();
+  expect(bootstrapOriginRoute(url, {})).toBeNull();
+});
+
+it('does not duplicate a slow library database read at the bootstrap deadline', async () => {
+  vi.useFakeTimers();
+  const send = vi.fn().mockImplementation(() => new Promise(resolve => setTimeout(() => resolve(reply()), 6500)));
+  vi.stubGlobal('fetch', send);
+  const request = fetchWithTimeout('https://api.mangahub.art/api/bookmarks/', { headers }, 10000);
+  await vi.advanceTimersByTimeAsync(6500);
+  expect((await request).ok).toBe(true);
+  expect(send).toHaveBeenCalledTimes(1);
+});

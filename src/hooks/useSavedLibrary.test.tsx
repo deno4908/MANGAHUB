@@ -5,12 +5,77 @@ import { bookmarkApi, followApi, historyApi, mangaApi } from '@/lib/api';
 import { useBookmarks, useFollows, useHistory, useToggleBookmark, useToggleFollow } from './useApi';
 import * as covers from '@/lib/coverCache';
 import { getSavedMangaDetailPath } from '@/lib/savedManga';
+import { useReaderStore } from '@/store/readerStore';
 vi.mock('@/store/userStore', () => ({ useUserStore: (select: (value: any) => any) =>
   select({ isLoggedIn: true, isRestoringSession: false, user: { id: 'library-reader' } }) }));
 beforeEach(() => { vi.spyOn(covers, 'warmCovers').mockReturnValue(() => {}); });
-afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+afterEach(() => { cleanup(); useReaderStore.setState({ readingProgress: {} }); vi.restoreAllMocks(); });
 const mdx = '5272da37-6c69-4ecc-a1e0-d25db7b3e80f';
 const legacy = 'toi-tro-thanh-nguoi-duoc-nu-phan-dien-yeu-thich-nhat';
+
+it('reuses a recently opened library on return, while mutations can still refresh it immediately', async () => {
+  const client = new QueryClient();
+  const row = { manga_slug: 'native-library-123', manga_title: 'Library title', manga_thumb: '/api/manga/truyenqq/cover/native-library-123' };
+  const books = vi.spyOn(bookmarkApi, 'getAll').mockResolvedValue({ bookmarks: [row] });
+  const follows = vi.spyOn(followApi, 'getAll').mockResolvedValue({ follows: [row] });
+  const history = vi.spyOn(historyApi, 'getAll').mockResolvedValue({ history: [row] });
+  vi.spyOn(mangaApi, 'getCardMetadata').mockResolvedValue({ items: { [row.manga_slug]: null } });
+  const mount = () => renderHook(() => [useBookmarks(), useFollows(), useHistory()], {
+    wrapper: ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
+  });
+  const first = mount();
+  await waitFor(() => { for (const query of first.result.current) expect(query.data).toHaveLength(1); });
+  first.unmount();
+  const second = mount();
+  for (const query of second.result.current) {
+    expect(query.data).toHaveLength(1);
+    expect(query.isLoading).toBe(false);
+    expect(query.isFetching).toBe(false);
+  }
+  for (const request of [books, follows, history]) expect(request).toHaveBeenCalledTimes(1);
+  await act(async () => {
+    await Promise.all([['bookmarks'], ['follows'], ['history']].map(queryKey => client.invalidateQueries({ queryKey })));
+  });
+  for (const request of [books, follows, history]) expect(request).toHaveBeenCalledTimes(2);
+  second.unmount(); client.clear();
+});
+
+it('shows local reading progress immediately with a small protected cover while the history server is slow', async () => {
+  const client = new QueryClient();
+  useReaderStore.getState().saveProgress('library-reader', { manga_slug: mdx, manga_title: 'Local MangaDex',
+    manga_thumb: `https://uploads.mangadex.org/covers/${mdx}/original.png`, chapter_id: 'saved-chapter',
+    progress: 73, page: 8, read_at: '2026-12-13T08:00:00Z' });
+  let complete!: (value: any) => void;
+  vi.spyOn(historyApi, 'getAll').mockReturnValue(new Promise(resolve => { complete = resolve; }));
+  vi.spyOn(mangaApi, 'getCardMetadata').mockResolvedValue({ items: { [mdx]: null } });
+  const { result, unmount } = renderHook(() => useHistory(), {
+    wrapper: ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
+  });
+  expect(result.current.isLoading).toBe(false);
+  expect(result.current.data?.[0]).toMatchObject({ manga_slug: mdx, progress: 73, page: 8 });
+  const cover = new URL(result.current.data![0].manga_thumb);
+  expect(cover.pathname).toBe('/api/images/img');
+  expect(cover.searchParams.get('url')).toContain('original.png.256.jpg');
+  await act(async () => complete({ history: [] }));
+  expect(result.current.data).toHaveLength(1);
+  unmount(); client.clear();
+});
+
+it('keeps a known title and cover when a newer local checkpoint has empty metadata', async () => {
+  const client = new QueryClient();
+  client.setQueryData(['history', 'enriched'], [{ manga_slug: mdx, manga_title: 'Saved title',
+    manga_thumb: `https://uploads.mangadex.org/covers/${mdx}/saved.jpg`, chapter_id: 'old-chapter',
+    progress: 20, page: 2, read_at: '2026-12-12T08:00:00Z' }]);
+  useReaderStore.getState().saveProgress('library-reader', { manga_slug: mdx, chapter_id: 'new-chapter',
+    manga_title: '', manga_thumb: '', progress: 80, page: 10, read_at: '2026-12-13T08:00:00Z' });
+  vi.spyOn(mangaApi, 'getCardMetadata').mockResolvedValue({ items: { [mdx]: null } });
+  const { result, unmount } = renderHook(() => useHistory(), {
+    wrapper: ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
+  });
+  expect(result.current.data?.[0]).toMatchObject({ manga_title: 'Saved title', chapter_id: 'new-chapter', progress: 80, page: 10 });
+  expect(new URL(result.current.data![0].manga_thumb).searchParams.get('url')).toContain('saved.jpg.256.jpg');
+  unmount(); client.clear();
+});
 
 it('does not restart a MangaDex cover by ID when background library metadata arrives', async () => {
   const client = new QueryClient();

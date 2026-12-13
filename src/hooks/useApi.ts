@@ -46,6 +46,13 @@ const USER_DATA_QUERY_OPTIONS = {
   refetchOnReconnect: true,
   retry: 1,
 };
+// Keep a recently opened library immediately available when returning from a
+// detail/reader page. Mutations still invalidate it and refetch in background.
+const LIBRARY_QUERY_OPTIONS = {
+  ...USER_DATA_QUERY_OPTIONS,
+  staleTime: 30_000,
+  refetchOnMount: true,
+};
 
 function isOTruyenErrorPayload(data: any): boolean {
   const status = String(data?.status || "").trim().toLowerCase();
@@ -59,6 +66,13 @@ function assertOTruyenPayload(data: any) {
 
 function resolveThumbSources(slug?: string, thumb?: string, size?: 256 | 512): { primary: string; fallback?: string } {
   return resolveSavedMangaCover(String(slug || ''), thumb, undefined, size);
+}
+
+function libraryRecord<T extends Record<string, any>>(item: T, size?: 256): T {
+  const covers = resolveSavedMangaCover(String(item.manga_source_slug || item.manga_slug || ''),
+    item.manga_thumb, item.manga_thumb_fallback, size);
+  return { ...item, legacy_source_record: isLegacySavedManga(item),
+    manga_thumb: covers.primary, manga_thumb_fallback: covers.fallback };
 }
 
 // Overlap bounded cover downloads with background metadata refresh. Saved
@@ -597,21 +611,12 @@ export function useBookmarks() {
     queryKey: ["bookmarks"],
     queryFn: async ({ signal }) => {
       const data = await bookmarkApi.getAll();
-      const items = (data.bookmarks || []).map((item: any) => {
-        const resolvedThumb = resolveThumbSources(item.manga_slug, item.manga_thumb, 256);
-        return {
-          ...item,
-          // Preserve source provenance before rebasing old OTruyen covers to QQ.
-          legacy_source_record: isLegacySavedManga(item),
-          manga_thumb: resolvedThumb.primary,
-          manga_thumb_fallback: resolvedThumb.fallback || "",
-        };
-      });
+      const items = (data.bookmarks || []).map((item: any) => libraryRecord(item, 256));
       warmLibraryCovers(items, signal);
       return items;
     },
     enabled: isLoggedIn && !!user && !isRestoringSession,
-    ...USER_DATA_QUERY_OPTIONS,
+    ...LIBRARY_QUERY_OPTIONS,
     placeholderData: (previousData) => previousData,
   });
   const data = useCanonicalMangaRecords(query.data, { enabled: isLoggedIn && !!user && !isRestoringSession, fillMissingCovers: true, refreshMetadata: true, requireQQMatch: true, retainUnavailable: true, hideUnmatchedLegacy: true, coverSize: 256 });
@@ -712,21 +717,12 @@ export function useFollows() {
     queryKey: ["follows"],
     queryFn: async ({ signal }) => {
       const data = await followApi.getAll();
-      const items = (data.follows || []).map((item: any) => {
-        const resolvedThumb = resolveThumbSources(item.manga_slug, item.manga_thumb, 256);
-        return {
-          ...item,
-          // Preserve source provenance before rebasing old OTruyen covers to QQ.
-          legacy_source_record: isLegacySavedManga(item),
-          manga_thumb: resolvedThumb.primary,
-          manga_thumb_fallback: resolvedThumb.fallback || "",
-        };
-      });
+      const items = (data.follows || []).map((item: any) => libraryRecord(item, 256));
       warmLibraryCovers(items, signal);
       return items;
     },
     enabled: isLoggedIn && !!user && !isRestoringSession,
-    ...USER_DATA_QUERY_OPTIONS,
+    ...LIBRARY_QUERY_OPTIONS,
     placeholderData: (previousData) => previousData,
   });
   const data = useCanonicalMangaRecords(query.data, { enabled: isLoggedIn && !!user && !isRestoringSession, fillMissingCovers: true, refreshMetadata: true, requireQQMatch: true, retainUnavailable: true, hideUnmatchedLegacy: true, coverSize: 256 });
@@ -866,23 +862,12 @@ export function useHistory(options: UseHistoryOptions = {}) {
       const data = await historyApi.getAll();
       const historyItems = (data.history || []) as Array<any>;
 
-      const items = historyItems.map((item: any) => {
-        const mangaSlug = String(item?.manga_slug || "");
-        const preferredThumb = String(item?.manga_thumb || "").trim();
-        const resolvedThumb = resolveThumbSources(mangaSlug, preferredThumb, enrichThumbs ? 256 : undefined);
-        return {
-          ...item,
-          // Preserve source provenance before rebasing old OTruyen covers to QQ.
-          legacy_source_record: isLegacySavedManga(item),
-          manga_thumb: resolvedThumb.primary,
-          manga_thumb_fallback: resolvedThumb.fallback || "",
-        };
-      });
+      const items = historyItems.map((item: any) => libraryRecord(item, enrichThumbs ? 256 : undefined));
       if (enrichThumbs) warmLibraryCovers(items, signal);
       return items;
     },
     enabled,
-    ...USER_DATA_QUERY_OPTIONS,
+    ...LIBRARY_QUERY_OPTIONS,
     placeholderData: (previousData) => previousData,
   });
   const combined = useMemo(() => {
@@ -892,12 +877,16 @@ export function useHistory(options: UseHistoryOptions = {}) {
       if (historyTime(previous) >= historyTime(row)) continue;
       const index = rows.findIndex(item => historyMatches(item, [row.manga_slug]));
       if (index >= 0) rows.splice(index, 1);
-      rows.push(row);
+      // A local checkpoint can arrive before its server sync. Preserve known
+      // titles/covers instead of replacing them with an empty checkpoint field.
+      rows.push({ ...previous, ...row, manga_title: row.manga_title || previous?.manga_title,
+        manga_thumb: row.manga_thumb || previous?.manga_thumb });
     }
-    return rows.sort((a, b) => historyTime(b) - historyTime(a));
-  }, [query.data, localRecords]);
+    return rows.sort((a, b) => historyTime(b) - historyTime(a))
+      .map(row => libraryRecord(row, enrichThumbs ? 256 : undefined));
+  }, [query.data, localRecords, enrichThumbs]);
   const data = useCanonicalMangaRecords(combined, { enabled, fillMissingCovers: enrichThumbs, refreshMetadata: enrichThumbs, requireQQMatch: true, retainUnavailable: true, hideUnmatchedLegacy: true, coverSize: enrichThumbs ? 256 : undefined });
-  return { ...query, data };
+  return { ...query, data, isLoading: query.isLoading && !data?.length };
 }
 
 export function useSaveHistory() {

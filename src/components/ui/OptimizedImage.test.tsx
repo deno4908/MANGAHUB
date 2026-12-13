@@ -131,6 +131,64 @@ describe('managed MangaDex cover recovery', () => {
     expect(screen.getByRole('img')).toHaveAttribute('src', 'blob:cover-1');
   });
 
+  it('keeps a fallback download in flight when metadata changes the recovery URL', async () => {
+    let complete!: (value: Response) => void;
+    vi.mocked(fetch).mockRejectedValueOnce(new Error('Expired filename'))
+      .mockImplementationOnce(() => new Promise(resolve => { complete = resolve; }));
+    const fallback = `${api}/api/images/img?url=old-recovery`;
+    const { rerender } = render(<OptimizedImage src={source} fallbackSrc={fallback} alt="Fallback kept" priority />);
+    await act(async () => {});
+    expect(fetch).toHaveBeenCalledTimes(2);
+    const signal = vi.mocked(fetch).mock.calls[1][1]?.signal;
+    rerender(<OptimizedImage src={source} fallbackSrc={`${api}/api/images/img?url=new-recovery`} alt="Fallback kept" priority />);
+    await act(async () => {});
+    expect(signal?.aborted).toBe(false);
+    await act(async () => complete(response()));
+    fireEvent.load(screen.getByRole('img'));
+    expect(document.querySelector('.animate-pulse')).toBeNull();
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('honors source cooldowns even after the local placeholder loads and the tab resumes', async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(new Response('', { status: 503, headers: { 'Retry-After': '30' } }))
+      .mockResolvedValueOnce(response());
+    render(<OptimizedImage src={source} fallbackSrc={`${api}/api/images/img?url=same-source`} alt="Cooldown" priority />);
+    await act(async () => {});
+    fireEvent.load(screen.getByRole('img'));
+    await act(async () => vi.advanceTimersByTimeAsync(20_000));
+    fireEvent(window, new Event('online'));
+    fireEvent(document, new Event('visibilitychange'));
+    await act(async () => vi.advanceTimersByTimeAsync(9_999));
+    expect(fetch).toHaveBeenCalledTimes(1);
+    await act(async () => vi.advanceTimersByTimeAsync(1));
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole('img')).toHaveAttribute('src', 'blob:cover-1');
+  });
+
+  it('reveals an already decoded blob after a missed load event without downloading again', async () => {
+    vi.mocked(fetch).mockResolvedValue(response());
+    render(<OptimizedImage src={source} alt="Decoded" priority />);
+    await act(async () => {});
+    const image = screen.getByRole('img');
+    Object.defineProperties(image, { complete: { configurable: true, value: true }, naturalWidth: { configurable: true, value: 256 } });
+    fireEvent(document, new Event('visibilitychange'));
+    expect(document.querySelector('.animate-pulse')).toBeNull();
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('automatically recovers a stalled blob decode, without abandoning a queued network request', async () => {
+    vi.mocked(fetch).mockImplementation(async () => response());
+    render(<OptimizedImage src={source} alt="Stalled decode" priority />);
+    await act(async () => {});
+    await act(async () => vi.advanceTimersByTimeAsync(10_000));
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:cover-1');
+    await act(async () => vi.advanceTimersByTimeAsync(800));
+    expect(fetch).toHaveBeenCalledTimes(2);
+    fireEvent.load(screen.getByRole('img'));
+    expect(screen.getByRole('img')).toHaveAttribute('src', 'blob:cover-2');
+    expect(document.querySelector('.animate-pulse')).toBeNull();
+  });
+
   it('lets a slow recovery download finish instead of rotating sources and aborting it', async () => {
     let complete!: (value: Response) => void;
     vi.mocked(fetch).mockRejectedValueOnce(new Error('Temporary CDN error'))
