@@ -1,4 +1,5 @@
 import { failedImageHost, imageOriginRoute, rememberImageOrigin } from './imageOrigin';
+import { bootstrapOriginRoute } from './bootstrapOrigin';
 
 /** Complete API responses within a deadline, respecting caller cancellation. */
 export async function fetchWithTimeout(url: string, options: RequestInit, timeoutMs = 30_000): Promise<Response> {
@@ -8,7 +9,8 @@ export async function fetchWithTimeout(url: string, options: RequestInit, timeou
   else options.signal?.addEventListener('abort', cancel, { once: true });
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const route = imageOriginRoute(url, options.method);
+    const imageRoute = imageOriginRoute(url, options.method);
+    const route = imageRoute || bootstrapOriginRoute(url, options);
     const first = route?.preferBackup ? route.backup : url;
     let canRetryFailure = true;
     const send = async (target: string) => {
@@ -19,18 +21,20 @@ export async function fetchWithTimeout(url: string, options: RequestInit, timeou
         if (controller.signal.aborted) stopLeg();
         else controller.signal.addEventListener('abort', stopLeg, { once: true });
       }
-      // Switch origins only when an image stops making progress. A fixed leg
-      // deadline restarted large but healthy downloads on slower connections.
+      // Switch origins only when a routed read stops making progress. A fixed
+      // leg deadline restarted healthy image downloads on slower connections.
       let legTimer: ReturnType<typeof setTimeout> | undefined;
       const progress = () => {
         if (!route) return;
         clearTimeout(legTimer);
-        legTimer = setTimeout(() => leg.abort(), Math.min(6_000, timeoutMs));
+        legTimer = setTimeout(() => leg.abort(), Math.min(imageRoute ? 6_000 : 4_000, timeoutMs));
       };
       progress();
       try {
         const response = await fetch(target, { credentials: 'include', ...options, signal: leg.signal });
-        canRetryFailure = response.ok && !!response.headers.get('Content-Type')?.startsWith('image/') || failedImageHost(response);
+        canRetryFailure = imageRoute
+          ? response.ok && !!response.headers.get('Content-Type')?.startsWith('image/') || failedImageHost(response)
+          : response.ok && !!response.headers.get('Content-Type')?.includes('application/json');
         let bytes: BodyInit | null = null;
         if (route && response.body) {
           progress();
@@ -63,12 +67,12 @@ export async function fetchWithTimeout(url: string, options: RequestInit, timeou
       response = await send(first);
     } catch (error) {
       if (!route || controller.signal.aborted || !canRetryFailure) throw error;
-      // Only fixed, application-owned image GET/HEAD endpoints can be retried.
+      // Only fixed, application-owned GET/HEAD endpoints can be retried.
       retried = true;
       response = await send(route.preferBackup ? route.primary : route.backup);
-      if (response.ok && response.headers.get('Content-Type')?.startsWith('image/')) rememberImageOrigin(!route.preferBackup);
+      if (imageRoute && response.ok && response.headers.get('Content-Type')?.startsWith('image/')) rememberImageOrigin(!route.preferBackup);
     }
-    if (route && !retried && failedImageHost(response) && !controller.signal.aborted) {
+    if (imageRoute && route && !retried && failedImageHost(response) && !controller.signal.aborted) {
       const original = response;
       try {
         const alternative = await send(route.preferBackup ? route.primary : route.backup);

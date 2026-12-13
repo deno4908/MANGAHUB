@@ -1,0 +1,73 @@
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { bootstrapOriginRoute } from './bootstrapOrigin';
+import { fetchWithTimeout } from './http';
+
+const access = 'https://api.mangahub.art/api/site-access';
+const me = 'https://auth.mangahub.art/auth/me';
+const headers = { Authorization: 'Bearer verified-by-server' };
+const reply = (status = 200, allowed = true) => new Response(JSON.stringify({ allowed }), {
+  status, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'private, no-store' },
+});
+beforeEach(() => vi.stubGlobal('window', { location: new URL('https://standby.mangahub.art/chapter/test') }));
+afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
+
+it.each([access, me])('reuses standby for %s with one request and retains the server grant and token', async url => {
+  const send = vi.fn().mockResolvedValue(reply()); vi.stubGlobal('fetch', send);
+  const response = await fetchWithTimeout(url, { headers }, 10000);
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(send.mock.calls[0][0]).toBe(url.replace(new URL(url).origin, 'https://standby.mangahub.art'));
+  expect(new Headers(send.mock.calls[0][1].headers).get('Authorization')).toBe(headers.Authorization);
+  expect(send.mock.calls[0][1].credentials).toBe('include');
+  expect(response.headers.get('Cache-Control')).toBe('private, no-store');
+  expect(await response.json()).toEqual({ allowed: true });
+});
+
+it.each([200,401,403,429,503])('keeps a server denial or security-store response %s without retrying it', async status => {
+  const send = vi.fn().mockResolvedValue(reply(status, false)); vi.stubGlobal('fetch', send);
+  const response = await fetchWithTimeout(access, { headers });
+  expect(response.status).toBe(status);
+  expect(await response.json()).toEqual({ allowed: false });
+  expect(send).toHaveBeenCalledTimes(1);
+});
+
+it('recovers only a failed connection at the original host, without a health probe', async () => {
+  const send = vi.fn().mockRejectedValueOnce(new TypeError('connection lost')).mockResolvedValue(reply());
+  vi.stubGlobal('fetch', send);
+  expect(await (await fetchWithTimeout(access, { headers })).json()).toEqual({ allowed: true });
+  expect(send.mock.calls.map(call => call[0])).toEqual(['https://standby.mangahub.art/api/site-access', access]);
+});
+
+it('bounds a stalled bootstrap leg while preserving the total deadline', async () => {
+  vi.useFakeTimers();
+  const send = vi.fn().mockImplementationOnce((_url, options) => new Promise((_resolve, reject) => {
+    options.signal.addEventListener('abort', () => reject(new DOMException('timeout', 'AbortError')));
+  })).mockResolvedValue(reply());
+  vi.stubGlobal('fetch', send);
+  const request = fetchWithTimeout(access, { headers }, 10000);
+  await vi.advanceTimersByTimeAsync(4000);
+  expect((await request).ok).toBe(true);
+  expect(send.mock.calls.map(call => call[0])).toEqual(['https://standby.mangahub.art/api/site-access', access]);
+});
+
+it('does not retry caller cancellation or keep trying a failed alternative', async () => {
+  const controller = new AbortController();
+  const send = vi.fn().mockImplementation(() => { controller.abort(); return Promise.reject(new TypeError('cancelled')); });
+  vi.stubGlobal('fetch', send);
+  await expect(fetchWithTimeout(access, { headers, signal: controller.signal })).rejects.toThrow();
+  expect(send).toHaveBeenCalledTimes(1);
+  send.mockReset().mockRejectedValue(new TypeError('offline'));
+  await expect(fetchWithTimeout(access, { headers })).rejects.toThrow('offline');
+  expect(send).toHaveBeenCalledTimes(2);
+});
+
+it('never relocates refresh/OAuth cookies, mutations, guests, arbitrary APIs or external URLs', () => {
+  for (const url of ['https://auth.mangahub.art/auth/refresh', 'https://auth.mangahub.art/auth/google',
+    'https://api.mangahub.art/api/manga/homepage', 'https://api.mangahub.art/internal/source-access',
+    'https://api.mangahub.art.evil.test/api/site-access', 'https://user:pass@api.mangahub.art/api/site-access']) {
+    expect(bootstrapOriginRoute(url, { headers })).toBeNull();
+  }
+  expect(bootstrapOriginRoute(access, {})).toBeNull();
+  expect(bootstrapOriginRoute(access, { headers, method: 'POST' })).toBeNull();
+  vi.stubGlobal('window', { location: new URL('https://mangahub.art') });
+  expect(bootstrapOriginRoute(access, { headers })).toBeNull();
+});
