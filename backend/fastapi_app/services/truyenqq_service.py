@@ -12,6 +12,7 @@ import logging
 import os
 import random
 import re
+import sqlite3
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -620,7 +621,40 @@ def _cached_cover_source(identifier):
                                       "cover_urls": [item["cover_original"]]})
                 if hint:
                     return hint, canonical
+    # Redis is a disposable cache. The already prepared public catalog retains
+    # verified QQ image references even after hints expire or are evicted.
+    # Read one exact native identity instead of fetching its HTML just to find
+    # a cover; the source can challenge HTML while its image CDN works normally.
+    source = _indexed_cover_source(canonical)
+    if source:
+        cache.set_many({f"truyenqq:cover-source:v1:{slug}": json.dumps(source)
+                        for slug in {identifier, canonical}}, ttl=COVER_SOURCE_SECONDS)
+        return source, canonical
     return None, canonical
+
+
+def _indexed_cover_source(identifier):
+    if not re.fullmatch(r"[a-zA-Z0-9]+(?:-+[a-zA-Z0-9]+)*-\d+", identifier):
+        return None
+    try:
+        from fastapi_app.services.mixed_browse import store
+        item = store().cards('truyenqq', [identifier]).get(identifier) or {}
+        raw = item.get('raw') or {}
+        source = _cover_source(raw)
+        if not source or item.get('id') != identifier:
+            return None
+        url = urlsplit(source['url'])
+        stem, number, chapter = identity(source['url'])
+        if (url.scheme in {'https', 'http'} and not url.username and not url.password
+                and url.netloc == urlsplit(Settings().base_url).netloc
+                and url.path == '/truyen-tranh/' + identifier
+                and chapter is None and f'{stem}-{number}' == identifier):
+            return source
+    except (OSError, sqlite3.Error, ValueError, TypeError, KeyError) as error:
+        # An absent/preparing/locked index must not replace the ordinary source
+        # lookup or turn a valid Redis hit into a failed cover request.
+        logger.debug('QQ indexed cover unavailable (%s)', type(error).__name__)
+    return None
 
 
 @coalesce_reads(scope=_source_job_scope)

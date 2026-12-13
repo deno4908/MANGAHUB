@@ -4,8 +4,9 @@ import json
 import os
 import threading
 import time
+from io import BytesIO
 from concurrent.futures import ThreadPoolExecutor
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 from fastapi import HTTPException
 from starlette.requests import Request
@@ -92,6 +93,103 @@ def test_cold_cover_remembers_source_without_changing_card_freshness(monkeypatch
     assert asyncio.run(qq.get_cover_info(SLUG)) == SOURCE
     assert json.loads(store.values['truyenqq:cover-source:v1:' + SLUG]) == SOURCE
     assert 'truyenqq:cover-hint:' + SLUG not in store.values
+
+
+def test_evicted_cover_hint_reuses_durable_catalog_without_source_or_worker_reads(tmp_path, monkeypatch):
+    from fastapi_app.services import mixed_browse
+    from fastapi_app.services.mixed_catalog_store import CatalogStore
+    catalog = CatalogStore(tmp_path / 'catalog.sqlite3')
+    catalog.replace_source('truyenqq', [{'id': SLUG, 'title': 'Known comic', 'raw': SOURCE}], 'prepared')
+    monkeypatch.setattr(mixed_browse, 'store', lambda: catalog)
+    redis = Cache()
+    monkeypatch.setattr(qq, 'cache', redis)
+    source = AsyncMock(side_effect=AssertionError('A verified indexed cover must not request HTML'))
+    monkeypatch.setattr(qq, 'run_live', source)
+    assert asyncio.run(qq.get_cover_info(SLUG)) == SOURCE
+    assert json.loads(redis.values['truyenqq:cover-source:v1:' + SLUG]) == SOURCE
+    # Redis can evict it again without losing the reference or rebuilding the index.
+    redis.values.clear()
+    assert asyncio.run(qq.get_cover_info(SLUG)) == SOURCE
+    source.assert_not_awaited()
+
+
+def test_verified_alias_can_use_index_but_unmatched_legacy_alias_cannot(tmp_path, monkeypatch):
+    from fastapi_app.services import mixed_browse
+    from fastapi_app.services.mixed_catalog_store import CatalogStore
+    catalog = CatalogStore(tmp_path / 'catalog.sqlite3')
+    catalog.replace_source('truyenqq', [{'id': SLUG, 'title': 'Known comic', 'raw': SOURCE}], 'prepared')
+    monkeypatch.setattr(mixed_browse, 'store', lambda: catalog)
+    redis = Cache()
+    redis.values['catalog:card-metadata:v1:old-alias'] = json.dumps({'source': 'truyenqq', 'slug': SLUG})
+    monkeypatch.setattr(qq, 'cache', redis)
+    assert qq._cached_cover_source('old-alias') == (SOURCE, SLUG)
+    assert qq._cached_cover_source('unverified-old-alias') == (None, 'unverified-old-alias')
+
+
+def test_cold_saved_cover_uses_only_image_cdn_then_serves_thumbnail_from_disk(tmp_path, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from fastapi_app.services import mixed_browse
+    from fastapi_app.services.mixed_catalog_store import CatalogStore
+    from PIL import Image
+    catalog = CatalogStore(tmp_path / 'catalog.sqlite3')
+    catalog.replace_source('truyenqq', [{'id': SLUG, 'title': 'Known comic', 'raw': SOURCE}], 'prepared')
+    monkeypatch.setattr(mixed_browse, 'store', lambda: catalog)
+    monkeypatch.setattr(qq, 'cache', Cache())
+    image_dir = tmp_path / 'images'
+    image_dir.mkdir()
+    monkeypatch.setattr(routes, 'IMAGE_CACHE_DIR', image_dir)
+    output = BytesIO()
+    Image.new('RGB', (32, 48)).save(output, format='JPEG')
+    async def source(method, *args, **kwargs):
+        assert method == 'image', 'Finding the cover must not fetch source HTML/Worker'
+        assert args == (SOURCE['cover_urls'], SOURCE['url'])
+        return output.getvalue(), 'image/jpeg'
+    fetch = AsyncMock(side_effect=source)
+    monkeypatch.setattr(qq, 'run_live', fetch)
+    app = FastAPI()
+    app.include_router(routes.router, prefix='/api/manga')
+    with TestClient(app) as client:
+        path = '/api/manga/truyenqq/cover/' + SLUG + '?size=256'
+        first = client.get(path)
+        assert first.status_code == 200 and first.content == output.getvalue()
+        again = client.get(path)
+        assert again.status_code == 200 and again.content == first.content
+        assert again.headers['X-Cache'] == 'HIT'
+    fetch.assert_awaited_once()
+
+
+def test_index_cover_rejects_wrong_identity_host_or_chapter(monkeypatch):
+    from fastapi_app.services import mixed_browse
+    catalog = Mock()
+    monkeypatch.setattr(mixed_browse, 'store', lambda: catalog)
+    for source in [
+        {**SOURCE, 'url': 'https://truyenqqko.com/truyen-tranh/different-comic-456'},
+        {**SOURCE, 'url': 'https://untrusted.example/truyen-tranh/' + SLUG},
+        {**SOURCE, 'url': SOURCE['url'] + '-chap-1'},
+        {**SOURCE, 'cover_urls': []},
+    ]:
+        catalog.cards.return_value = {SLUG: {'id': SLUG, 'raw': source}}
+        assert qq._indexed_cover_source(SLUG) is None
+    catalog.cards.return_value = {SLUG: {'id': 'different-comic-456', 'raw': SOURCE}}
+    assert qq._indexed_cover_source(SLUG) is None
+
+
+def test_index_failure_preserves_source_lookup_and_original_diagnostics(monkeypatch):
+    from fastapi_app.services import mixed_browse
+    import sqlite3
+    monkeypatch.setattr(qq, 'cache', Cache())
+    catalog = Mock()
+    catalog.cards.side_effect = sqlite3.OperationalError('database is locked')
+    monkeypatch.setattr(mixed_browse, 'store', lambda: catalog)
+    source = AsyncMock(side_effect=HTTPException(503, 'source unavailable', headers={'X-TruyenQQ-Error': 'http-403'}))
+    monkeypatch.setattr(qq, 'run_live', source)
+    import pytest
+    with pytest.raises(HTTPException) as failure:
+        asyncio.run(qq.get_cover_info(SLUG))
+    assert failure.value.status_code == 503
+    assert failure.value.headers['X-TruyenQQ-Error'] == 'http-403'
+    source.assert_awaited_once_with('basic', SLUG, _pool=qq._cover_source_executor)
 
 
 def test_expired_cover_is_served_immediately_and_refreshes_once_on_source_failure(tmp_path, monkeypatch):
