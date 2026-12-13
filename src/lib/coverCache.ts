@@ -3,6 +3,7 @@
 import { fetchImageResponse, isProtectedImage } from './imageTransport';
 import { clearQQRecovery } from './truyenqqRelay';
 import { normalizeMangaDexId } from './mangaLinks';
+import { retryAfterMs } from './retryAfter';
 const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:8000';
 const TTL = 2 * 60_000;
 const MAX_BYTES = 24 * 1024 * 1024;
@@ -101,9 +102,8 @@ function pump() {
         const response = await fetchImageResponse(entry.key, { signal: entry.controller.signal,
           priority: entry.priority === 'visible' ? 'high' : entry.priority === 'prefetch' ? 'low' : 'auto' }, entry.timeout);
         if (!response.ok || !response.headers.get('content-type')?.toLowerCase().startsWith('image/')) {
-          const seconds = Number(response.headers.get('Retry-After'));
           throw Object.assign(new Error('Cover unavailable'), {
-            retryAfterMs: Number.isFinite(seconds) && seconds > 0 ? Math.min(60_000, seconds * 1000) : 0,
+            retryAfterMs: retryAfterMs(response),
           });
         }
         const blob = await response.blob();

@@ -2,7 +2,7 @@ import { useState, useRef, useEffect, useCallback, memo } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { getMangaDexImageFallback, getPreferredMangaDexImageUrl, rememberMangaDexImageFailure } from '@/lib/mangaDexImages';
 import { acquireReaderImage, canCacheReaderImage, invalidateCover } from '@/lib/coverCache';
-import { observeReaderPage } from '@/lib/readerViewport';
+import { observeReaderPage, observeReaderRecovery } from '@/lib/readerViewport';
 
 interface ReaderImageProps {
   src: string;
@@ -25,6 +25,7 @@ const ReaderImage = memo(({ src, alt, index, imageFit, pageGap, onVisible, prior
   const [waiting, setWaiting] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [cycle, setCycle] = useState(0);
+  const [recoveryWake, wakeRecovery] = useState(0);
   const [inView, setInView] = useState(priority);
   const [visible, setVisible] = useState(priority);
   const [naturalSize, setNaturalSize] = useState<{ w: number; h: number } | null>(null);
@@ -40,6 +41,11 @@ const ReaderImage = memo(({ src, alt, index, imageFit, pageGap, onVisible, prior
   const nearViewport = useCallback(() => {
     const rect = imgRef.current?.getBoundingClientRect();
     return !!rect && rect.bottom >= -1000 && rect.top <= window.innerHeight + 1000;
+  }, []);
+  const completeImage = useCallback((image: HTMLImageElement) => {
+    setNaturalSize({ w:image.naturalWidth, h:image.naturalHeight });setLoaded(true);
+    // The decoded element keeps its pixels after the shared blob is released.
+    resourceRef.current?.release();resourceRef.current=undefined;
   }, []);
 
   useEffect(() => {
@@ -98,12 +104,29 @@ const ReaderImage = memo(({ src, alt, index, imageFit, pageGap, onVisible, prior
   }, [key, activeSrc, inView, loaded, error, waiting, failed, managed]);
 
   useEffect(() => {
+    if (!managed || download?.key !== key || loaded || error || waiting) return;
+    // Fetching the blob already finished. Browser decode/load events can be
+    // lost after suspension; that must not leave a downloaded page blank.
+    const timer = window.setTimeout(() => {
+      if (document.visibilityState === 'hidden') return;
+      const image=imgRef.current?.querySelector('img');
+      if (image?.complete && image.naturalWidth > 0) completeImage(image);
+      else failed();
+    }, 10000);
+    return () => window.clearTimeout(timer);
+  }, [managed, download?.key, key, loaded, error, waiting, failed, completeImage, recoveryWake]);
+
+  useEffect(() => {
     if (!inView || loaded || error) return;
     if (!began.current) began.current = Date.now();
+    // Managed fetches own a deadline starting when their queue slot opens.
+    // Do not cancel a healthy queued/downloading page using wall-clock age.
+    if (managed && !waiting) return;
     const elapsed = Date.now() - began.current;
-    const timer = window.setTimeout(() => setError(true), Math.max(0, RECOVERY_DEADLINE_MS - elapsed));
+    const budget = Math.max(RECOVERY_DEADLINE_MS - elapsed, retryAfterAt.current - Date.now() + 1000);
+    const timer = window.setTimeout(() => setError(true), Math.max(0, budget));
     return () => window.clearTimeout(timer);
-  }, [inView, loaded, error, cycle, src]);
+  }, [inView, loaded, error, cycle, src, managed, waiting]);
 
   useEffect(() => {
     if (!waiting || error || !inView) return;
@@ -112,15 +135,33 @@ const ReaderImage = memo(({ src, alt, index, imageFit, pageGap, onVisible, prior
     const delay = Math.max(backoff, retryAfterAt.current - Date.now());
     const timer = window.setTimeout(() => {
       if (navigator.onLine === false || document.visibilityState === 'hidden' || !nearViewport()) return;
-      if (attempt >= RETRY_DELAYS.length || Date.now() - began.current >= RECOVERY_DEADLINE_MS) setError(true);
+      if (attempt >= RETRY_DELAYS.length) setError(true);
       else { setAttempt(value => value + 1);setWaiting(false); }
     }, delay);
     return () => window.clearTimeout(timer);
-  }, [waiting, error, inView, attempt, cycle, visible, nearViewport]);
+  }, [waiting, error, inView, attempt, cycle, visible, nearViewport, recoveryWake]);
+
+  useEffect(() => {
+    const el = imgRef.current;
+    if (!el || loaded || (!waiting && !error)) return;
+    let wasNear = nearViewport();
+    return observeReaderRecovery(el, near => {
+      const returned = near && !wasNear;
+      wasNear = near;
+      if (!near) return;
+      if (returned && error && navigator.onLine !== false && document.visibilityState !== 'hidden') setCycle(value => value + 1);
+      else wakeRecovery(value => value + 1);
+    });
+  }, [loaded, waiting, error, nearViewport]);
 
   useEffect(() => {
     const recover = () => {
-      if (!loaded && (waiting || error) && inView && nearViewport() && navigator.onLine !== false && document.visibilityState !== 'hidden') setCycle(value => value + 1);
+      if (!loaded && inView && nearViewport() && navigator.onLine !== false && document.visibilityState !== 'hidden') {
+        if (waiting || error) {
+          if (error || retryAfterAt.current <= Date.now()) setCycle(value => value + 1);
+          else wakeRecovery(value => value + 1);
+        } else if (managed && download?.key === key) wakeRecovery(value => value + 1);
+      }
     };
     // A long-hidden, distant page can exhaust its recovery window. Resume it
     // when the reader returns to that page, not all past failures at tab focus.
@@ -130,7 +171,7 @@ const ReaderImage = memo(({ src, alt, index, imageFit, pageGap, onVisible, prior
     window.addEventListener('online', recover);
     document.addEventListener('visibilitychange', recover);
     return () => { window.removeEventListener('online', recover);document.removeEventListener('visibilitychange', recover); };
-  }, [loaded, inView, waiting, error, visible, nearViewport]);
+  }, [loaded, inView, waiting, error, visible, nearViewport, managed, download?.key, key]);
 
   const fitClass = imageFit === 'width' ? 'block w-full h-auto' : imageFit === 'height'
     ? 'block max-h-screen max-w-full w-auto h-auto mx-auto object-contain' : 'block max-w-full h-auto mx-auto';
@@ -151,14 +192,7 @@ const ReaderImage = memo(({ src, alt, index, imageFit, pageGap, onVisible, prior
       </div> : inView && !waiting && imageSrc ? <img key={key} src={imageSrc} alt={alt}
         className={`${fitClass} select-none ${loaded ? '' : 'invisible absolute'}`} loading="eager" decoding="async"
         fetchPriority={visible || priority ? 'high' : 'auto'} referrerPolicy="no-referrer" draggable={false}
-        onLoad={event => {
-          setNaturalSize({ w: event.currentTarget.naturalWidth, h: event.currentTarget.naturalHeight });setLoaded(true);
-          // The decoded <img> keeps its pixels when its object URL is revoked.
-          // Stop pinning every previously read blob in JS for a long chapter;
-          // the shared cache can now enforce its byte limit without replacing
-          // the displayed image or downloading it again on reverse scroll.
-          resourceRef.current?.release();resourceRef.current = undefined;
-        }}
+        onLoad={event => completeImage(event.currentTarget)}
         onError={failed} /> : null}
     </div>
   );

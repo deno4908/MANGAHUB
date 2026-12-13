@@ -1,4 +1,5 @@
 import { fetchWithTimeout } from "./http";
+import { retryAfterMs } from './retryAfter';
 import { fetchWithTruyenQQRelay } from "./truyenqqRelay";
 import { isSiteAccessRestricted, setSiteAccessRestricted } from './siteAccessState';
 import { sharedSessionHint, setSharedSessionHint } from './sessionHint';
@@ -713,7 +714,8 @@ async function apiFetchResponse(url: string, options: ApiRequestInit = {}): Prom
       emitMaintenance(maintenanceStateFromBody(body));
       throw new Error("MAINTENANCE_MODE");
     }
-    throw Object.assign(new Error(body.error || body.detail || "Dịch vụ đang tạm thời gián đoạn"), { status: res.status });
+    throw Object.assign(new Error(body.error || body.detail || "Dịch vụ đang tạm thời gián đoạn"),
+      { status: res.status, retryAfterMs: retryAfterMs(res) });
   }
 
   if (
@@ -737,7 +739,8 @@ async function apiFetchResponse(url: string, options: ApiRequestInit = {}): Prom
           emitMaintenance(maintenanceStateFromBody(body));
           throw new Error("MAINTENANCE_MODE");
         }
-        throw Object.assign(new Error(body.error || body.detail || "Dịch vụ đang tạm thời gián đoạn"), { status: retry.status });
+        throw Object.assign(new Error(body.error || body.detail || "Dịch vụ đang tạm thời gián đoạn"),
+          { status: retry.status, retryAfterMs: retryAfterMs(retry) });
       }
       if (retry.status === 403) {
         const body = await retry.json().catch(() => ({}));

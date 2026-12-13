@@ -8,7 +8,7 @@ vi.mock('./api', () => ({ mangaApi: { getChapter: vi.fn() }, uploadApi: { getUpl
 vi.mock('./mangaDexImages', () => ({ loadMangaDexChapterPages: vi.fn() }));
 const id = 'qq--reader-book-123--2';
 const valid = { data: { item: { chapter_image: [{ image_file: '/api/manga/truyenqq/image/reader-book-123/2/1' }] } } };
-afterEach(() => vi.resetAllMocks());
+afterEach(() => { vi.resetAllMocks(); vi.useRealTimers(); });
 
 it('does not cache an empty prefetch as a valid chapter and recovers without reloading the app', async () => {
   const client = new QueryClient();
@@ -48,4 +48,19 @@ it('validates MangaDex and uploaded pages through the same prefetch path', async
   await expect(chapterQueryOptions('66666666-6666-4666-8666-666666666666').queryFn({ signal })).rejects.toMatchObject({ status: 502 });
   vi.mocked(uploadApi.getUpload).mockResolvedValue({ upload: { pages: ['https://images.example/page.jpg'] } });
   expect((await chapterQueryOptions('upload-123').queryFn({ signal })).pages).toEqual(['https://images.example/page.jpg']);
+});
+
+it('uses its existing single retry after the QQ source cooldown rather than wasting it during the cached failure', async () => {
+  vi.useFakeTimers();
+  const client = new QueryClient();
+  try {
+    vi.mocked(mangaApi.getChapter).mockRejectedValueOnce(Object.assign(new Error('source cooldown'), { status:503,retryAfterMs:30000 }))
+      .mockResolvedValueOnce(valid);
+    const result = client.fetchQuery(chapterQueryOptions(id));
+    await vi.advanceTimersByTimeAsync(29999);
+    expect(mangaApi.getChapter).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect((await result).pages).toHaveLength(1);
+    expect(mangaApi.getChapter).toHaveBeenCalledTimes(2);
+  } finally { client.clear(); }
 });

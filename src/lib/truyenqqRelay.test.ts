@@ -8,6 +8,28 @@ const json = (body: unknown, status = 200, headers = {}) => new Response(JSON.st
   status, headers: { 'Content-Type': 'application/json', ...headers },
 });
 
+it('keeps a standby QQ chapter and its signed source recovery on the same frontend host', async () => {
+  vi.stubGlobal('window', { location:new URL('https://standby.mangahub.art/chapter/qq--book-123--2') });
+  setSiteAccessRestricted(true);
+  const original='https://api.mangahub.art/api/manga/chapter/qq--book-123--2';
+  const local='https://standby.mangahub.art/api/manga/chapter/qq--book-123--2';
+  const send=vi.fn(async (url:string,options:RequestInit) => {
+    if (url.includes('workers.dev')) return new Response('chapter_content', { headers:{'X-TruyenQQ-Proof':'signed-source-proof'} });
+    if (options.method==='POST') return json({data:{item:{chapter_image:[{image_file:'/api/manga/truyenqq/image/book-123/2/1'}]}}});
+    const response=json({},503,{'X-TruyenQQ-Error':'http-403','X-TruyenQQ-Recovery':'1',
+      'X-TruyenQQ-Source-Path':'/truyen-tranh/book-123-chap-2'});
+    Object.defineProperty(response,'url',{value:url}); return response;
+  });
+  vi.stubGlobal('fetch',send);
+  const response=await fetchWithTruyenQQRelay(original,{headers:{Authorization:'Bearer reader'}},18000);
+  expect((await response.json()).data.item.chapter_image).toHaveLength(1);
+  expect(send.mock.calls.map(([url])=>url)).toEqual([local,
+    'https://mangahub-mangadex-edge.vinhytb3010.workers.dev/api/truyenqq-edge/truyen-tranh/book-123-chap-2',local]);
+  expect(send.mock.calls[1][1].credentials).toBe('omit');
+  expect(send.mock.calls[2][1].method).toBe('POST');
+  expect(new Headers(send.mock.calls[2][1].headers).get('Authorization')).toBe('Bearer reader');
+});
+
 it('overlaps the same two proven failed page fills and hands each proof back without extra relay requests', async () => {
   setSiteAccessRestricted(true);
   const paths = ['/tim-kiem-nang-cao/trang-58?sort=4', '/tim-kiem-nang-cao/trang-57?sort=4'];

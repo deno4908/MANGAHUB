@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { observeReaderPage } from './readerViewport';
+import { observeReaderPage, observeReaderRecovery } from './readerViewport';
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -16,7 +16,7 @@ it('shares two observers for a long mobile chapter and handles every entry in a 
   try {
     expect(observers).toHaveLength(2);
     expect(observers[0].observe).toHaveBeenCalledTimes(200);
-    const entries = [0, 1, 2].map(index => ({ target: elements[index], isIntersecting: index < 2 })) as IntersectionObserverEntry[];
+    const entries = [0, 1, 2].map(index => ({ target: elements[index], isIntersecting: index < 2 })) as unknown as IntersectionObserverEntry[];
     observers[0].callback(entries, observers[0] as unknown as IntersectionObserver);
     expect(callbacks.map(row => row.near.mock.calls.length).slice(0, 4)).toEqual([1, 1, 0, 0]);
     expect(observers[0].unobserve).toHaveBeenCalledTimes(2);
@@ -42,4 +42,25 @@ it('keeps reading usable on browsers without IntersectionObserver', () => {
   observeReaderPage(document.createElement('div'), callbacks)();
   expect(callbacks.near).toHaveBeenCalledOnce();
   expect(callbacks.visible).toHaveBeenCalledWith(true);
+});
+
+it('shares one repeat near-view observer only among failed pages and releases it when recovery ends', () => {
+  const observers: any[] = [];
+  vi.stubGlobal('IntersectionObserver', class {
+    observe = vi.fn(); unobserve = vi.fn(); disconnect = vi.fn();
+    constructor(public callback: IntersectionObserverCallback) { observers.push(this); }
+  });
+  const first = document.createElement('div'), second = document.createElement('div');
+  const changed = vi.fn();
+  const stopFirst = observeReaderRecovery(first, changed);
+  const stopSecond = observeReaderRecovery(second, changed);
+  try {
+    expect(observers).toHaveLength(1);
+    expect(observers[0].observe).toHaveBeenCalledTimes(2);
+    for (const isIntersecting of [false, true, false, true]) observers[0].callback([{ target: first, isIntersecting }], observers[0]);
+    expect(changed.mock.calls.map(call => call[0])).toEqual([false,true,false,true]);
+    expect(observers[0].unobserve).not.toHaveBeenCalled();
+    stopFirst(); expect(observers[0].disconnect).not.toHaveBeenCalled();
+    stopSecond(); expect(observers[0].disconnect).toHaveBeenCalledTimes(1);
+  } finally { stopFirst(); stopSecond(); }
 });

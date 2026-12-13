@@ -34,6 +34,7 @@ export function chapterQueryOptions(chapterId?: string) {
     gcTime: uploaded ? 10 * 60_000 : mangadex ? 5 * 60_000 : 30 * 60_000,
     retry: (attempt: number, error: Error & { status?: number }) =>
       !mangadex && attempt < 1 && (!error.status || error.status >= 500),
-    retryDelay: 1000,
+    retryDelay: (_attempt: number, error: Error & { retryAfterMs?: number }) =>
+      Number.isFinite(error.retryAfterMs) ? Math.max(1000, Math.min(60000, error.retryAfterMs!)) : 1000,
   };
 }

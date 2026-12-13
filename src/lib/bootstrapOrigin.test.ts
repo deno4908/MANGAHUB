@@ -104,3 +104,12 @@ it('keeps MangaDex reads inside the original total deadline without repeating a 
   await vi.advanceTimersByTimeAsync(8000); await failed;
   expect(send).toHaveBeenCalledTimes(1);
 });
+
+it('opens a QQ chapter over the frontend connection with one request and leaves QQ image routing alone', async () => {
+  const url='https://api.mangahub.art/api/manga/chapter/qq--book-123--2';
+  const send=vi.fn().mockResolvedValue(reply());vi.stubGlobal('fetch',send);
+  expect((await fetchWithTimeout(url,{headers})).ok).toBe(true);
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(send.mock.calls[0][0]).toBe('https://standby.mangahub.art/api/manga/chapter/qq--book-123--2');
+  expect(bootstrapOriginRoute('https://api.mangahub.art/api/manga/truyenqq/image/book-123/2/1',{headers})).toBeNull();
+});

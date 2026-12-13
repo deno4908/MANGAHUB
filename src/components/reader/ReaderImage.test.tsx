@@ -273,3 +273,146 @@ it('waits out a shared QQ relay failure and then recovers once without premature
   expect(request).toHaveBeenCalledTimes(5); // two API reads, two relay attempts and one signed handoff
   expect(screen.queryByRole('button')).toBeNull();
 });
+
+it('honors a full QQ Retry-After window and still retries automatically when it expires', async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal('IntersectionObserver', class { observe() {} unobserve() {} disconnect() {} });
+  vi.stubGlobal('URL', class extends URL {
+    static createObjectURL = vi.fn(() => 'blob:after-long-source-cooldown');
+    static revokeObjectURL = vi.fn();
+  });
+  const request = vi.spyOn(transport, 'fetchImageResponse')
+    .mockRejectedValueOnce(Object.assign(new Error('source cooldown'), { retryAfterMs: 60000 }))
+    .mockResolvedValue(new Response('page', { headers: { 'Content-Type': 'image/jpeg' } }));
+  const api = import.meta.env.VITE_API_URL || 'http://localhost:8000';
+  render(<ReaderImage src={`${api}/api/manga/truyenqq/image/cooldown-123/1/1`}
+    alt="Long cooldown" index={0} imageFit="width" pageGap={0} priority />);
+  await act(async () => {});
+  await act(async () => { await vi.advanceTimersByTimeAsync(59999); });
+  expect(request).toHaveBeenCalledTimes(1);
+  await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(screen.getByRole('img')).toHaveAttribute('src', 'blob:after-long-source-cooldown');
+});
+
+it('does not expire a healthy managed image while it is queued behind earlier downloads', async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal('IntersectionObserver', class { observe() {} unobserve() {} disconnect() {} });
+  vi.stubGlobal('URL', class extends URL {
+    static createObjectURL = vi.fn(() => 'blob:queued-reader-page');
+    static revokeObjectURL = vi.fn();
+  });
+  const request = vi.spyOn(transport, 'fetchImageResponse').mockImplementation((url, options) => {
+    if (url.endsWith('/41')) return Promise.resolve(new Response('page', { headers: { 'Content-Type': 'image/jpeg' } }));
+    return new Promise((_resolve, reject) => {
+      options?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')));
+    });
+  });
+  const api = import.meta.env.VITE_API_URL || 'http://localhost:8000';
+  const holds = Array.from({ length: 40 }, (_, n) => acquireReaderImage(`${api}/api/manga/truyenqq/image/queue-123/1/${n+1}`, 'visible'));
+  const settled = Promise.allSettled(holds.map(hold => hold.promise));
+  render(<ReaderImage src={`${api}/api/manga/truyenqq/image/queue-123/1/41`}
+    alt="Queued page" index={40} imageFit="width" pageGap={0} priority />);
+  try {
+    await act(async () => { await vi.advanceTimersByTimeAsync(60001); });
+    expect(screen.queryByRole('button')).toBeNull();
+    await act(async () => { holds.forEach(hold => hold.release()); await settled; });
+    expect(screen.getByRole('img')).toHaveAttribute('src', 'blob:queued-reader-page');
+    expect(request.mock.calls.filter(([url]) => url.endsWith('/41'))).toHaveLength(1);
+  } finally {
+    holds.forEach(hold => hold.release()); await settled;
+  }
+});
+
+it('retries a downloaded blob that never fires load or error instead of staying blank', async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal('IntersectionObserver', class { observe() {} unobserve() {} disconnect() {} });
+  let sequence = 0;
+  vi.stubGlobal('URL', class extends URL {
+    static createObjectURL = vi.fn(() => `blob:decode-watchdog-${++sequence}`);
+    static revokeObjectURL = vi.fn();
+  });
+  const request = vi.spyOn(transport, 'fetchImageResponse').mockImplementation(async () => new Response('page', { headers: { 'Content-Type': 'image/jpeg' } }));
+  const api = import.meta.env.VITE_API_URL || 'http://localhost:8000';
+  render(<ReaderImage src={`${api}/api/manga/truyenqq/image/decode-123/1/1`}
+    alt="Decode watchdog" index={0} imageFit="width" pageGap={0} priority />);
+  await act(async () => {});
+  expect(request).toHaveBeenCalledTimes(1);
+  await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(screen.getByRole('img')).toHaveAttribute('src', 'blob:decode-watchdog-2');
+  fireEvent.load(screen.getByRole('img'));
+  await act(async () => { await vi.advanceTimersByTimeAsync(60000); });
+  expect(request).toHaveBeenCalledTimes(2);
+});
+
+it('reveals already decoded pixels after a missed load event without downloading again', async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal('IntersectionObserver', class { observe() {} unobserve() {} disconnect() {} });
+  vi.stubGlobal('URL', class extends URL {
+    static createObjectURL=vi.fn(()=> 'blob:missed-load-event'); static revokeObjectURL=vi.fn();
+  });
+  const request=vi.spyOn(transport,'fetchImageResponse').mockResolvedValue(new Response('page',{headers:{'Content-Type':'image/jpeg'}}));
+  const api=import.meta.env.VITE_API_URL || 'http://localhost:8000';
+  render(<ReaderImage src={`${api}/api/manga/truyenqq/image/missed-load-123/1/1`}
+    alt="Missed load" index={0} imageFit="width" pageGap={0} priority />);
+  await act(async()=>{});
+  const image=screen.getByRole('img');
+  Object.defineProperties(image,{complete:{value:true},naturalWidth:{value:600},naturalHeight:{value:900}});
+  await act(async()=>{await vi.advanceTimersByTimeAsync(10000);});
+  expect(image).not.toHaveClass('invisible');
+  expect(request).toHaveBeenCalledTimes(1);
+});
+
+it('resumes a paused failed page as soon as it reenters the near-view area, before it is visible', async () => {
+  vi.useFakeTimers();
+  const observers: Array<{ callback: IntersectionObserverCallback }> = [];
+  vi.stubGlobal('IntersectionObserver', class {
+    observe() {} unobserve() {} disconnect() {}
+    constructor(public callback: IntersectionObserverCallback) { observers.push(this); }
+  });
+  let top = 0;
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(() =>
+    ({ top, bottom: top + 600, height: 600 }) as DOMRect);
+  vi.stubGlobal('URL', class extends URL {
+    static createObjectURL = vi.fn(() => 'blob:near-view-recovered');
+    static revokeObjectURL = vi.fn();
+  });
+  const request = vi.spyOn(transport, 'fetchImageResponse').mockRejectedValueOnce(new Error('temporary source failure'))
+    .mockResolvedValue(new Response('page', { headers: { 'Content-Type': 'image/jpeg' } }));
+  const api = import.meta.env.VITE_API_URL || 'http://localhost:8000';
+  const view = render(<ReaderImage src={`${api}/api/manga/truyenqq/image/near-123/1/1`}
+    alt="Near-view recovery" index={0} imageFit="width" pageGap={0} priority />);
+  await act(async () => {});
+  const target = view.container.querySelector('[data-reader-page]')!;
+  top = 5000;
+  await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+  expect(request).toHaveBeenCalledTimes(1);
+  top = 900; // Approaching, still below the viewport; visible state does not change.
+  act(() => observers[2].callback([{ target, isIntersecting:true }] as IntersectionObserverEntry[], {} as IntersectionObserver));
+  await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(screen.getByRole('img')).toHaveAttribute('src', 'blob:near-view-recovered');
+});
+
+it('does not skip a QQ source cooldown when network or visibility events fire', async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal('IntersectionObserver', class { observe() {} unobserve() {} disconnect() {} });
+  vi.stubGlobal('URL', class extends URL {
+    static createObjectURL = vi.fn(() => 'blob:cooldown-after-network');
+    static revokeObjectURL = vi.fn();
+  });
+  const request = vi.spyOn(transport, 'fetchImageResponse')
+    .mockRejectedValueOnce(Object.assign(new Error('source cooldown'), { retryAfterMs:30000 }))
+    .mockResolvedValue(new Response('page', { headers: { 'Content-Type':'image/jpeg' } }));
+  const api = import.meta.env.VITE_API_URL || 'http://localhost:8000';
+  render(<ReaderImage src={`${api}/api/manga/truyenqq/image/online-cooldown-123/1/1`}
+    alt="Cooldown on reconnect" index={0} imageFit="width" pageGap={0} priority />);
+  await act(async () => {});
+  await act(async () => { window.dispatchEvent(new Event('online')); document.dispatchEvent(new Event('visibilitychange')); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(29999); });
+  expect(request).toHaveBeenCalledTimes(1);
+  await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+  expect(request).toHaveBeenCalledTimes(2);
+});

@@ -4,8 +4,26 @@ type PageObserver = {
 };
 
 const pages = new Map<Element, PageObserver>();
+const recovering = new Map<Element, (near: boolean) => void>();
 let preload: IntersectionObserver | undefined;
 let viewport: IntersectionObserver | undefined;
+let recovery: IntersectionObserver | undefined;
+
+/** Only failed pages need repeat near-view notifications. Healthy pages retain
+ * their one-shot preload observers and never cause repeated network work.
+ */
+export function observeReaderRecovery(element: Element, changed: (near: boolean) => void): () => void {
+  if (typeof IntersectionObserver === 'undefined') return () => {};
+  if (!recovery) recovery = new IntersectionObserver(entries => {
+    for (const entry of entries) recovering.get(entry.target)?.(entry.isIntersecting);
+  }, { rootMargin: '1000px 0px', threshold: 0 });
+  recovering.set(element, changed);
+  recovery.observe(element);
+  return () => {
+    recovering.delete(element); recovery?.unobserve(element);
+    if (!recovering.size) { recovery?.disconnect(); recovery = undefined; }
+  };
+}
 
 /** Two observers for the whole reader, including chapters with hundreds of pages. */
 export function observeReaderPage(element: Element, callbacks: PageObserver): () => void {
