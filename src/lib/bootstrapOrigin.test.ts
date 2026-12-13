@@ -62,7 +62,7 @@ it('does not retry caller cancellation or keep trying a failed alternative', asy
 
 it('never relocates refresh/OAuth cookies, mutations, guests, arbitrary APIs or external URLs', () => {
   for (const url of ['https://auth.mangahub.art/auth/refresh', 'https://auth.mangahub.art/auth/google',
-    'https://api.mangahub.art/api/manga/homepage', 'https://api.mangahub.art/internal/source-access',
+    'https://api.mangahub.art/api/manga/detail/book-123', 'https://api.mangahub.art/internal/source-access',
     'https://api.mangahub.art.evil.test/api/site-access', 'https://user:pass@api.mangahub.art/api/site-access']) {
     expect(bootstrapOriginRoute(url, { headers })).toBeNull();
   }
@@ -130,6 +130,40 @@ it('does not duplicate a slow library database read at the bootstrap deadline', 
   const send = vi.fn().mockImplementation(() => new Promise(resolve => setTimeout(() => resolve(reply()), 6500)));
   vi.stubGlobal('fetch', send);
   const request = fetchWithTimeout('https://api.mangahub.art/api/bookmarks/', { headers }, 10000);
+  await vi.advanceTimersByTimeAsync(6500);
+  expect((await request).ok).toBe(true);
+  expect(send).toHaveBeenCalledTimes(1);
+});
+
+it.each(['homepage?attach_ratings=false&lightweight=true&include_ongoing=false', 'featured?limit=12',
+  'trending?limit=24&source=all', 'categories'])('loads Home %s with a single existing standby connection', async path => {
+  const url = `https://api.mangahub.art/api/manga/${path}`;
+  const send = vi.fn().mockResolvedValue(reply()); vi.stubGlobal('fetch', send);
+  expect((await fetchWithTimeout(url, { headers })).ok).toBe(true);
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(send.mock.calls[0][0]).toBe(`https://standby.mangahub.art/api/manga/${path}`);
+  expect(new Headers(send.mock.calls[0][1].headers).get('Authorization')).toBe(headers.Authorization);
+  expect(bootstrapOriginRoute(url, {})).toBeNull();
+  expect(bootstrapOriginRoute(url, { headers, method: 'POST' })).toBeNull();
+});
+
+it('loads public maintenance on standby before restoring a session, without moving any other guest API', async () => {
+  const send = vi.fn().mockResolvedValue(reply()); vi.stubGlobal('fetch', send);
+  expect((await fetchWithTimeout('https://api.mangahub.art/api/maintenance', {})).ok).toBe(true);
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(send.mock.calls[0][0]).toBe('https://standby.mangahub.art/api/maintenance');
+  expect(new Headers(send.mock.calls[0][1].headers).has('Authorization')).toBe(false);
+  for (const url of ['https://api.mangahub.art/api/site-access', 'https://auth.mangahub.art/auth/me',
+    'https://api.mangahub.art/api/manga/homepage', 'https://api.mangahub.art/api/admin/maintenance']) {
+    expect(bootstrapOriginRoute(url, {})).toBeNull();
+  }
+});
+
+it('does not repeat a slow QQ Home read at the other origin after four seconds', async () => {
+  vi.useFakeTimers();
+  const send = vi.fn().mockImplementation(() => new Promise(resolve => setTimeout(() => resolve(reply()), 6500)));
+  vi.stubGlobal('fetch', send);
+  const request = fetchWithTimeout('https://api.mangahub.art/api/manga/homepage', { headers }, 20000);
   await vi.advanceTimersByTimeAsync(6500);
   expect((await request).ok).toBe(true);
   expect(send).toHaveBeenCalledTimes(1);
