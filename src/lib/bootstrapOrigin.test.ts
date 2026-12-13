@@ -71,3 +71,36 @@ it('never relocates refresh/OAuth cookies, mutations, guests, arbitrary APIs or 
   vi.stubGlobal('window', { location: new URL('https://mangahub.art') });
   expect(bootstrapOriginRoute(access, { headers })).toBeNull();
 });
+
+it.each(['browse?page=1&limit=24&sort=popular', 'detail/book-123?max_chapters=all',
+  'chapters/book-123?page=2', 'chapter/chapter-123?mode=saver'])('loads MangaDex %s on the existing frontend connection with one read', async path => {
+  const url = `https://api.mangahub.art/api/manga/mangadex/${path}`;
+  const send = vi.fn().mockResolvedValue(reply()); vi.stubGlobal('fetch', send);
+  const response = await fetchWithTimeout(url, { headers });
+  expect(response.ok).toBe(true);
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(send.mock.calls[0][0]).toBe(`https://standby.mangahub.art/api/manga/mangadex/${path}`);
+  expect(new Headers(send.mock.calls[0][1].headers).get('Authorization')).toBe(headers.Authorization);
+});
+
+it('does not duplicate a legitimately cold MangaDex detail read after the bootstrap stall deadline', async () => {
+  vi.useFakeTimers();
+  const send = vi.fn().mockImplementation(() => new Promise(resolve => setTimeout(() => resolve(reply()), 6500)));
+  vi.stubGlobal('fetch', send);
+  const request = fetchWithTimeout('https://api.mangahub.art/api/manga/mangadex/detail/book-123', { headers }, 20000);
+  await vi.advanceTimersByTimeAsync(6500);
+  expect((await request).ok).toBe(true);
+  expect(send).toHaveBeenCalledTimes(1);
+});
+
+it('keeps MangaDex reads inside the original total deadline without repeating a timed-out source read', async () => {
+  vi.useFakeTimers();
+  const send = vi.fn().mockImplementation((_url, options) => new Promise((_resolve, reject) => {
+    options.signal.addEventListener('abort', () => reject(new DOMException('timeout', 'AbortError')));
+  }));
+  vi.stubGlobal('fetch', send);
+  const failed = expect(fetchWithTimeout('https://api.mangahub.art/api/manga/mangadex/browse', { headers }, 8000))
+    .rejects.toMatchObject({ name: 'AbortError' });
+  await vi.advanceTimersByTimeAsync(8000); await failed;
+  expect(send).toHaveBeenCalledTimes(1);
+});

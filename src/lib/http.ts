@@ -10,7 +10,8 @@ export async function fetchWithTimeout(url: string, options: RequestInit, timeou
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const imageRoute = imageOriginRoute(url, options.method);
-    const route = imageRoute || bootstrapOriginRoute(url, options);
+    const localRead = imageRoute ? null : bootstrapOriginRoute(url, options);
+    const route = imageRoute || localRead;
     const first = route?.preferBackup ? route.backup : url;
     let canRetryFailure = true;
     const send = async (target: string) => {
@@ -25,9 +26,9 @@ export async function fetchWithTimeout(url: string, options: RequestInit, timeou
       // leg deadline restarted healthy image downloads on slower connections.
       let legTimer: ReturnType<typeof setTimeout> | undefined;
       const progress = () => {
-        if (!route) return;
+        if (!route || localRead?.idleTimeoutMs === null) return;
         clearTimeout(legTimer);
-        legTimer = setTimeout(() => leg.abort(), Math.min(imageRoute ? 6_000 : 4_000, timeoutMs));
+        legTimer = setTimeout(() => leg.abort(), Math.min(imageRoute ? 6_000 : localRead!.idleTimeoutMs!, timeoutMs));
       };
       progress();
       try {
