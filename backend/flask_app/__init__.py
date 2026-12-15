@@ -91,14 +91,14 @@ def create_app() -> Flask:
     def enforce_maintenance_mode():
         if request.method == "OPTIONS":
             return None
-        if request.path in {"/health", "/auth/health"}:
+        # These routes are available during maintenance, including session
+        # restoration. Avoid a redundant settings read on the login path.
+        if request.path in {"/health", "/auth/health"} or request.path in maintenance_auth_bootstrap_paths:
             return None
         state = get_maintenance_state()
         if not state.get("enabled"):
             return None
         if is_admin_authorized(request.headers.get("Authorization")):
-            return None
-        if request.path in maintenance_auth_bootstrap_paths:
             return None
         response = jsonify(maintenance_payload(state))
         response.status_code = 503

@@ -15,6 +15,23 @@ from flask_app.auth import routes
 import redis_runtime
 
 
+def test_restore_does_not_wait_for_maintenance_but_me_stays_restricted(monkeypatch):
+    monkeypatch.setattr(flask_app, "ensure_security_redis_available", lambda: None)
+    monkeypatch.setattr(config, "REDIS_FALLBACK_URL", "")
+    monkeypatch.setattr(flask_app, "is_admin_authorized", lambda auth: False)
+    lookup = Mock(return_value={"enabled": True})
+    monkeypatch.setattr(flask_app, "get_maintenance_state", lookup)
+    app = flask_app.create_app()
+    app.config.update(TESTING=True)
+    monkeypatch.setattr(flask_app.limiter, "enabled", False)
+    client = app.test_client()
+    headers = {"Origin": config.FRONTEND_URL, "X-MangaHub-CSRF": "1"}
+    assert client.post("/auth/refresh", json={}, headers=headers).status_code == 401
+    lookup.assert_not_called()
+    assert client.get("/auth/me").status_code == 503
+    lookup.assert_called_once()
+
+
 @pytest.mark.parametrize("case,status", [
     ("active", 200), ("banned", 403), ("revoked", 401), ("unavailable", 503),
 ])
