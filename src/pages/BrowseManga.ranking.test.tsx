@@ -98,6 +98,16 @@ it.each([
   }
 });
 
+it('leaves missing QQ chapters to the card batch without fetching full details on grid mount', async () => {
+  const detail = vi.spyOn(mangaApi, 'getDetail').mockResolvedValue({});
+  vi.mocked(mangaApi.getOTruyenFiltered).mockResolvedValue(page(Array.from({ length: 24 }, (_, index) => ({
+    slug: `book-${index + 1}`, source: 'truyenqq', name: `Story ${index + 1}`, chaptersLatest: [],
+  }))));
+  show('/manga?source=truyenqq&sort=popular');
+  await waitFor(() => expect(screen.getByTestId('ranked-cards')).toHaveTextContent('Story 24'));
+  expect(detail).not.toHaveBeenCalled();
+});
+
 it('sorts QQ popularity by the displayed local views rather than the source page order', async () => {
   vi.mocked(mangaApi.getOTruyenFiltered).mockResolvedValue(page([
     { slug: 'low-1', name: 'Low views', source: 'truyenqq', local_view_count: 2, view_count: 2, thumb_url: '/api/manga/truyenqq/cover/low-1' },

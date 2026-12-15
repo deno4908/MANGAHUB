@@ -117,6 +117,87 @@ def test_metadata_and_chapter_subsets_reuse_only_fresh_verified_publications(mon
     asyncio.run(check())
 
 
+class CountedCatalog:
+    def __init__(self, rows):
+        self.rows = rows
+        self.reads = []
+        self.fail = False
+
+    def table(self, name):
+        db = self
+
+        class Query:
+            limit_value = None
+            keys = None
+
+            def select(self, fields, count=None):
+                self.count = count
+                return self
+
+            def eq(self, field, value):
+                assert name == "manga_uploads" and (field, value) == ("status", "published")
+                self.published = True
+                return self
+
+            def limit(self, size):
+                self.limit_value = size
+                return self
+
+            def in_(self, field, keys):
+                self.keys = keys
+                return self
+
+            def execute(self):
+                assert name != "manga_uploads" or self.published
+                db.reads.append((name, self.count, self.limit_value))
+                if db.fail:
+                    raise RuntimeError("temporary outage")
+                rows = [r for r in db.rows if self.keys is None or r["manga_slug"] in self.keys]
+                return SimpleNamespace(data=rows[:self.limit_value], count=len(rows))
+        return Query()
+
+
+def test_disjoint_groups_share_complete_catalog_and_return_only_requested_rows():
+    db = CountedCatalog([{"manga_slug": "local", "genres": ["Drama"]}])
+    async def check():
+        local, other = await asyncio.gather(visibility.published_uploads(db, ["local"]),
+                                            visibility.published_uploads(db, ["other"]))
+        assert other == {}
+        local["local"]["genres"].clear()
+        assert (await visibility.published_uploads(db, ["local"]))["local"]["genres"] == ["Drama"]
+        assert db.reads == [("manga_uploads", "exact", 128)]
+        assert await manga._fetch_override_rows_by_slugs(db, ["other"]) == {}
+        assert list(await manga._fetch_override_rows_by_slugs(db, ["local"])) == ["local"]
+        assert len(db.reads) == 2
+    asyncio.run(check())
+
+
+def test_truncated_snapshot_uses_filtered_queries_for_both_catalogs():
+    db = CountedCatalog([{"manga_slug": f"book-{n}"} for n in range(130)])
+    async def check():
+        assert "book-129" in await visibility.published_uploads(db, ["book-129"])
+        assert "book-129" in await manga._fetch_override_rows_by_slugs(db, ["book-129"])
+        assert len(db.reads) == 4
+    asyncio.run(check())
+
+
+def test_failed_refresh_does_not_reuse_expired_absence_or_cache_failure(monkeypatch):
+    from fastapi_app.services import public_reads
+    db = CountedCatalog([])
+    async def check():
+        assert await visibility.published_uploads(db, ["qq"]) == {}
+        key = next(k for k in public_reads._values if k[:2] == ("small-catalog", db))
+        monkeypatch.setitem(public_reads._values, key, (0, {}))
+        db.fail = True
+        with pytest.raises(HTTPException) as exc:
+            await visibility.published_uploads(db, ["qq"])
+        assert exc.value.status_code == 503
+        db.fail = False
+        db.rows.append({"manga_slug": "qq"})
+        assert "qq" in await visibility.published_uploads(db, ["qq"])
+    asyncio.run(check())
+
+
 def test_top_ratings_hide_unmatched_books_without_deleting_scores(memory):
     from fastapi_app.routers.ratings import get_top_rated_manga
     rows = [{"user_id": "reader", "manga_slug": slug, "score": 5, "updated_at": "2026-10-21"}

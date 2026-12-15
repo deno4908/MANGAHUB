@@ -68,9 +68,14 @@ async function flush() {
   }));
 }
 
+export function supportsCardChapter(identifier: string): boolean {
+  const id = identifier.trim().toLowerCase();
+  return id.length <= 200 && /^[a-z0-9]+(?:-+[a-z0-9]+)*$/.test(id);
+}
+
 export function requestCardChapter(identifier: string): Promise<CardChapterResult> {
   const id = identifier.trim().toLowerCase();
-  if (id.length > 200 || !/^[a-z0-9]+(?:-+[a-z0-9]+)*$/.test(id)) return Promise.resolve({ chapter: null, pending: false });
+  if (!supportsCardChapter(id)) return Promise.resolve({ chapter: null, pending: false });
   return new Promise((resolve, reject) => {
     queued.set(id, [...(queued.get(id) || []), { resolve, reject }]);
     if (!timer) timer = setTimeout(() => void flush(), 30);

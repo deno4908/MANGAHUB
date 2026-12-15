@@ -9,6 +9,7 @@ import { mangaApi, ratingApi } from '@/lib/api';
 import { loadHomeCardMetadata, cardMetadataRetryInterval } from '@/lib/homeCardMetadata';
 import { resolveSavedMangaCover } from '@/lib/savedManga';
 import { canCacheCover, warmCovers } from '@/lib/coverCache';
+import { needsCardChapter, supportsCardChapter } from '@/lib/cardChapters';
 import { adaptListData, adaptMangaDetail, thumbFallbackUrl, thumbUrl } from '@/lib/adapters';
 import { isMatureManga } from '@/lib/contentFilter';
 import {
@@ -1010,6 +1011,10 @@ const shouldSyncRealChapterForBrowse = (item: Manga): boolean => {
   if (isInvalidPublicMangaSlug(slug)) return false;
   if (item.externalUrl) return false;
   if (isMangaDexSlug(slug)) return false;
+  // MangaCard already batches missing QQ chapters, including retries. Avoid
+  // downloading full chapter lists for up to 12 of those same cards on mount.
+  // Local uploads and IDs unsupported by the batch still use detail sync.
+  if (item.releaseChapter || (needsCardChapter(item) && supportsCardChapter(item.slug || item.id))) return false;
 
   return true;
 };

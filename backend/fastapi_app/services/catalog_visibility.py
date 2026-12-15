@@ -8,7 +8,7 @@ from threading import Lock
 from fastapi import HTTPException
 
 from fastapi_app.services.cache_service import cache
-from fastapi_app.services.public_reads import cached_public_read
+from fastapi_app.services.public_reads import cached_public_read, small_catalog_rows
 
 PREFIX = "catalog:qq-sync:v1:"
 _publication_lock = Lock()
@@ -52,8 +52,9 @@ async def published_uploads(db, identifiers):
         rows = ([entry[2] for entry in known if entry[2] is not None]
                 if all(entry and entry[0] is db and entry[1] > now for entry in known) else None)
 
+    fields = "manga_slug,title,cover_url,genres,publish_status"
     def load():
-        result = (db.table("manga_uploads").select("manga_slug,title,cover_url,genres,publish_status")
+        result = (db.table("manga_uploads").select(fields)
                   .in_("manga_slug", identifiers).eq("status", "published").execute())
         if not isinstance(getattr(result, "data", None), list):
             raise RuntimeError("Invalid local publication response")
@@ -68,8 +69,15 @@ async def published_uploads(db, identifiers):
         return result.data
 
     if rows is None:
-        rows = await cached_public_read(("published-card-metadata", id(db), identifiers), load, None,
-                                        ttl=_PUBLICATION_TTL, wait_seconds=1.5)
+        try:
+            snapshot = await small_catalog_rows(db, "manga_uploads", fields, ttl=_PUBLICATION_TTL, wait_seconds=1.5)
+            if snapshot is not None:
+                rows = [snapshot[key] for key in identifiers if key in snapshot]
+            else:
+                rows = await cached_public_read(("published-card-metadata", db, identifiers), load, None,
+                                                ttl=_PUBLICATION_TTL, wait_seconds=1.5, fresh_only=True)
+        except RuntimeError:
+            rows = None
     if rows is None:
         raise HTTPException(503, "Chưa thể kiểm tra dữ liệu truyện cục bộ. Vui lòng thử lại.")
     return {row["manga_slug"]: {"id": row["manga_slug"], "slug": row["manga_slug"],

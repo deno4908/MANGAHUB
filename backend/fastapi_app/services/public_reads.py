@@ -14,12 +14,14 @@ _values = OrderedDict()
 _pending = {}
 
 
-async def cached_public_read(key, loader, default, *, ttl=15, wait_seconds=1.0):
+async def cached_public_read(key, loader, default, *, ttl=15, wait_seconds=1.0, fresh_only=False):
     now = time.monotonic()
     previous = _values.get(key)
     if previous and previous[0] > now:
         _values.move_to_end(key)
         return deepcopy(previous[1])
+    if fresh_only:
+        previous = None
     pending_key = (asyncio.get_running_loop(), key)
     task = _pending.get(pending_key)
     if task is None:
@@ -31,6 +33,8 @@ async def cached_public_read(key, loader, default, *, ttl=15, wait_seconds=1.0):
             try:
                 value = await asyncio.get_running_loop().run_in_executor(_executor, loader)
             except Exception:
+                if fresh_only:
+                    return default
                 value = previous[1] if previous else default
                 lifetime = 10
             _values[key] = (time.monotonic() + lifetime, deepcopy(value))
@@ -54,3 +58,33 @@ async def cached_public_read(key, loader, default, *, ttl=15, wait_seconds=1.0):
         return deepcopy(await asyncio.wait_for(asyncio.shield(task), timeout=wait_seconds))
     except asyncio.TimeoutError:
         return deepcopy(default)
+
+
+async def small_catalog_rows(db, table, fields, *, ttl, wait_seconds=1.0):
+    """Share one bounded public read across different card groups.
+
+    Only a complete response can establish that an arbitrary slug is absent.
+    A larger catalog or a lower PostgREST row cap uses filtered queries.
+    """
+    def load():
+        try:
+            query = db.table(table).select(fields, count="exact")
+        except TypeError:  # Older clients without exact counts
+            return None
+        if table == "manga_uploads":
+            query = query.eq("status", "published")
+        result = query.limit(128).execute()
+        rows = result.data
+        if not isinstance(rows, list):
+            raise ValueError("Invalid catalog response")
+        if getattr(result, "count", None) != len(rows) or len(rows) > 128:
+            return None
+        return {row["manga_slug"]: row for row in rows}
+
+    # Keep the client in the bounded key so an old client's identity cannot be
+    # recycled for a different RLS context. Failures aren't cached as empties.
+    rows = await cached_public_read(("small-catalog", db, table, fields), load, False,
+                                    ttl=ttl, wait_seconds=wait_seconds, fresh_only=True)
+    if rows is False:
+        raise RuntimeError("Catalog lookup unavailable")
+    return rows

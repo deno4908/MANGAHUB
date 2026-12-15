@@ -25,7 +25,7 @@ from config import config
 from fastapi_app.dependencies import get_optional_user, get_supabase, get_supabase_public
 from fastapi_app.services.cache_service import cache
 from fastapi_app.services import mangadex_service, truyenqq_service
-from fastapi_app.services.public_reads import cached_public_read
+from fastapi_app.services.public_reads import cached_public_read, small_catalog_rows
 from fastapi_app.services.request_coalescing import coalesce_reads
 otruyen_service = truyenqq_service  # compatibility for existing integrations
 
@@ -662,9 +662,13 @@ async def _fetch_override_rows_by_slugs(db: Any, slugs: list[Any]) -> dict[str, 
         return {}
 
     try:
-        result = await cached_public_read(("overrides", id(db), tuple(lookup_slugs)),
+        fields = "manga_slug,is_featured,featured_at,admin_notes"
+        snapshot = await small_catalog_rows(db, "manga_overrides", fields, ttl=15)
+        if snapshot is not None:
+            return {slug: snapshot[slug] for slug in lookup_slugs if slug in snapshot}
+        result = await cached_public_read(("overrides", db, tuple(lookup_slugs)),
             lambda: db.table("manga_overrides")
-            .select("manga_slug,is_featured,featured_at,admin_notes")
+            .select(fields)
             .in_("manga_slug", lookup_slugs)
             .execute(), None
         )
