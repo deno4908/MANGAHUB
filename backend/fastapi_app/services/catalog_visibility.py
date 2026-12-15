@@ -1,5 +1,9 @@
 """Hide verified, unmatched legacy QQ entries without deleting local history."""
 import re
+import time
+from collections import OrderedDict
+from copy import deepcopy
+from threading import Lock
 
 from fastapi import HTTPException
 
@@ -7,6 +11,9 @@ from fastapi_app.services.cache_service import cache
 from fastapi_app.services.public_reads import cached_public_read
 
 PREFIX = "catalog:qq-sync:v1:"
+_publication_lock = Lock()
+_publications = OrderedDict()
+_PUBLICATION_TTL = 30
 
 
 def legacy_qq_identifier(identifier):
@@ -36,18 +43,36 @@ async def published_uploads(db, identifiers):
     if not identifiers:
         return {}
 
+    # Metadata and latest chapters often request different subsets of the
+    # same visible cards. Reuse a complete answer only within the original
+    # freshness window. A partial hit still uses one normal batched query.
+    with _publication_lock:
+        now = time.monotonic()
+        known = [_publications.get(identifier) for identifier in identifiers]
+        rows = ([entry[2] for entry in known if entry[2] is not None]
+                if all(entry and entry[0] is db and entry[1] > now for entry in known) else None)
+
     def load():
         result = (db.table("manga_uploads").select("manga_slug,title,cover_url,genres,publish_status")
                   .in_("manga_slug", identifiers).eq("status", "published").execute())
         if not isinstance(getattr(result, "data", None), list):
             raise RuntimeError("Invalid local publication response")
+        published = {row["manga_slug"]: row for row in result.data}
+        with _publication_lock:
+            expires = time.monotonic() + _PUBLICATION_TTL
+            for identifier in identifiers:
+                _publications[identifier] = (db, expires, published.get(identifier))
+                _publications.move_to_end(identifier)
+            while len(_publications) > 1024:
+                _publications.popitem(last=False)
         return result.data
 
-    rows = await cached_public_read(("published-card-metadata", id(db), identifiers), load, None,
-                                   ttl=30, wait_seconds=1.5)
+    if rows is None:
+        rows = await cached_public_read(("published-card-metadata", id(db), identifiers), load, None,
+                                        ttl=_PUBLICATION_TTL, wait_seconds=1.5)
     if rows is None:
         raise HTTPException(503, "Chưa thể kiểm tra dữ liệu truyện cục bộ. Vui lòng thử lại.")
     return {row["manga_slug"]: {"id": row["manga_slug"], "slug": row["manga_slug"],
             "source": "uploaded", "title": row.get("title") or "", "cover_url": row.get("cover_url") or "",
-            "genres": row.get("genres") or [], "status": row.get("publish_status") or "ongoing"}
+            "genres": deepcopy(row.get("genres") or []), "status": row.get("publish_status") or "ongoing"}
             for row in rows if row.get("manga_slug") in identifiers}

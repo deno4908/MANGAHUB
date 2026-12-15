@@ -1,5 +1,26 @@
 const STANDBY = 'https://standby.mangahub.art';
 
+const batchReads = new Set(['/api/manga/metadata/batch', '/api/manga/chapters/latest/batch', '/api/ratings/batch']);
+
+// These POSTs carry arrays of IDs. Choose one connection before sending the
+// body, without adding POST replay to the GET/HEAD failover mechanism.
+export function batchReadUrl(value: string, method: string, authorization?: string) {
+  if (typeof window === 'undefined' || window.location.origin !== STANDBY ||
+      method.toUpperCase() !== 'POST' || !authorization?.startsWith('Bearer ')) return value;
+  try {
+    const url = new URL(value);
+    if (url.origin === 'https://api.mangahub.art' && !url.username && !url.password && batchReads.has(url.pathname)) {
+      return STANDBY + url.pathname + url.search;
+    }
+  } catch { /* Leave validation of other URLs to fetch. */ }
+  return value;
+}
+
+export function usesStandbyTicket(responseUrl: string) {
+  return typeof window !== 'undefined' && window.location.origin === STANDBY &&
+    responseUrl === STANDBY + '/api/site-access';
+}
+
 /** Reuse the standby connection for bootstrap, Home, library and chapter/catalog reads.
  * Refresh/OAuth cookies stay on their original auth host. Images have their own
  * transport; no writes, QQ relay fills or arbitrary endpoints are moved here.

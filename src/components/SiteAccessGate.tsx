@@ -125,7 +125,7 @@ export default function SiteAccessGate({ children }: { children: ReactNode }) {
   if (allowed || adminRecovery)
     return (
       <>
-        <CatalogUpdates />
+        <CatalogUpdates standbyTicket={access.data?.standbyTicket} />
         {children}
       </>
     );

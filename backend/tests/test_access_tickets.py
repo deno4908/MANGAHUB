@@ -369,6 +369,34 @@ def test_live_roles_are_required_for_writes_even_when_a_read_ticket_exists(envir
     assert len(db.calls) > count
 
 
+@pytest.mark.parametrize("path,payload", [
+    ("/api/manga/metadata/batch", {"identifiers": []}),
+    ("/api/manga/chapters/latest/batch", {"identifiers": []}),
+    ("/api/ratings/batch", {"manga_slugs": []}),
+])
+def test_catalog_batch_reads_verify_bearer_and_revocation_without_live_profile(environment, monkeypatch, path, payload):
+    from unittest.mock import AsyncMock
+    from fastapi_app.routers import manga
+    from fastapi_app.services import card_metadata, card_chapters
+    db, token = environment
+    c = client()
+    headers = bearer(token())
+    assert c.get("/api/site-access", headers=headers).status_code == 200
+    monkeypatch.setattr(manga, "_get_hidden_slugs", AsyncMock(return_value={}))
+    monkeypatch.setattr(card_metadata, "get_many", AsyncMock(return_value={}))
+    monkeypatch.setattr(card_chapters, "get_many", AsyncMock(return_value={}))
+    db.calls.clear()
+    assert c.post(path, headers=headers, json=payload).status_code == 200
+    assert db.calls == []
+    assert c.post(path, json=payload).status_code == 403
+    cookie = c.cookies.get(tickets.cookie_name())
+    assert c.post(path, headers={"Authorization": "AccessTicket " + cookie}, json=payload).status_code == 401
+    assert c.post(path, headers=bearer("invalid"), json=payload).status_code == 401
+    who = tickets.identity(jwt.decode(headers["Authorization"][7:], options={"verify_signature": False}))
+    tickets.revoke_sessions(who)
+    assert c.post(path, headers=headers, json=payload).status_code == 401
+
+
 def test_refreshing_supabase_jwt_does_not_require_a_new_access_ticket(environment):
     db, token = environment
     c = client(); c.get("/api/site-access", headers=bearer(token()))

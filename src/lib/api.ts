@@ -1,4 +1,5 @@
 import { fetchWithTimeout } from "./http";
+import { batchReadUrl, usesStandbyTicket } from './bootstrapOrigin';
 import { retryAfterMs } from './retryAfter';
 import { fetchWithTruyenQQRelay } from "./truyenqqRelay";
 import { isSiteAccessRestricted, setSiteAccessRestricted } from './siteAccessState';
@@ -698,9 +699,10 @@ async function apiFetchResponse(url: string, options: ApiRequestInit = {}): Prom
     headers["Authorization"] = `Bearer ${accessToken}`;
   }
 
+  const target = batchReadUrl(url, requestMethod, headers.Authorization);
   let res: Response;
   try {
-    res = await fetchWithTruyenQQRelay(url, { ...requestOptions, headers }, requestTimeoutMs, getQQRecoveryAuthorization);
+    res = await fetchWithTruyenQQRelay(target, { ...requestOptions, headers }, requestTimeoutMs, getQQRecoveryAuthorization);
   } catch (err: any) {
     if (err?.name === "AbortError") {
       throw new Error("Yêu cầu quá thời gian, vui lòng thử lại");
@@ -728,7 +730,7 @@ async function apiFetchResponse(url: string, options: ApiRequestInit = {}): Prom
     if (refreshed) {
       headers["Authorization"] = `Bearer ${accessToken}`;
       const retry = await fetchWithTruyenQQRelay(
-        url,
+        target,
         { ...requestOptions, headers },
         requestTimeoutMs,
         getQQRecoveryAuthorization,
@@ -2157,6 +2159,7 @@ export const groupApi = {
 };
 
 export type SiteAccessState = {
+  standbyTicket?: boolean;
   enabled: boolean;
   allowed: boolean;
   authenticated: boolean;
@@ -2166,9 +2169,12 @@ export type SiteAccessState = {
 };
 export const siteAccessApi = {
   getStatus: async () => {
-    const state = await api<SiteAccessState>('/api/site-access', { timeoutMs: 10_000 });
+    const response = await apiResponse('/api/site-access', { timeoutMs: 10_000 });
+    const state: SiteAccessState = await response.json();
     setSiteAccessRestricted(state.enabled);
-    return state;
+    // The HttpOnly cookie belongs to the host that actually answered, which
+    // may be the API host after a standby connection failure.
+    return { ...state, standbyTicket: usesStandbyTicket(response.url) };
   },
   getAdmin: () => admin<Pick<SiteAccessState, 'enabled' | 'message'> & { members: Array<{ id: string; username?: string; display_name?: string; email?: string; role?: string; is_banned?: boolean }> }>('/api/admin/site-access'),
   setMode: (enabled: boolean) => admin('/api/admin/site-access', { method: 'PUT', body: JSON.stringify({ enabled }) }),

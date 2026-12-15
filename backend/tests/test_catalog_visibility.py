@@ -96,6 +96,27 @@ def test_database_failure_keeps_sync_state_unknown(memory):
     asyncio.run(check())
 
 
+def test_metadata_and_chapter_subsets_reuse_only_fresh_verified_publications(monkeypatch):
+    from fastapi_app.services import public_reads
+    from unittest.mock import Mock
+    public_reads._values.clear()
+    db = UploadDB([{"manga_slug": "own", "title": "Local", "genres": ["Drama"]}])
+    db.execute = Mock(wraps=db.execute)
+    async def check():
+        full = await visibility.published_uploads(db, ["own", "one", "two"])
+        full["own"]["genres"].clear()
+        subset = await visibility.published_uploads(db, ["own", "one"])
+        assert subset["own"]["genres"] == ["Drama"] and "one" not in subset
+        assert await visibility.published_uploads(db, ["two"]) == {}
+        db.execute.assert_called_once()
+        other = UploadDB([])
+        assert await visibility.published_uploads(other, ["one", "own"]) == {}
+        monkeypatch.setitem(visibility._publications, "two", (db, 0, None))
+        await visibility.published_uploads(db, ["two"])
+        assert db.execute.call_count == 2
+    asyncio.run(check())
+
+
 def test_top_ratings_hide_unmatched_books_without_deleting_scores(memory):
     from fastapi_app.routers.ratings import get_top_rated_manga
     rows = [{"user_id": "reader", "manga_slug": slug, "score": 5, "updated_at": "2026-10-21"}

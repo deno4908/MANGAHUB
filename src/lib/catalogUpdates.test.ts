@@ -9,6 +9,29 @@ const event: CatalogUpdate = { source: 'truyenqq', revision: 'new', changes: [
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 describe('live catalog updates', () => {
+  it('uses the same cookie host for standby snapshot and stream, then stops polling on open', async () => {
+    vi.useFakeTimers();
+    const connect = vi.fn();
+    let opened: () => void;
+    vi.stubGlobal('EventSource', class {
+      constructor(...args: unknown[]) { connect(...args); }
+      set onopen(listener: () => void) { opened = listener; }
+      addEventListener() {}
+      close() {}
+    });
+    const send = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ sources: {} }) });
+    vi.stubGlobal('fetch', send);
+    const client = new QueryClient();
+    const stop = watchCatalogUpdates(client, true);
+    expect(connect).toHaveBeenCalledWith('https://standby.mangahub.art/api/manga/updates/stream', { withCredentials: true });
+    expect(send).toHaveBeenCalledWith('https://standby.mangahub.art/api/manga/updates',
+      expect.objectContaining({ credentials: 'include' }));
+    opened!();
+    await vi.advanceTimersByTimeAsync(24000);
+    expect(send).toHaveBeenCalledTimes(1);
+    stop(); client.clear();
+  });
+
   it('refreshes QQ after a completed source repair without adding another version probe', async () => {
     vi.useFakeTimers();
     vi.stubGlobal('EventSource', class { addEventListener() {} close() {} });

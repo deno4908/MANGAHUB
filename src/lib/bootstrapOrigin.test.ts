@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { bootstrapOriginRoute } from './bootstrapOrigin';
+import { batchReadUrl, bootstrapOriginRoute, usesStandbyTicket } from './bootstrapOrigin';
 import { fetchWithTimeout } from './http';
 
 const access = 'https://api.mangahub.art/api/site-access';
@@ -10,6 +10,34 @@ const reply = (status = 200, allowed = true) => new Response(JSON.stringify({ al
 });
 beforeEach(() => vi.stubGlobal('window', { location: new URL('https://standby.mangahub.art/chapter/test') }));
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
+
+it.each(['manga/metadata/batch', 'manga/chapters/latest/batch', 'ratings/batch'])(
+  'sends an authenticated %s body only once on standby', async path => {
+    const url = 'https://api.mangahub.art/api/' + path;
+    const target = batchReadUrl(url, 'POST', headers.Authorization);
+    expect(target).toBe('https://standby.mangahub.art/api/' + path);
+    expect(batchReadUrl(url, 'POST')).toBe(url);
+    expect(batchReadUrl(url, 'DELETE', headers.Authorization)).toBe(url);
+    expect(batchReadUrl(url + '/write', 'POST', headers.Authorization)).toBe(url + '/write');
+    const send = vi.fn().mockRejectedValue(new TypeError('offline'));
+    vi.stubGlobal('fetch', send);
+    await expect(fetchWithTimeout(target, { method: 'POST', headers, body: '{}' })).rejects.toThrow('offline');
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+it('binds the update stream to the actual access response host and leaves mutations alone', () => {
+  expect(usesStandbyTicket('https://standby.mangahub.art/api/site-access')).toBe(true);
+  expect(usesStandbyTicket(access)).toBe(false);
+  expect(usesStandbyTicket('https://standby.mangahub.art.example/api/site-access')).toBe(false);
+  for (const url of ['https://api.mangahub.art/api/ratings/', 'https://api.mangahub.art/api/history/',
+    'https://external.example/api/manga/metadata/batch', 'https://auth.mangahub.art/auth/refresh']) {
+    expect(batchReadUrl(url, 'POST', headers.Authorization)).toBe(url);
+  }
+  vi.stubGlobal('window', { location: new URL('https://mangahub.art') });
+  expect(usesStandbyTicket('https://standby.mangahub.art/api/site-access')).toBe(false);
+  const url = 'https://api.mangahub.art/api/manga/metadata/batch';
+  expect(batchReadUrl(url, 'POST', headers.Authorization)).toBe(url);
+});
 
 it.each([access, me])('reuses standby for %s with one request and retains the server grant and token', async url => {
   const send = vi.fn().mockResolvedValue(reply()); vi.stubGlobal('fetch', send);

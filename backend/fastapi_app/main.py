@@ -447,6 +447,15 @@ async def enforce_maintenance_mode(request: Request, call_next):
     )
 
 
+# These three catalog queries use POST only to carry an array of IDs. They
+# never mutate user data. Cookie/header capabilities remain GET/HEAD-only.
+_BEARER_BATCH_READS = frozenset({
+    "/api/manga/metadata/batch",
+    "/api/manga/chapters/latest/batch",
+    "/api/ratings/batch",
+})
+
+
 @app.middleware("http")
 async def enforce_api_access_policy(request: Request, call_next):
     """Reject banned/invalid supplied tokens and protect privileged namespaces."""
@@ -483,7 +492,11 @@ async def enforce_api_access_policy(request: Request, call_next):
             token = access_policy.asset_token(request.cookies.get(access_policy.COOKIE_NAME))
             if token:
                 authorization = "Bearer " + token
-        live_context = access_tickets.live_auth.set(not read_capability)
+        bearer_batch = (request.method == "POST" and path in _BEARER_BATCH_READS
+                        and minimum_role is None and bool(authorization and authorization.startswith("Bearer ")))
+        # Apply the same signed JWT and Redis revocation checks as a catalog
+        # GET. A write or privileged operation still forces a fresh profile.
+        live_context = access_tickets.live_auth.set(not (read_capability or bearer_batch))
         try:
             user = access_tickets.user(record) if record else await authorize_api_request(authorization, minimum_role=minimum_role)
         finally:
