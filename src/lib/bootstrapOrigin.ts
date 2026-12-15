@@ -36,21 +36,25 @@ export function bootstrapOriginRoute(value: string, options: RequestInit) {
     if (!maintenanceRead && !new Headers(options.headers).get('Authorization')?.startsWith('Bearer ')) return null;
     const mangaDexRead = url.origin === 'https://api.mangahub.art' &&
       url.pathname.startsWith('/api/manga/mangadex/');
-    const catalogRead = url.origin === 'https://api.mangahub.art' &&
-      (['/api/manga/truyenqq-filtered', '/api/manga/browse-all'].includes(url.pathname) ||
+    const qqRead = url.origin === 'https://api.mangahub.art' &&
+      (['/api/manga/truyenqq-filtered', '/api/manga/homepage', '/api/manga/categories'].includes(url.pathname) ||
        /^\/api\/manga\/(?:chapter\/qq--|detail\/)[a-zA-Z0-9._-]+$/.test(url.pathname));
+    // These are the seven authenticated sidebar reads fired together on a
+    // detail page. Keep the existing connection and avoid a preflight per URL.
+    const sidebarRead = url.origin === 'https://api.mangahub.art' &&
+      (/^\/api\/(?:bookmarks\/(?:follows\/)?check|history\/manga|comments\/manga|uploads\/published)\/[a-zA-Z0-9._-]+$/.test(url.pathname) ||
+       /^\/api\/ratings\/manga\/[a-zA-Z0-9._-]+(?:\/me)?$/.test(url.pathname));
     const libraryRead = url.origin === 'https://api.mangahub.art' &&
       ['/api/bookmarks/', '/api/bookmarks/follows', '/api/history/'].includes(url.pathname);
-    const homeRead = url.origin === 'https://api.mangahub.art' &&
-      ['/api/manga/homepage', '/api/manga/featured', '/api/manga/trending', '/api/manga/categories'].includes(url.pathname);
+    const otherCatalogRead = url.origin === 'https://api.mangahub.art' &&
+      ['/api/manga/browse-all', '/api/manga/featured', '/api/manga/trending'].includes(url.pathname);
     if (url.username || url.password || !(
       url.origin === 'https://api.mangahub.art' && url.pathname === '/api/site-access' ||
-      url.origin === 'https://auth.mangahub.art' && url.pathname === '/auth/me' || mangaDexRead || catalogRead || libraryRead || homeRead || maintenanceRead
+      url.origin === 'https://auth.mangahub.art' && url.pathname === '/auth/me' || mangaDexRead || qqRead || sidebarRead || libraryRead || otherCatalogRead || maintenanceRead
     )) return null;
     const alternate = new URL(url.pathname + url.search, STANDBY);
     return { primary: url.href, backup: alternate.href, preferBackup: true,
-      // A cold chapter/detail read can legitimately await its source. Preserve
-      // its caller's deadline instead of duplicating it after a short timer.
-      idleTimeoutMs: mangaDexRead || catalogRead || libraryRead || homeRead ? null : 4_000 };
+      // Leave time for a cold QQ read before switching a stalled connection.
+      idleTimeoutMs: qqRead ? 9_000 : mangaDexRead || sidebarRead || libraryRead || otherCatalogRead ? null : 4_000 };
   } catch { return null; }
 }

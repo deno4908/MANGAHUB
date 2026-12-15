@@ -10,6 +10,7 @@ import { loadHomeCardMetadata, cardMetadataRetryInterval } from '@/lib/homeCardM
 import { resolveSavedMangaCover } from '@/lib/savedManga';
 import { canCacheCover, warmCovers } from '@/lib/coverCache';
 import { needsCardChapter, supportsCardChapter } from '@/lib/cardChapters';
+import { catalogRetryDelay } from '@/lib/retryAfter';
 import { adaptListData, adaptMangaDetail, thumbFallbackUrl, thumbUrl } from '@/lib/adapters';
 import { isMatureManga } from '@/lib/contentFilter';
 import {
@@ -2340,7 +2341,8 @@ const SingleSourceBrowseManga = () => {
     gcTime: 8 * 60 * 1000,
     refetchOnMount: true,
     refetchOnWindowFocus: filters.sort === 'latest',
-    refetchOnReconnect: false,
+    refetchOnReconnect: (query: { state: { status: string } }) => query.state.status === 'error',
+    retryDelay: catalogRetryDelay,
     retry: 1,
   }), [directOTruyenFilterGenreSlugs, filters.status, filters.sort, showMatureContent, activeCategorySlug]);
   const otruyenFilteredServerQuery = useQuery({

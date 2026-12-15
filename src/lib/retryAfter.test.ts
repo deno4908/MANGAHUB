@@ -1,5 +1,11 @@
 import { expect, it } from 'vitest';
-import { retryAfterMs } from './retryAfter';
+import { catalogRetryDelay, retryAfterMs } from './retryAfter';
+
+it('waits for a shared QQ cooldown before spending the next catalog retry', () => {
+  expect(catalogRetryDelay(0, { retryAfterMs: 5000 })).toBe(5000);
+  expect(catalogRetryDelay(1, { retryAfterMs: 30000 })).toBe(30000);
+  expect(catalogRetryDelay(1, new Error('offline'))).toBe(2000);
+});
 
 it('honors bounded numeric and date server cooldowns without accepting invalid or negative values', () => {
   const now = Date.parse('2026-12-13T05:00:00Z');

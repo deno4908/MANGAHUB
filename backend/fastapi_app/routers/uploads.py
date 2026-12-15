@@ -1,6 +1,7 @@
 """
 Uploads router — chapter upload CRUD + image upload to Supabase Storage.
 """
+import asyncio
 import json
 import logging
 import re
@@ -488,14 +489,14 @@ async def get_published_chapters(
     db=Depends(get_supabase_public),
 ):
     """Public: get all published (approved) chapter uploads for a manga slug."""
-    result = (
+    result = await asyncio.to_thread(lambda: (
         db.table("chapter_uploads")
         .select("id, manga_slug, manga_title, chapter_number, chapter_title, language, pages, status, created_at, published_at, uploader_id, profiles!chapter_uploads_uploader_id_fkey(display_name, username)")
         .eq("manga_slug", manga_slug)
         .eq("status", "published")
         .order("chapter_number", desc=False)
         .execute()
-    )
+    ))
     chapters = result.data or []
     for chapter in chapters:
         chapter["translation_source"] = "local"

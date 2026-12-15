@@ -8,8 +8,8 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from fastapi import HTTPException, Request, Response
 
-from fastapi_app.models.schemas import HistoryEntry
-from fastapi_app.routers import comments, history, images, manga, notifications
+from fastapi_app.models.schemas import HistoryEntry, MangaAction
+from fastapi_app.routers import bookmarks, comments, history, images, manga, notifications, uploads
 
 
 USER = {"id": "reader-test"}
@@ -68,6 +68,40 @@ async def image_while_waiting(monkeypatch, make_operation):
         release.set()
         result = await task
     return result
+
+
+@pytest.mark.parametrize("operation", [
+    "check_bookmark", "check_follow", "get_published_chapters",
+    "add_bookmark", "remove_bookmark", "add_follow", "remove_follow",
+])
+def test_detail_sidebar_does_not_stall_images(monkeypatch, operation):
+    db = None
+    slug = "book-123"
+    guard = Mock()
+    monkeypatch.setattr(bookmarks, "_enforce_library_write_limit", guard)
+
+    def make(blocked):
+        nonlocal db
+        db = WaitingDB(blocked)
+        if operation == "get_published_chapters":
+            return uploads.get_published_chapters(slug, db)
+        handler = getattr(bookmarks, operation)
+        if operation.startswith("check_"):
+            return handler(slug, USER, db)
+        value = MangaAction(manga_slug=slug) if operation.startswith("add_") else slug
+        return handler(request(), value, USER, db)
+
+    result = asyncio.run(image_while_waiting(monkeypatch, make))
+    assert db.executions == 1
+    if operation == "get_published_chapters":
+        assert db.filters == [("manga_slug", slug), ("status", "published")]
+        assert result == {"chapters": []}
+    elif operation.startswith("check_"):
+        assert db.filters == [("user_id", USER["id"]), ("manga_slug", slug)]
+        assert result == ({"is_following": False} if operation == "check_follow" else {"is_bookmarked": False})
+    else:
+        guard.assert_called_once_with(USER["id"])
+        assert result["message"]
 
 
 @pytest.mark.parametrize("operation", ["list", "read", "read-all", "delete", "delete-all"])

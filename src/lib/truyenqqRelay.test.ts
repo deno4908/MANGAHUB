@@ -180,6 +180,23 @@ it('warms a blocked source path once instead of repeating an ineffective recover
   expect(fetcher).toHaveBeenCalledTimes(3);
 });
 
+it('releases a dropped relay connection after five seconds while coalescing chapter attempts', async () => {
+  vi.useFakeTimers();
+  const fetcher = vi.fn().mockImplementation(async (url: string) => {
+    if (url.includes('workers.dev')) throw new TypeError('network disconnected');
+    return json({}, 503, { 'X-TruyenQQ-Error': 'http-403', 'X-TruyenQQ-Source-Path': '/truyen-tranh/book-123' });
+  });
+  vi.stubGlobal('fetch', fetcher);
+  const first = await fetchWithTruyenQQRelay(api, {}, 18000);
+  expect(first.headers.get('Retry-After')).toBe('5');
+  await vi.advanceTimersByTimeAsync(4900);
+  await fetchWithTruyenQQRelay(api, {}, 18000);
+  expect(fetcher.mock.calls.filter(([url]) => url.includes('workers.dev'))).toHaveLength(1);
+  await vi.advanceTimersByTimeAsync(100);
+  await fetchWithTruyenQQRelay(api, {}, 18000);
+  expect(fetcher.mock.calls.filter(([url]) => url.includes('workers.dev'))).toHaveLength(2);
+});
+
 it('shares failed manifest recovery across sequential chapter images and retries only after cooldown', async () => {
   vi.useFakeTimers();
   const blocked = () => json({}, 503, {

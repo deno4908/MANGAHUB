@@ -1,5 +1,6 @@
 import { fetchWithTimeout } from './http';
 import { isSiteAccessRestricted } from './siteAccessState';
+import { retryAfterMs } from './retryAfter';
 
 const EDGE = import.meta.env.VITE_TRUYENQQ_EDGE_URL ||
   'https://mangahub-mangadex-edge.vinhytb3010.workers.dev/api/truyenqq-edge';
@@ -31,7 +32,7 @@ function source(path: string | null, encodedKeyword?: string | null): Source | n
 }
 
 function remember(key: string, result: Recovery) {
-  let until = Date.now() + 30_000;
+  let until = result.retryAt ?? Date.now() + 30_000;
   try {
     const metadata = JSON.parse(atob((result.snapshot?.proof.split('.')[0] || '').replaceAll('-', '+').replaceAll('_', '/')));
     if (Number.isFinite(metadata.expires)) until = Math.min(until, metadata.expires * 1000 - 1000);
@@ -67,14 +68,18 @@ async function warm(value: Source, signal: AbortSignal | null | undefined, timeo
         ...(value.keyword ? { headers: { 'Content-Type': 'application/x-www-form-urlencoded', ...(authorization ? { Authorization: authorization } : {}) },
           body: new URLSearchParams({ search: value.keyword, type: '0' }).toString() } : {}),
       }, timeout);
-      if (!response.ok) return { ok: false };
+      if (!response.ok) return { ok: false, retryAt: Date.now() + Math.max(30_000, retryAfterMs(response)) };
       const proof = response.headers.get('X-TruyenQQ-Proof');
       if (proof && proof.length <= 8192) {
         const html = await response.text();
         if (html.length <= 2 * 1024 * 1024) return { ok: true, snapshot: { html, proof } };
       }
       return { ok: true };
-    } catch { return { ok: false }; }
+    } catch {
+      // No HTTP response on a dropped connection. Share a short cooldown
+      // across pages of the chapter, keeping HTTP denials on the longer one.
+      return { ok: false, retryAt: Date.now() + 5_000 };
+    }
     })();
     entry.promise = job.then(result => {
       return !entry.controller.signal.aborted ? remember(key, result) || result : result;
@@ -185,7 +190,7 @@ export async function fetchWithTruyenQQRelay(url: string, options: RequestInit, 
     if (!recovery.ok) {
       // Every image sharing this source must wait for the same failed fill
       // to expire. Early retries can only get the same cached failure.
-      const seconds = Math.ceil(((recovery.retryAt || 0) - Date.now()) / 1000);
+      const seconds = Math.ceil(Math.max((recovery.retryAt || 0) - Date.now(), retryAfterMs(response)) / 1000);
       if (!response.ok && seconds > 0) {
         const headers = new Headers(response.headers);headers.set('Retry-After', String(seconds));
         const deferred = new Response(response.body, { status: response.status, statusText: response.statusText, headers });

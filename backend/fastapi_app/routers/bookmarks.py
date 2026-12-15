@@ -71,14 +71,14 @@ async def add_bookmark(
 ):
     """Thêm bookmark."""
     _ = request
-    _enforce_library_write_limit(user["id"])
+    await asyncio.to_thread(_enforce_library_write_limit, user["id"])
     try:
-        db.table("bookmarks").insert({
+        await asyncio.to_thread(lambda: db.table("bookmarks").insert({
             "user_id": user["id"],
             "manga_slug": data.manga_slug,
             "manga_title": data.manga_title,
             "manga_thumb": _thumb_from_slug(data.manga_slug, data.manga_thumb),
-        }).execute()
+        }).execute())
         return {"message": "Đã bookmark"}
     except Exception as e:
         if "duplicate" in str(e).lower() or "unique" in str(e).lower():
@@ -96,10 +96,10 @@ async def remove_bookmark(
 ):
     """Xóa bookmark."""
     _ = request
-    _enforce_library_write_limit(user["id"])
-    db.table("bookmarks").delete().eq(
+    await asyncio.to_thread(_enforce_library_write_limit, user["id"])
+    await asyncio.to_thread(lambda: db.table("bookmarks").delete().eq(
         "user_id", user["id"]
-    ).eq("manga_slug", manga_slug).execute()
+    ).eq("manga_slug", manga_slug).execute())
     return {"message": "Đã xóa bookmark"}
 
 
@@ -110,9 +110,9 @@ async def check_bookmark(
     db=Depends(get_supabase),
 ):
     """Kiểm tra đã bookmark chưa."""
-    result = db.table("bookmarks").select("manga_slug").eq(
+    result = await asyncio.to_thread(lambda: db.table("bookmarks").select("manga_slug").eq(
         "user_id", user["id"]
-    ).eq("manga_slug", manga_slug).execute()
+    ).eq("manga_slug", manga_slug).execute())
     return {"is_bookmarked": len(result.data) > 0}
 
 
@@ -140,14 +140,14 @@ async def add_follow(
 ):
     """Theo dõi truyện."""
     _ = request
-    _enforce_library_write_limit(user["id"])
+    await asyncio.to_thread(_enforce_library_write_limit, user["id"])
     try:
-        db.table("follows").insert({
+        await asyncio.to_thread(lambda: db.table("follows").insert({
             "user_id": user["id"],
             "manga_slug": data.manga_slug,
             "manga_title": data.manga_title,
             "manga_thumb": _thumb_from_slug(data.manga_slug, data.manga_thumb),
-        }).execute()
+        }).execute())
         return {"message": "Đã theo dõi"}
     except Exception as e:
         if "duplicate" in str(e).lower() or "unique" in str(e).lower():
@@ -165,10 +165,10 @@ async def remove_follow(
 ):
     """Bỏ theo dõi."""
     _ = request
-    _enforce_library_write_limit(user["id"])
-    db.table("follows").delete().eq(
+    await asyncio.to_thread(_enforce_library_write_limit, user["id"])
+    await asyncio.to_thread(lambda: db.table("follows").delete().eq(
         "user_id", user["id"]
-    ).eq("manga_slug", manga_slug).execute()
+    ).eq("manga_slug", manga_slug).execute())
     return {"message": "Đã bỏ theo dõi"}
 
 
@@ -179,7 +179,7 @@ async def check_follow(
     db=Depends(get_supabase),
 ):
     """Kiểm tra đã theo dõi chưa."""
-    result = db.table("follows").select("manga_slug").eq(
+    result = await asyncio.to_thread(lambda: db.table("follows").select("manga_slug").eq(
         "user_id", user["id"]
-    ).eq("manga_slug", manga_slug).execute()
+    ).eq("manga_slug", manga_slug).execute())
     return {"is_following": len(result.data) > 0}

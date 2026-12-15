@@ -150,7 +150,8 @@ it.each(['/api/manga/truyenqq-filtered?page=99&limit=24', '/api/manga/browse-all
   expect((await fetchWithTimeout(url, { headers })).ok).toBe(true);
   expect(send).toHaveBeenCalledTimes(1);
   expect(send.mock.calls[0][0]).toBe(`https://standby.mangahub.art${path}`);
-  expect(bootstrapOriginRoute(url, { headers })?.idleTimeoutMs).toBeNull();
+  const qq = path.startsWith('/api/manga/truyenqq-filtered') || path.startsWith('/api/manga/detail/');
+  expect(bootstrapOriginRoute(url, { headers })?.idleTimeoutMs).toBe(qq ? 9000 : null);
   expect(new Headers(send.mock.calls[0][1].headers).get('Authorization')).toBe(headers.Authorization);
   for (const method of ['POST', 'DELETE', 'PATCH']) expect(bootstrapOriginRoute(url, { headers, method })).toBeNull();
   expect(bootstrapOriginRoute(url, {})).toBeNull();
@@ -197,5 +198,44 @@ it('does not repeat a slow QQ Home read at the other origin after four seconds',
   const request = fetchWithTimeout('https://api.mangahub.art/api/manga/homepage', { headers }, 20000);
   await vi.advanceTimersByTimeAsync(6500);
   expect((await request).ok).toBe(true);
+  expect(send).toHaveBeenCalledTimes(1);
+});
+
+it.each(['bookmarks/check', 'bookmarks/follows/check', 'history/manga', 'comments/manga',
+  'uploads/published', 'ratings/manga', 'ratings/manga/me'])('keeps %s detail reads on standby', async prefix => {
+  const path = '/api/' + (prefix.endsWith('/me') ? 'ratings/manga/book-123/me' : prefix + '/book-123') + '?page=2';
+  const url = 'https://api.mangahub.art' + path;
+  const send = vi.fn().mockResolvedValue(reply());
+  vi.stubGlobal('fetch', send);
+  await fetchWithTimeout(url, { headers });
+  expect(send.mock.calls.map(call => call[0])).toEqual(['https://standby.mangahub.art' + path]);
+  expect(bootstrapOriginRoute(url, {})).toBeNull();
+  expect(bootstrapOriginRoute(url, { method: 'DELETE', headers })).toBeNull();
+  expect(bootstrapOriginRoute(url.split('?')[0] + '/write', { headers })).toBeNull();
+});
+
+it.each(['chapter/qq--book-123--2', 'truyenqq-filtered?page=3', 'detail/book-123', 'homepage'])(
+  'abandons one stalled QQ %s connection and allows the other host to finish', async path => {
+    vi.useFakeTimers();
+    const url = 'https://api.mangahub.art/api/manga/' + path;
+    const send = vi.fn().mockImplementation((_url, options) => new Promise((resolve, reject) => {
+      options.signal.addEventListener('abort', () => reject(new DOMException('stalled', 'AbortError')));
+      if (_url === url) setTimeout(() => resolve(reply()), 9500);
+    }));
+    vi.stubGlobal('fetch', send);
+    const request = fetchWithTimeout(url, { headers }, 20000);
+    await vi.advanceTimersByTimeAsync(8999);
+    expect(send).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(9501);
+    expect((await request).ok).toBe(true);
+    expect(send.mock.calls.map(call => call[0])).toEqual([url.replace('api.', 'standby.'), url]);
+    expect(send.mock.calls[0][1].signal.aborted).toBe(true);
+  });
+
+it.each([401, 403, 429, 503])('does not move QQ detail to another host after HTTP %s', async status => {
+  const send = vi.fn().mockResolvedValue(reply(status, false));
+  vi.stubGlobal('fetch', send);
+  const response = await fetchWithTimeout('https://api.mangahub.art/api/manga/detail/book-123', { headers });
+  expect(response.status).toBe(status);
   expect(send).toHaveBeenCalledTimes(1);
 });

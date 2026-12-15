@@ -4,6 +4,7 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useMemo } from 'react';
 import { searchPageOptions } from '@/lib/searchQuery';
+import { catalogRetryDelay } from '@/lib/retryAfter';
 import { warmCovers } from '@/lib/coverCache';
 import {
   mangaApi,
@@ -539,7 +540,7 @@ export function useMangaDetail(
     placeholderData: (previousData) => previousData &&
       [previousData.id, previousData.slug].includes(detailQuerySlug) ? previousData : undefined,
     retry: mangadexMangaId ? 1 : 2,
-    retryDelay: (attempt) => Math.min(1000 * 2 ** attempt, 5000),
+    retryDelay: catalogRetryDelay,
   });
 }
 

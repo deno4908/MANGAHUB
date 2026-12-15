@@ -26,9 +26,13 @@ export async function fetchWithTimeout(url: string, options: RequestInit, timeou
       // leg deadline restarted healthy image downloads on slower connections.
       let legTimer: ReturnType<typeof setTimeout> | undefined;
       const progress = () => {
-        if (!route || localRead?.idleTimeoutMs === null) return;
+        const idleMs = imageRoute ? 6_000 : localRead?.idleTimeoutMs;
+        if (!idleMs) return;
         clearTimeout(legTimer);
-        legTimer = setTimeout(() => leg.abort(), Math.min(imageRoute ? 6_000 : localRead!.idleTimeoutMs!, timeoutMs));
+        // Give the last JSON connection the remaining overall deadline. Never
+        // interrupt an error body or switch for a read about to time out.
+        if (localRead && (target !== first || !canRetryFailure || idleMs + 1_000 >= timeoutMs)) return;
+        legTimer = setTimeout(() => leg.abort(), Math.min(idleMs, timeoutMs));
       };
       progress();
       try {
