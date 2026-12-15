@@ -39,6 +39,7 @@ def state(rows):
 @pytest.fixture
 def store(monkeypatch):
     client = fakeredis.FakeRedis(decode_responses=True)
+    monkeypatch.setattr(index, "_decoded_base", None)
     monkeypatch.setattr(index, "_client", lambda: client)
     monkeypatch.setattr(index, "_seed", lambda: None)
     monkeypatch.setattr(index, "REFRESH_PAUSE_SECONDS", 0)
@@ -57,6 +58,44 @@ def store(monkeypatch):
 
 def put(client, value):
     client.set(index.PREFIX + "state", index._pack(value))
+
+
+def test_parallel_readers_share_one_base_but_live_updates_keep_old_pages_frozen(store, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    seed = Mock(return_value=state([chapter(1), chapter(2)]))
+    monkeypatch.setattr(index, "_seed", seed)
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        reads = list(pool.map(lambda _: index._state(), range(8)))
+    assert all(value is reads[0] for value in reads)
+    first = reads[0]
+    prepared = index._prepared_rows(first)
+    cache_service.cache.get.return_value = json.dumps({"data": [chapter(3, book=1)]})
+    index.invalidate_active()
+    second = index._state()
+    seed.assert_called_once()
+    assert second["version"] != first["version"]
+    assert second["rows"][mid(1)]["id"] == mid(100003)
+    assert index._state(first["version"])["rows"][mid(1)]["id"] == mid(100001)
+    assert second["rows"][mid(2)] is first["rows"][mid(2)]
+    assert index._prepared_rows(second)[1] is prepared[1]
+
+
+def test_shared_index_rechecks_redis_and_reuses_only_unchanged_rows(store, monkeypatch):
+    put(store, state([chapter(1), chapter(2)]))
+    unpack = Mock(wraps=index._unpack)
+    monkeypatch.setattr(index, "_unpack", unpack)
+    before = index._state()
+    index.invalidate_active()
+    assert index._state() is before
+    newer = chapter(2)
+    index.manga_relation(newer)["attributes"]["contentRating"] = "erotica"
+    put(store, state([chapter(1), newer]))
+    index.invalidate_active()
+    after = index._state()
+    assert unpack.call_count == 2
+    assert before["rows"][mid(1)] is after["rows"][mid(1)]
+    assert before["rows"][mid(2)] is not after["rows"][mid(2)]
+    assert ids(asyncio.run(mdx.get_latest_vi_chapter_feed(limit=24))) == [mid(1)]
 
 
 @pytest.mark.parametrize("stage", ["_pack", "_unpack", "_seed"])

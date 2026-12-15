@@ -125,13 +125,28 @@ def sync_mangadex(force=False):
         if not force and time.monotonic() < _next_sync:
             return
         from fastapi_app.services import mangadex_release_index as index
+        target = store()
+        version = target.version('mangadex')
+        previous = index.cached_snapshot_rows(version) if version and not force else None
         state = index._state()
         if not state or not state.get('ready'):
             raise CatalogPreparing('Vietnamese MangaDex catalog is being prepared')
-        target = store()
-        if target.version('mangadex') != state['version']:
-            cards = [card for row in state['rows'].values() if (card := mdx_card(row))]
-            target.reconcile('mangadex', cards, state['version'])
+        if version != state['version']:
+            rows = state['rows']
+            # A live probe normally changes only a few rows. Reconcile the
+            # whole catalog on removal, invalidation or a missing baseline.
+            delta = None
+            if previous and previous.keys() <= rows.keys():
+                delta = [mdx_card(row) for mid, row in rows.items() if previous.get(mid) is not row]
+            if delta is not None and all(delta):
+                if not target.observe_delta('mangadex', delta, version, state['version']):
+                    # Another writer committed first. Recheck on the next
+                    # read instead of overwriting its catalog with our view.
+                    return
+            else:
+                del delta
+                cards = [card for row in rows.values() if (card := mdx_card(row))]
+                target.reconcile('mangadex', cards, state['version'])
         _next_sync = time.monotonic() + 30
 
 
@@ -147,13 +162,16 @@ def _alias_lookup():
     revision = (str(target.path), target.revision())
     if revision == _aliases_revision:
         return _aliases
-    matches = defaultdict(set)
+    matches = {}
     for source, mid, aliases in target.identities():
+        identity = (source, mid)
         for value in [mid, *aliases]:
             if value:
-                matches[str(value).strip().lower()].add((source, mid))
+                key = str(value).strip().lower()
+                if matches.setdefault(key, identity) != identity:
+                    matches[key] = None
     # Ambiguous legacy titles never inherit somebody else's counters.
-    result = {key: next(iter(values)) for key, values in matches.items() if len(values) == 1}
+    result = {key: value for key, value in matches.items() if value is not None}
     _aliases, _aliases_revision = result, revision
     return result
 

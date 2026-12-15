@@ -35,6 +35,8 @@ _local = OrderedDict()
 _prepared = OrderedDict()
 _selections = OrderedDict()
 _selection_lock = RLock()
+_load_lock = RLock()
+_decoded_base = None
 
 
 def _client():
@@ -86,10 +88,46 @@ def _seed():
         return None
 
 
+def _base_index(raw):
+    """Share one immutable, pre-probe catalog between snapshots and refreshes."""
+    global _decoded_base
+    with _load_lock:
+        if raw:
+            key = hashlib.sha256(raw.encode() if isinstance(raw, str) else raw).digest()
+        else:
+            try:
+                info = SEED.stat()
+            except OSError:
+                return _seed()
+            key = (SEED, info.st_ino, info.st_size, info.st_mtime_ns)
+        if _decoded_base and _decoded_base[0] == key:
+            return _decoded_base[1]
+        state = _unpack(raw) if raw else _seed()
+        if not state or not state.get("ready") or not isinstance(state.get("rows"), dict):
+            return state
+        if _decoded_base:
+            # New watermarks often change only a handful of chapters. Keep
+            # older pages frozen without pinning another complete object graph.
+            previous = _decoded_base[1]["rows"]
+            for mid, row in state["rows"].items():
+                if mid in previous and previous[mid] == row:
+                    state["rows"][mid] = previous[mid]
+        _decoded_base = key, state
+        return state
+
+
 def invalidate_active():
     # Existing browser snapshots keep their order; a new first page can adopt
     # the shared live probe without waiting for the full incremental scan.
     _local.pop("active", None)
+
+
+def cached_snapshot_rows(version):
+    """Return only resident, unexpired rows for incremental mixed catalog sync."""
+    entry = _local.get("snapshot:" + version)
+    if entry and entry[0] > time.monotonic() and entry[1]["version"] == version:
+        return entry[1].get("rows")
+    return None
 
 
 def _with_live_probe(state):
@@ -120,6 +158,16 @@ def _state(snapshot=""):
     entry = _local.get(key)
     if entry and entry[0] > time.monotonic():
         return entry[1]
+    # Home, mixed and single-source browse can arrive together. Keep hits
+    # lock-free and recheck misses after another reader finishes publication.
+    with _load_lock:
+        return _load_state(key, snapshot)
+
+
+def _load_state(key, snapshot):
+    entry = _local.get(key)
+    if entry and entry[0] > time.monotonic():
+        return entry[1]
     active = _local.get("active")
     if active and active[0] > time.monotonic() and active[1].get("version") == snapshot:
         return active[1]
@@ -139,11 +187,12 @@ def _state(snapshot=""):
                         old = None
             if old and old.get("ready") and "rows" in old:
                 return _remember(key, old)
-        state = _unpack(read_blob(client, PREFIX + "state"))
+        raw = read_blob(client, PREFIX + "state")
+        state = _base_index(raw) if raw else None
     except (RedisError, ValueError, OSError):
         state = None
     if not state or not state.get("ready"):
-        state = _seed()
+        state = _base_index(None)
     if state and state.get("ready"):
         state = _with_live_probe(state)
         version = state["version"]
@@ -258,8 +307,13 @@ def _prepared_rows(state):
     if cached is not None:
         _prepared.move_to_end(version)
         return cached
+    previous = {item[1]: item for item in next(reversed(_prepared.values()), ())}
     prepared = []
-    for row in state["rows"].values():
+    for mid, row in state["rows"].items():
+        existing = previous.get(mid)
+        if existing is not None and existing[0] is row:
+            prepared.append(existing)
+            continue
         if (row.get("attributes") or {}).get("translatedLanguage") != "vi":
             continue
         relation = manga_relation(row)
@@ -368,7 +422,7 @@ async def refresh_step(budget=20):
         # The index can contain thousands of titles. Reading Redis off-thread
         # is insufficient when decompressing/encoding its result still runs on
         # the reader's event loop. Keep each complete blocking operation there.
-        active = await asyncio.to_thread(lambda: _unpack(client.get(PREFIX + "state")) or _seed())
+        active = await asyncio.to_thread(lambda: _base_index(client.get(PREFIX + "state")))
         if active and active.get("ready") and time.time() - active.get("last_checked", 0) < 60:
             return
         work = await asyncio.to_thread(lambda: _unpack(client.get(PREFIX + "working")))

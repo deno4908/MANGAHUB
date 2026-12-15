@@ -87,3 +87,39 @@ def test_parallel_first_reads_decode_aliases_only_once(monkeypatch, tmp_path):
         result = list(pool.map(lambda _: browse.alias_lookup(), range(8)))
     assert identities.call_count == 1
     assert all(value['old-title'] == ('truyenqq', 'title-1') for value in result)
+
+
+def test_live_catalog_sync_updates_only_changed_titles_and_reconciles_removals(monkeypatch, tmp_path):
+    from fastapi_app.services import mangadex_release_index as index
+    target = CatalogStore(tmp_path / 'catalog.sqlite3')
+    monkeypatch.setattr(browse, 'store', lambda: target)
+    monkeypatch.setattr(browse, '_next_sync', 0)
+    first = {'id': 'one', 'title': 'First'}
+    second = {'id': 'two', 'title': 'Second'}
+    rows = {'one': first, 'two': second}
+    target.replace_source('mangadex', list(rows.values()), 'v1')
+    newer = dict(second, title='Second updated')
+    current = {'ready': True, 'version': 'v2', 'rows': {'one': first, 'two': newer}}
+    monkeypatch.setattr(index, '_state', lambda: current)
+    monkeypatch.setattr(index, 'cached_snapshot_rows', lambda version: rows)
+    parse = Mock(side_effect=lambda row: row)
+    monkeypatch.setattr(browse, 'mdx_card', parse)
+    browse.sync_mangadex()
+    parse.assert_called_once_with(newer)
+    assert target.cards('mangadex', rows) == current['rows']
+    assert not target.observe_delta('mangadex', [second], 'v1', 'wrong')
+    assert target.version('mangadex') == 'v2'
+    current.update(version='v3', rows={'one': first})
+    monkeypatch.setattr(browse, '_next_sync', 0)
+    browse.sync_mangadex()
+    assert target.cards('mangadex', rows) == {'one': first}
+
+
+def test_duplicate_aliases_stay_ambiguous_across_sources(monkeypatch, tmp_path):
+    target = CatalogStore(tmp_path / 'catalog.sqlite3')
+    monkeypatch.setattr(browse, 'store', lambda: target)
+    target.replace_source('mangadex', [{'id': ID, 'title': 'One', 'aliases': ['old']}], 'v1')
+    target.replace_source('truyenqq', [{'id': 'two', 'title': 'Two', 'aliases': ['OLD', 'old', 'two']}], 'v1')
+    found = browse.alias_lookup()
+    assert 'old' not in found
+    assert found['two'] == ('truyenqq', 'two')

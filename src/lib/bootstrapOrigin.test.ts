@@ -62,7 +62,7 @@ it('does not retry caller cancellation or keep trying a failed alternative', asy
 
 it('never relocates refresh/OAuth cookies, mutations, guests, arbitrary APIs or external URLs', () => {
   for (const url of ['https://auth.mangahub.art/auth/refresh', 'https://auth.mangahub.art/auth/google',
-    'https://api.mangahub.art/api/manga/detail/book-123', 'https://api.mangahub.art/internal/source-access',
+    'https://api.mangahub.art/api/manga/detail/book-123/extra', 'https://api.mangahub.art/internal/source-access',
     'https://api.mangahub.art.evil.test/api/site-access', 'https://user:pass@api.mangahub.art/api/site-access']) {
     expect(bootstrapOriginRoute(url, { headers })).toBeNull();
   }
@@ -114,12 +114,15 @@ it('opens a QQ chapter over the frontend connection with one request and leaves 
   expect(bootstrapOriginRoute('https://api.mangahub.art/api/manga/truyenqq/image/book-123/2/1',{headers})).toBeNull();
 });
 
-it.each(['/api/bookmarks/', '/api/bookmarks/follows', '/api/history/'])('reads private library %s on standby without preflight or extra probes', async path => {
+it.each(['/api/manga/truyenqq-filtered?page=99&limit=24', '/api/manga/browse-all?sort=popular',
+  '/api/manga/detail/book-123', '/api/bookmarks/', '/api/bookmarks/follows', '/api/history/'])(
+  'reads catalog or library %s on standby without preflight or extra probes', async path => {
   const url = `https://api.mangahub.art${path}`;
   const send = vi.fn().mockResolvedValue(reply()); vi.stubGlobal('fetch', send);
   expect((await fetchWithTimeout(url, { headers })).ok).toBe(true);
   expect(send).toHaveBeenCalledTimes(1);
   expect(send.mock.calls[0][0]).toBe(`https://standby.mangahub.art${path}`);
+  expect(bootstrapOriginRoute(url, { headers })?.idleTimeoutMs).toBeNull();
   expect(new Headers(send.mock.calls[0][1].headers).get('Authorization')).toBe(headers.Authorization);
   for (const method of ['POST', 'DELETE', 'PATCH']) expect(bootstrapOriginRoute(url, { headers, method })).toBeNull();
   expect(bootstrapOriginRoute(url, {})).toBeNull();

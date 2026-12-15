@@ -193,6 +193,15 @@ class CatalogStore:
         if changed:
             self._touch(db)
 
+    def observe_delta(self, source, items, expected, version):
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            current = db.execute("SELECT value FROM metadata WHERE key=?", (source + ":version",)).fetchone()
+            if not current or current[0] != expected:
+                return False
+            self.observe(source, items, version, _db=db)
+            return True
+
     def reconcile(self, source, items, version):
         items = list(items)
         # Source removals and the new version publish in one transaction.
@@ -207,8 +216,8 @@ class CatalogStore:
 
     def identities(self):
         with self.connection() as db:
-            return [(row["source"], row["id"], json.loads(row["payload"]).get("aliases", []))
-                    for row in db.execute("SELECT source,id,payload FROM cards")]
+            return [(row["source"], row["id"], json.loads(row["aliases"] or "[]"))
+                    for row in db.execute("SELECT source,id,json_extract(payload,'$.aliases') AS aliases FROM cards")]
 
     def replace_statistics(self, rows, version):
         with self.connection() as db:
