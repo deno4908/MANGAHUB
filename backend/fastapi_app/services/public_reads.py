@@ -60,6 +60,16 @@ async def cached_public_read(key, loader, default, *, ttl=15, wait_seconds=1.0, 
         return deepcopy(default)
 
 
+def missing_from_fresh_catalog(db, table, fields, slug):
+    """Only a complete, still fresh snapshot can rule out a local row."""
+    try:
+        entry = _values.get(("small-catalog", db, table, fields))
+    except TypeError:  # Client has no stable cache key.
+        return False
+    return bool(entry and entry[0] > time.monotonic()
+                and isinstance(entry[1], dict) and slug not in entry[1])
+
+
 async def small_catalog_rows(db, table, fields, *, ttl, wait_seconds=1.0):
     """Share one bounded public read across different card groups.
 

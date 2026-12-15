@@ -177,3 +177,20 @@ def test_detail_reuses_its_single_view_query_for_both_legacy_and_native_keys(hin
     detail = asyncio.run(manga.manga_detail(NATIVE, db=db))
     assert detail["data"]["item"]["view_count"] == 90
     assert len([read for read in db.reads if read[0] == "manga_views"]) == 1
+
+
+def test_renamed_qq_title_disregards_unverified_stem(monkeypatch):
+    renamed = "new-title-12345"
+    db = DB({"manga_views": [{"manga_slug": OLD, "views": 1000}, {"manga_slug": NATIVE, "views": 4},
+                             {"manga_slug": renamed, "views": 9}, {"manga_slug": "new-title", "views": 7}]})
+    monkeypatch.setattr(manga, "_get_hidden_slugs", AsyncMock(return_value={}))
+    monkeypatch.setattr(manga, "_fetch_override_rows_by_slugs", AsyncMock(side_effect=[
+        {}, {renamed: {"is_featured": True}},
+    ]))
+    source = AsyncMock(return_value={"data": {"item": {
+        "source": "truyenqq", "slug": NATIVE, "source_slug": renamed, "chapters": [],
+    }}})
+    monkeypatch.setattr(qq, "get_manga_detail", source)
+    item = asyncio.run(manga.manga_detail(NATIVE, db=db))["data"]["item"]
+    assert item["view_count"] == 20 and item["is_featured"]
+    source.assert_awaited_once_with(NATIVE)

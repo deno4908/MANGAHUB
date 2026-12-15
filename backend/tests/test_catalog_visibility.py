@@ -176,6 +176,7 @@ def test_truncated_snapshot_uses_filtered_queries_for_both_catalogs():
     db = CountedCatalog([{"manga_slug": f"book-{n}"} for n in range(130)])
     async def check():
         assert "book-129" in await visibility.published_uploads(db, ["book-129"])
+        assert not visibility.known_external_title(db, "book-129")
         assert "book-129" in await manga._fetch_override_rows_by_slugs(db, ["book-129"])
         assert len(db.reads) == 4
     asyncio.run(check())
@@ -188,6 +189,7 @@ def test_failed_refresh_does_not_reuse_expired_absence_or_cache_failure(monkeypa
         assert await visibility.published_uploads(db, ["qq"]) == {}
         key = next(k for k in public_reads._values if k[:2] == ("small-catalog", db))
         monkeypatch.setitem(public_reads._values, key, (0, {}))
+        assert not visibility.known_external_title(db, "qq")
         db.fail = True
         with pytest.raises(HTTPException) as exc:
             await visibility.published_uploads(db, ["qq"])
@@ -195,6 +197,20 @@ def test_failed_refresh_does_not_reuse_expired_absence_or_cache_failure(monkeypa
         db.fail = False
         db.rows.append({"manga_slug": "qq"})
         assert "qq" in await visibility.published_uploads(db, ["qq"])
+    asyncio.run(check())
+
+
+def test_detail_skips_only_fresh_complete_publication_misses(monkeypatch):
+    db = CountedCatalog([{"manga_slug": "local"}])
+    query = []
+    async def check():
+        assert not visibility.known_external_title(db, "remote")
+        await visibility.published_uploads(db, ["local"])
+        assert not visibility.known_external_title(CountedCatalog([]), "remote")
+        monkeypatch.setattr(manga, "_safe_query", lambda fn: query.append(fn) or "full read")
+        assert await manga._detail_upload(db, "remote") is None
+        assert await manga._detail_upload(db, "local") == "full read"
+        assert len(query) == 1
     asyncio.run(check())
 
 

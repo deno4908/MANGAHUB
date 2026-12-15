@@ -8,12 +8,13 @@ from threading import Lock
 from fastapi import HTTPException
 
 from fastapi_app.services.cache_service import cache
-from fastapi_app.services.public_reads import cached_public_read, small_catalog_rows
+from fastapi_app.services.public_reads import cached_public_read, missing_from_fresh_catalog, small_catalog_rows
 
 PREFIX = "catalog:qq-sync:v1:"
 _publication_lock = Lock()
 _publications = OrderedDict()
 _PUBLICATION_TTL = 30
+_PUBLICATION_FIELDS = "manga_slug,title,cover_url,genres,publish_status"
 
 
 def legacy_qq_identifier(identifier):
@@ -37,6 +38,10 @@ def unmatched(identifiers, values=None):
     return {identifier for identifier, key in keys.items() if values.get(key) == "missing"}
 
 
+def known_external_title(db, slug):
+    return missing_from_fresh_catalog(db, "manga_uploads", _PUBLICATION_FIELDS, slug)
+
+
 async def published_uploads(db, identifiers):
     """Check local publications before asking a third-party catalog about them."""
     identifiers = tuple(sorted(set(identifiers)))
@@ -52,7 +57,7 @@ async def published_uploads(db, identifiers):
         rows = ([entry[2] for entry in known if entry[2] is not None]
                 if all(entry and entry[0] is db and entry[1] > now for entry in known) else None)
 
-    fields = "manga_slug,title,cover_url,genres,publish_status"
+    fields = _PUBLICATION_FIELDS
     def load():
         result = (db.table("manga_uploads").select(fields)
                   .in_("manga_slug", identifiers).eq("status", "published").execute())

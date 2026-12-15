@@ -141,7 +141,7 @@ def test_qq_detail_fetches_independent_metadata_together_without_losing_fields(m
     def arrive(name):
         with lock:
             started.add(name)
-            if len(started) == 4: gate.set()
+            if len(started) == 5: gate.set()
     slug = "complete-book-12345"
     chapter = "qq--complete-book-12345--1"
     rows = {"manga_views": [{"manga_slug": slug, "views": 9}],
@@ -166,14 +166,55 @@ def test_qq_detail_fetches_independent_metadata_together_without_losing_fields(m
         return {slug: {"is_featured": True, "admin_notes": "Keep this field"}}
     monkeypatch.setattr(manga, "_get_hidden_slugs", AsyncMock(return_value={}))
     monkeypatch.setattr(manga, "_fetch_override_rows_by_slugs", overrides)
-    monkeypatch.setattr(qq, "get_manga_detail", AsyncMock(return_value={"data": {"item": {
-        "source": "truyenqq", "slug": slug, "name": "Complete book", "content": "Full description",
-        "chapters": [{"server_name": "QQ", "server_data": [{"chapter_name": "1",
-            "chapter_api_data": "/api/manga/chapter/" + chapter}]}]}}}))
+    async def source(identifier):
+        assert identifier == slug
+        arrive("source")
+        assert await asyncio.to_thread(gate.wait, 3)
+        return {"data": {"item": {
+            "source": "truyenqq", "slug": slug, "name": "Complete book", "content": "Full description",
+            "chapters": [{"server_name": "QQ", "server_data": [{"chapter_name": "1",
+                "chapter_api_data": "/api/manga/chapter/" + chapter}]}]}}}
+    monkeypatch.setattr(qq, "get_manga_detail", source)
     result = asyncio.run(manga.manga_detail(slug, db=DB()))["data"]["item"]
-    assert started == {"manga_views", "chapter_first_seen", "chapter_uploads", "overrides"}
+    assert started == {"source", "manga_views", "chapter_first_seen", "chapter_uploads", "overrides"}
     assert result["view_count"] == 9 and result["is_featured"] is True
     assert result["admin_notes"] == "Keep this field" and result["content"] == "Full description"
     ch = result["chapters"][0]["server_data"][0]
     assert ch["first_seen_at"] == "2026-10-01T00:00:00Z"
     assert ch["local_published_at"] == result["local_last_published_at"] == "2026-10-02T00:00:00Z"
+
+
+@pytest.mark.parametrize("generic_route", [True, False])
+def test_mangadex_detail_overlaps_source_views_and_overrides(monkeypatch, generic_route):
+    gate = threading.Barrier(3, timeout=3)
+    db = object()
+    aliases = [ID, f"mdx-{ID}"]
+
+    async def source(**options):
+        assert options["manga_id"] == ID
+        assert options["max_chapters"] == (None if generic_route else 100)
+        if not generic_route:
+            assert options["translated_language"] == "vi" and options["scanlation_group_id"] == "group"
+        await asyncio.to_thread(gate.wait)
+        return {"manga": {"chapters": [{"id": "example"}]}}
+
+    def views(client, keys):
+        assert client is db and keys == aliases
+        gate.wait()
+        return 81
+
+    async def overrides(client, keys):
+        assert client is db and keys == aliases
+        await asyncio.to_thread(gate.wait)
+        return {ID: {"is_featured": True}}
+
+    monkeypatch.setattr(manga, "_get_hidden_slugs", AsyncMock(return_value={}))
+    monkeypatch.setattr(manga, "_detail_upload", AsyncMock(return_value=None))
+    monkeypatch.setattr(manga.mangadex_service, "get_manga_detail", source)
+    monkeypatch.setattr(manga, "_sum_manga_views", views)
+    monkeypatch.setattr(manga, "_fetch_override_rows_by_slugs", overrides)
+    request = manga.manga_detail(ID, db) if generic_route else manga.mangadex_detail(ID, "100", "vi", "group", db)
+    result = asyncio.run(request)["manga"]
+    assert result["slug"] == ID and result["chapters"] == [{"id": "example"}]
+    assert result["local_view_count"] == result["views"] == result["view_count"] == 81
+    assert result["is_featured"]

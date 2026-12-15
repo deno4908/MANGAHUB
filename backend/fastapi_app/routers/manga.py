@@ -5403,10 +5403,88 @@ async def manga_sitemap_xml(
     )
 
 
+async def _detail_upload(db, slug):
+    from fastapi_app.services.catalog_visibility import known_external_title
+
+    if known_external_title(db, slug):
+        return None
+    return await asyncio.to_thread(
+        _safe_query,
+        lambda: db.table("manga_uploads").select("*").eq("manga_slug", slug)
+        .eq("status", "published").maybe_single().execute(),
+    )
+
+
+async def _mangadex_detail_with_metadata(db, manga_id, **options):
+    aliases = [manga_id, f"mdx-{manga_id}"]
+    data, count, overrides = await asyncio.gather(
+        mangadex_service.get_manga_detail(manga_id=manga_id, **options),
+        asyncio.to_thread(_sum_manga_views, db, aliases),
+        _fetch_override_rows_by_slugs(db, aliases),
+    )
+    manga = (data or {}).get("manga") or {}
+    if isinstance(manga, dict) and isinstance(data, dict):
+        manga.update(local_view_count=count, view_count=count, views=count, slug=manga_id)
+        _apply_override_fields(manga, _resolve_override_row(overrides, manga_id))
+        data["manga"] = manga
+    return data
+
+
+async def _qq_detail_metadata(db, slug, view_slugs, override_slugs):
+    def views():
+        if len(view_slugs) > 1:
+            return db.table("manga_views").select("manga_slug,views").in_("manga_slug", view_slugs).execute()
+        return db.table("manga_views").select("views").eq("manga_slug", slug).maybe_single().execute()
+
+    return await asyncio.gather(
+        asyncio.to_thread(_safe_query, views),
+        _fetch_override_rows_by_slugs(db, override_slugs),
+    )
+
+
+async def _qq_detail_with_metadata(db, slug, hidden):
+    from fastapi_app.services.qq_statistics import item_slugs
+
+    # Native titles normally keep their QQ key. Legacy titles must wait for
+    # the source to resolve the canonical slug before reading statistics.
+    native_keys = item_slugs({"slug": slug, "source": "truyenqq"})
+    metadata = None
+    if len(native_keys) > 1:
+        detail, metadata = await asyncio.gather(
+            truyenqq_service.get_manga_detail(slug),
+            _qq_detail_metadata(db, slug, native_keys, [slug]),
+        )
+    else:
+        detail = await truyenqq_service.get_manga_detail(slug)
+
+    item = detail.get("data", {}).get("item") if isinstance(detail, dict) else None
+    if not isinstance(item, dict):
+        return detail, None
+
+    detail_slug = str(item.get("slug") or slug).strip()
+    source_slug = str(item.get("source_slug") or detail_slug).strip()
+    reason = (_hidden_reason_for_slug(hidden, source_slug)
+              or _hidden_reason_for_slug(hidden, source_slug.rsplit("-", 1)[0]))
+    if reason:
+        raise HTTPException(status_code=451, detail={"hidden": True, "reason": reason})
+
+    view_slugs = item_slugs(item) or [slug]
+    if metadata is None or view_slugs != native_keys or detail_slug != slug or source_slug != slug:
+        metadata = await _qq_detail_metadata(db, slug, view_slugs, [detail_slug, slug, source_slug])
+    views_result, overrides = metadata
+    _apply_override_fields(item, _resolve_override_row(overrides, detail_slug)
+                           or _resolve_override_row(overrides, source_slug))
+
+    rows = getattr(views_result, "data", None) or {}
+    count = (sum(_safe_int(row.get("views")) for row in rows)
+             if isinstance(rows, list) else _safe_int(rows.get("views")))
+    item.update(view_count=count, local_view_count=count, views=count)
+    return detail, item
+
+
 @router.get("/detail/{slug}")
 async def manga_detail(slug: str, db=Depends(get_supabase_public)):
-    """Chi tiết truyện — parallelized DB lookups for speed."""
-    import asyncio
+    """Load public detail, preserving local publications and moderation."""
 
     raw_identifier = str(slug or "").strip()
     normalized_slug = raw_identifier
@@ -5420,35 +5498,34 @@ async def manga_detail(slug: str, db=Depends(get_supabase_public)):
     if _is_invalid_manga_slug(normalized_slug):
         raise HTTPException(status_code=404, detail="Manga not found")
 
-    # ── Block hidden manga ──────────────────────────────────────
-    hidden_task = _get_hidden_slugs(db)
-
-    # ── Check user-uploaded manga (manga_uploads table) ─────────
-    hidden, uploaded_manga = await asyncio.gather(hidden_task, asyncio.to_thread(
-        lambda: _safe_query(
-            lambda: db.table("manga_uploads")
-            .select("*")
-            .eq("manga_slug", normalized_slug)
-            .eq("status", "published")
-            .maybe_single()
-            .execute()
-        )
-    ))
+    hidden, uploaded_manga = await asyncio.gather(
+        _get_hidden_slugs(db), _detail_upload(db, normalized_slug),
+    )
     hidden_reason = _hidden_reason_for_slug(hidden, normalized_slug) or _hidden_reason_for_slug(hidden, raw_identifier)
     if hidden_reason:
         raise HTTPException(status_code=451, detail={"hidden": True, "reason": hidden_reason})
     if uploaded_manga and hasattr(uploaded_manga, "data") and uploaded_manga.data:
         um = uploaded_manga.data
-        # Fetch published chapters for this manga
-        uploaded_chapters = await asyncio.to_thread(
-            lambda: _safe_query(
+        uploader_id = um.get("uploader_id")
+        uploaded_chapters, profile_res, views_result = await asyncio.gather(
+            asyncio.to_thread(
+                _safe_query,
                 lambda: db.table("chapter_uploads")
                 .select("id, chapter_number, chapter_title, pages, language, created_at, published_at, uploader_id")
                 .eq("manga_slug", normalized_slug)
                 .eq("status", "published")
                 .order("chapter_number", desc=False)
-                .execute()
-            )
+                .execute(),
+            ),
+            asyncio.to_thread(
+                _safe_query,
+                lambda: db.table("profiles").select("display_name, username")
+                .eq("id", uploader_id).maybe_single().execute() if uploader_id else None,
+            ),
+            asyncio.to_thread(
+                _safe_query,
+                lambda: db.table("manga_views").select("views").eq("manga_slug", normalized_slug).maybe_single().execute(),
+            ),
         )
         chapters_data = []
         if uploaded_chapters and hasattr(uploaded_chapters, "data"):
@@ -5463,23 +5540,9 @@ async def manga_detail(slug: str, db=Depends(get_supabase_public)):
                     "created_at": ch.get("published_at") or ch.get("created_at", ""),
                 })
 
-        # Fetch uploader name separately
-        uploader_name = ""
-        try:
-            uploader_id = um.get("uploader_id", "")
-            if uploader_id:
-                profile_res = db.table("profiles").select("display_name, username").eq("id", uploader_id).maybe_single().execute()
-                if profile_res and profile_res.data:
-                    uploader_name = profile_res.data.get("display_name") or profile_res.data.get("username") or ""
-        except Exception:
-            pass
-        # Fetch local view count
+        profile = getattr(profile_res, "data", None) or {}
+        uploader_name = profile.get("display_name") or profile.get("username") or ""
         local_views = 0
-        views_result = await asyncio.to_thread(
-            lambda: _safe_query(
-                lambda: db.table("manga_views").select("views").eq("manga_slug", normalized_slug).maybe_single().execute()
-            )
-        )
         if views_result and hasattr(views_result, "data") and views_result.data:
             local_views = int(views_result.data.get("views", 0) or 0)
 
@@ -5510,78 +5573,24 @@ async def manga_detail(slug: str, db=Depends(get_supabase_public)):
 
     mangadex_id = _extract_mangadex_id(normalized_slug)
     if mangadex_id:
-        manga_id = mangadex_id
-        data = await mangadex_service.get_manga_detail(manga_id=manga_id, max_chapters=None)
-        manga = (data or {}).get("manga") or {}
-        if isinstance(manga, dict):
-            local_count = await asyncio.to_thread(
-                _sum_manga_views,
-                db,
-                [manga_id, f"mdx-{manga_id}"],
-            )
-            manga["local_view_count"] = local_count
-            manga["view_count"] = local_count
-            manga["views"] = manga["view_count"]
-            manga["slug"] = manga_id
-            override_rows = await _fetch_override_rows_by_slugs(db, [manga_id, f"mdx-{manga_id}"])
-            _apply_override_fields(manga, _resolve_override_row(override_rows, manga_id))
-            data["manga"] = manga
-        return data
+        return await _mangadex_detail_with_metadata(db, mangadex_id, max_chapters=None)
 
-    detail = await truyenqq_service.get_manga_detail(normalized_slug)
-    if not isinstance(detail, dict):
+    # Chapter timestamps always use the route slug, even for legacy titles.
+    (detail, item), first_seen_result, uploads_result = await asyncio.gather(
+        _qq_detail_with_metadata(db, normalized_slug, hidden),
+        asyncio.to_thread(
+            _safe_query,
+            lambda: db.table("chapter_first_seen").select("chapter_id,first_seen_at")
+            .eq("manga_slug", normalized_slug).execute(),
+        ),
+        asyncio.to_thread(
+            _safe_query,
+            lambda: db.table("chapter_uploads").select("chapter_number,published_at,created_at")
+            .eq("manga_slug", normalized_slug).eq("status", "published").execute(),
+        ),
+    )
+    if item is None:
         return detail
-
-    item = detail.get("data", {}).get("item")
-    if not isinstance(item, dict):
-        return detail
-
-    detail_slug = str(item.get("slug") or normalized_slug).strip()
-    source_slug = str(item.get("source_slug") or detail_slug).strip()
-    source_hidden_reason = (_hidden_reason_for_slug(hidden, source_slug)
-                            or _hidden_reason_for_slug(hidden, source_slug.rsplit("-", 1)[0]))
-    if source_hidden_reason:
-        raise HTTPException(status_code=451, detail={"hidden": True, "reason": source_hidden_reason})
-    loop = asyncio.get_running_loop()
-
-    from fastapi_app.services.qq_statistics import item_slugs
-    view_slugs = item_slugs(item) or [normalized_slug]
-    views_future = loop.run_in_executor(
-        None,
-        lambda: _safe_query(
-            lambda: (db.table("manga_views").select("manga_slug,views").in_("manga_slug", view_slugs).execute()
-                     if len(view_slugs) > 1 else
-                     db.table("manga_views").select("views").eq("manga_slug", normalized_slug).maybe_single().execute())
-        ),
-    )
-    first_seen_future = loop.run_in_executor(
-        None,
-        lambda: _safe_query(
-            lambda: db.table("chapter_first_seen").select("chapter_id,first_seen_at").eq("manga_slug", normalized_slug).execute()
-        ),
-    )
-    uploads_future = loop.run_in_executor(
-        None,
-        lambda: _safe_query(
-            lambda: db.table("chapter_uploads").select("chapter_number,published_at,created_at").eq("manga_slug", normalized_slug).eq("status", "published").execute()
-        ),
-    )
-
-    views_result, first_seen_result, uploads_result, override_rows = await asyncio.gather(
-        views_future, first_seen_future, uploads_future,
-        _fetch_override_rows_by_slugs(db, [detail_slug, normalized_slug, source_slug]),
-    )
-    _apply_override_fields(item, _resolve_override_row(override_rows, detail_slug)
-                           or _resolve_override_row(override_rows, source_slug))
-
-    local_count = 0
-    if views_result and hasattr(views_result, "data"):
-        local_count = (sum(_safe_int(row.get("views")) for row in views_result.data)
-                       if isinstance(views_result.data, list) else (views_result.data or {}).get("views", 0))
-
-    item["view_count"] = int(local_count or 0)
-    item["local_view_count"] = item["view_count"]
-    item["views"] = item["view_count"]
 
     chapters = item.get("chapters") or []
     chapter_meta: list[tuple[str, str]] = []
@@ -6587,29 +6596,11 @@ async def mangadex_detail(
                     status_code=422,
                     detail="max_chapters phải từ 1-3000 hoặc 'all'",
                 )
-        data = await mangadex_service.get_manga_detail(
-            manga_id=manga_id,
-            max_chapters=parsed_max_chapters,
+        return await _mangadex_detail_with_metadata(
+            db, manga_id, max_chapters=parsed_max_chapters,
             translated_language=translated_language,
             scanlation_group_id=scanlation_group_id,
         )
-        manga = (data or {}).get("manga") or {}
-        if isinstance(manga, dict):
-            slug = manga_id
-            legacy_slug = f"mdx-{manga_id}"
-            local_count = await asyncio.to_thread(
-                _sum_manga_views,
-                db,
-                [slug, legacy_slug],
-            )
-            manga["local_view_count"] = local_count
-            manga["view_count"] = local_count
-            manga["views"] = manga["view_count"]
-            manga["slug"] = slug
-            override_rows = await _fetch_override_rows_by_slugs(db, [slug, legacy_slug])
-            _apply_override_fields(manga, _resolve_override_row(override_rows, slug))
-            data["manga"] = manga
-        return data
     except RuntimeError as error:
         raise _mangadex_upstream_http_exception(error) from error
 
