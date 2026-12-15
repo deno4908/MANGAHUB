@@ -1,4 +1,6 @@
 import time
+import threading
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import jwt
@@ -11,6 +13,55 @@ from config import config
 import flask_app
 from flask_app.auth import routes
 import redis_runtime
+
+
+@pytest.mark.parametrize("case,status", [
+    ("active", 200), ("banned", 403), ("revoked", 401), ("unavailable", 503),
+])
+def test_cookie_restore_reads_profile_once_alongside_settings(monkeypatch, case, status):
+    clock = int(time.time())
+    token = jwt.encode({"sub": "reader", "iat": clock}, "local-test-key-for-signed-session-only", algorithm="HS256")
+    session = {"access_token": token, "refresh_token": "rotated-cookie"}
+    gate = threading.Barrier(2, timeout=3)
+    reads = []
+    class Query:
+        def __init__(self, table):
+            self.name = table
+        def select(self, fields):
+            return self
+        def eq(self, field, value):
+            assert value == "reader"
+            return self
+        def single(self):
+            return self
+        def maybe_single(self):
+            return self
+        def execute(self):
+            reads.append(self.name)
+            gate.wait()
+            if self.name == "user_settings":
+                return SimpleNamespace(data={"image_fit": "width"})
+            if case == "unavailable":
+                raise RuntimeError("private failure")
+            return SimpleNamespace(data={"id": "reader", "is_banned": case == "banned",
+                "session_revoked_at": "2099-01-01T00:00:00Z" if case == "revoked" else None})
+    monkeypatch.setattr(routes, "_get_sb_admin", lambda: SimpleNamespace(table=Query))
+    monkeypatch.setattr(redis_runtime, "enforce_security_cutover", lambda token: None)
+    monkeypatch.setattr(routes, "_refresh_session_singleflight", lambda token: session)
+    app = Flask(__name__)
+    app.config.update(TESTING=True, RATELIMIT_ENABLED=False)
+    flask_app.limiter.init_app(app)
+    app.register_blueprint(routes.auth_bp, url_prefix="/auth")
+    response = app.test_client().post("/auth/refresh", json={"refresh_token": "test-only"},
+        headers={"Origin": config.FRONTEND_URL, "X-MangaHub-CSRF": "1"})
+    assert not gate.broken and sorted(reads) == ["profiles", "user_settings"]
+    assert response.status_code == status
+    if status == 200:
+        assert response.json["settings"]["image_fit"] == "width"
+        assert response.json["session"]["access_token"] == token
+    else:
+        assert "session" not in response.json and "profile" not in response.json
+        assert "rotated-cookie" not in str(response.headers)
 
 
 @pytest.mark.parametrize("failure,code", [

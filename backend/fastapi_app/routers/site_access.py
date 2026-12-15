@@ -36,7 +36,7 @@ async def access_status(request: Request, response: Response):
         return {"enabled": record["enabled"], "allowed": True, "authenticated": True,
                 "is_admin": record["role"] == "admin", "message": record["message"],
                 "access_expires_at": record["exp"] * 1000}
-    who, before = None, None
+    who, before, state = None, None, None
     try:
         if user and authorization.startswith("Bearer "):
             # The middleware already verified this exact bearer. Unsigned
@@ -48,10 +48,23 @@ async def access_status(request: Request, response: Response):
             who = access_tickets.identity(claims)
             if who and who["uid"] == user["id"]:
                 before = await asyncio.to_thread(access_tickets.snapshot, who)
-                user = await dependencies._live_user_read(authorization, True)
+                user = None
+                # Both reads must happen after the revocation snapshot. Resolve
+                # live identity first, even if the policy service fails earlier.
+                live, state = await asyncio.gather(
+                    dependencies._live_user_read(authorization, True),
+                    asyncio.to_thread(policy.get_state, force=True),
+                    return_exceptions=True,
+                )
+                if isinstance(live, BaseException):
+                    raise live
+                user = live
+                if isinstance(state, BaseException):
+                    raise state
             else:
                 who = None
-        state = await asyncio.to_thread(policy.get_state, force=who is not None)
+        if state is None:
+            state = await asyncio.to_thread(policy.get_state)
         allowed = await asyncio.to_thread(policy.is_allowed, state, user, force=who is not None)
         if allowed and who:
             record = await asyncio.to_thread(access_tickets.issue, who, user, state, before)

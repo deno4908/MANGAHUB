@@ -265,24 +265,28 @@ function releaseRefreshLock() {
   }
 }
 
-async function withRefreshLock<T>(task: () => Promise<T>): Promise<T> {
+async function withRefreshLock(task: () => Promise<AuthRefreshResult>): Promise<AuthRefreshResult> {
+  const initialToken = accessToken;
+  const receivedToken = () => accessToken && accessToken !== initialToken && !shouldRefreshBeforeRequest(accessToken);
+  // A tab restoring from its cookie may have received the completed refresh
+  // while waiting for the other tab. /auth/me still verifies the profile.
+  const run = () => receivedToken() ? Promise.resolve({ ok: true }) : task();
   const webLocks = typeof navigator !== "undefined" ? (navigator as any).locks : null;
   if (webLocks?.request) {
-    return webLocks.request("mangahub-auth-refresh", { mode: "exclusive" }, task);
+    return webLocks.request("mangahub-auth-refresh", { mode: "exclusive" }, run);
   }
 
   const startedAt = Date.now();
   while (!tryAcquireRefreshLock()) {
-    if (await waitForPeerAccessToken(PEER_TOKEN_WAIT_MS)) {
-      return true as T;
-    }
+    if (!accessToken) await waitForPeerAccessToken(PEER_TOKEN_WAIT_MS);
+    if (receivedToken()) return { ok: true };
     if (Date.now() - startedAt > REFRESH_LOCK_WAIT_MS) {
       throw new Error("refresh lock timeout");
     }
     await sleep(REFRESH_LOCK_POLL_MS);
   }
   try {
-    return await task();
+    return await run();
   } finally {
     releaseRefreshLock();
   }

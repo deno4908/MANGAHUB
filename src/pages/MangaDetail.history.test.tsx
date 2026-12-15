@@ -1,8 +1,9 @@
-import { act, cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { QueryClient, QueryClientProvider, focusManager } from '@tanstack/react-query';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import MangaDetail from './MangaDetail';
+import { chapterQueryOptions } from '@/lib/chapterQuery';
 import { historyApi, ratingApi, uploadApi } from '@/lib/api';
 import { useReaderStore } from '@/store/readerStore';
 
@@ -55,6 +56,19 @@ function show() {
     <Routes><Route path="/manga/:id" element={<MangaDetail />} /></Routes>
   </MemoryRouter></QueryClientProvider>);
 }
+
+it('starts the selected chapter query only on same-tab navigation', async () => {
+  vi.spyOn(historyApi, 'getManga').mockResolvedValue({ history: saved });
+  const warm = vi.spyOn(client, 'prefetchQuery').mockResolvedValue(undefined);
+  show(); await tick(1);
+  const resume = screen.getByRole('link', { name: 'Đọc tiếp' });
+  fireEvent.mouseEnter(resume);
+  fireEvent.touchStart(resume);
+  expect(warm).not.toHaveBeenCalled();
+  fireEvent.click(resume);
+  expect(warm).toHaveBeenCalledOnce();
+  expect(warm.mock.calls[0][0].queryKey).toEqual(chapterQueryOptions(fixture.last).queryKey);
+});
 
 it('keeps reading available immediately while history loads silently in the background', async () => {
   let respond!: (value: any) => void;

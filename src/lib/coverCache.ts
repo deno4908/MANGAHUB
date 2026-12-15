@@ -24,7 +24,7 @@ type Entry = {
 };
 const entries = new Map<string, Entry>();
 const waiting: Entry[] = [];
-let active = 0;
+const active = new Set<Entry>();
 let bytes = 0;
 
 function mangaDexThumbnail(value: string, byId: boolean): string | undefined {
@@ -85,17 +85,21 @@ function prune() {
 }
 
 function pump() {
-  while (active < MAX_ACTIVE && waiting.length) {
+  while (active.size < MAX_ACTIVE && waiting.length) {
     // Visible images must not queue behind a previous page's speculative work.
     // Reserve the remaining capacity when only prefetches are waiting.
     waiting.sort((a, b) => priorityOrder[a.priority] - priorityOrder[b.priority]);
+    // An image promoted into the viewport no longer occupies a background
+    // slot. Count the current priorities, including active reader promotions.
+    let prefetching = 0;
+    for (const job of active) if (job.priority === 'prefetch') prefetching++;
     const next = waiting.findIndex(entry => entry.controller.signal.aborted || !entry.users ||
-      entry.priority !== 'prefetch' || active < MAX_PREFETCH_ACTIVE);
+      entry.priority !== 'prefetch' || prefetching < MAX_PREFETCH_ACTIVE);
     if (next < 0) break;
     const entry = waiting.splice(next, 1)[0];
     if (entry.controller.signal.aborted || !entry.users) continue;
     entry.started = true;
-    active++;
+    active.add(entry);
     const timer = window.setTimeout(() => entry.controller.abort(), entry.timeout);
     void (async () => {
       try {
@@ -119,7 +123,7 @@ function pump() {
         entry.reject(error);
       } finally {
         window.clearTimeout(timer);
-        active--;
+        active.delete(entry);
         pump();
       }
     })();
@@ -177,9 +181,16 @@ export function acquireCover(key: string, priority: CoverPriority = 'normal', ti
     released = true;
     current.users--;
     if (!current.users && !current.objectUrl) {
-      current.controller.abort();
-      discard(current);
-      if (!current.started) current.reject(new DOMException('Cover cancelled', 'AbortError'));
+      // Allow a route or React effect to adopt the in-flight download in
+      // this commit. Explicit access loss still clears it synchronously.
+      const cancelUnused = () => {
+        if (current.users || current.objectUrl || entries.get(current.key) !== current) return;
+        current.controller.abort();
+        discard(current);
+        if (!current.started) current.reject(new DOMException('Cover cancelled', 'AbortError'));
+      };
+      if (current.started) queueMicrotask(cancelUnused);
+      else cancelUnused();
     }
     // Preserve loaded bytes through React's cleanup/setup handoff to a reader.
     if (current.objectUrl) queueMicrotask(prune);

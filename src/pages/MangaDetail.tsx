@@ -1,6 +1,7 @@
 import { useParams, Link, useNavigate, useLocation } from 'react-router-dom';
 import { useMangaDetail, useIsBookmarked, useIsFollowing, useToggleBookmark, useToggleFollow, useMangaReadingHistory, useRateManga } from '@/hooks/useApi';
 import { resolveResumeChapter } from '@/lib/readingHistory';
+import { chapterQueryOptions } from '@/lib/chapterQuery';
 import { useUserStore } from '@/store/userStore';
 import { useSettingsStore } from '@/store/settingsStore';
 import { ratingApi, uploadApi } from '@/lib/api';
@@ -353,6 +354,11 @@ const MangaDetail = () => {
     enabled: !!detailReadySlug && canUseUserMangaState && !!manga,
   });
   const qc = useQueryClient();
+  // Start the reader's exact query on navigation, while its JS and transition
+  // are still loading. No requests on hover, touch start, or scrolling.
+  const startChapterLoad = (id: string) => {
+    if (id) void qc.prefetchQuery(chapterQueryOptions(id));
+  };
   const rateManga = useRateManga();
   const realRating = ratingData?.average || manga?.rating || 0;
   const realRatingCount = ratingData?.count || 0;
@@ -924,6 +930,10 @@ const MangaDetail = () => {
               {startChapter && !savedChapterUnavailable && (
                 <Link
                   to={`/chapter/${startChapter.id}`}
+                  onClick={event => {
+                    if (!event.defaultPrevented && event.button === 0 && !event.metaKey &&
+                        !event.ctrlKey && !event.altKey && !event.shiftKey) startChapterLoad(startChapter.id);
+                  }}
                   state={{
                     mangaSlug: detailReadySlug,
                     mangaId: manga.id,
@@ -1081,6 +1091,7 @@ const MangaDetail = () => {
             </div>
           )}
           <ChapterList
+            onOpenChapter={startChapterLoad}
             key={`${activeMangaDexLanguage}:${translationSource}:${mangaDexGroupId || 'all'}:${visibleChapters.length}`}
             chapters={visibleChapters}
             readerChapters={mergedChapters}

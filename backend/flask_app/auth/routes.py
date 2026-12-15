@@ -14,6 +14,7 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
 from threading import Lock
+from concurrent.futures import ThreadPoolExecutor
 from flask import Blueprint, request, jsonify, g, make_response
 from supabase import create_client
 from config import config
@@ -35,6 +36,7 @@ logger = logging.getLogger(__name__)
 _supabase = None
 _supabase_admin = None
 _refresh_singleflight_guard = Lock()
+_settings_reads = ThreadPoolExecutor(max_workers=4, thread_name_prefix="auth-settings")
 _refresh_singleflight_locks: dict[str, Lock] = {}
 _refresh_result_cache: dict[str, tuple[float, dict]] = {}
 _EMAIL_RE = re.compile(r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$")
@@ -597,11 +599,31 @@ def _fetch_session_profile(user_id: str) -> dict:
         return {}
 
 
-def _fetch_profile_and_settings(user_id: str) -> tuple[dict, dict]:
-    sb = _get_sb_admin()
-    profile_data = None
-    settings_data = None
+def _read_settings(sb, user_id):
+    try:
+        settings = (
+            sb.table("user_settings")
+            .select("*")
+            .eq("user_id", user_id)
+            .maybe_single()
+            .execute()
+        )
+        return settings.data if settings and settings.data else None
+    except Exception:
+        return None
 
+
+class _SessionDenied(Exception):
+    def __init__(self, status, message):
+        super().__init__(message)
+        self.status = status
+
+
+def _fetch_profile_and_settings(user_id: str, *, session_token: str | None = None) -> tuple[dict, dict]:
+    sb = _get_sb_admin()
+    # Only the independent settings read runs off-thread. Keep Flask context,
+    # authorization decisions and any writes on the request thread.
+    settings_read = _settings_reads.submit(_read_settings, sb, user_id)
     try:
         profile = (
             sb.table("profiles")
@@ -614,18 +636,17 @@ def _fetch_profile_and_settings(user_id: str) -> tuple[dict, dict]:
     except Exception:
         profile_data = None
 
-    try:
-        settings = (
-            sb.table("user_settings")
-            .select("*")
-            .eq("user_id", user_id)
-            .maybe_single()
-            .execute()
-        )
-        settings_data = settings.data if settings and settings.data else None
-    except Exception:
-        settings_data = None
+    if session_token is not None:
+        # Never use a display fallback as proof of an active account. The full
+        # profile already contains the fields needed for both cutoff checks.
+        if not profile_data or not user_id or str(profile_data.get("id")) != user_id:
+            raise _SessionDenied(503, _AUTH_INTERNAL_ERROR_MESSAGE)
+        if profile_data.get("is_banned"):
+            raise _SessionDenied(403, "Tài khoản đã bị cấm")
+        if _is_access_token_revoked(session_token, profile_data):
+            raise _SessionDenied(401, "Phiên đăng nhập cần xác thực lại")
 
+    settings_data = settings_read.result()
     if settings_data is None:
         try:
             sb.table("user_settings").insert({"user_id": user_id}).execute()
@@ -1289,6 +1310,22 @@ def ping():
     return jsonify({"ok": True}), 200
 
 
+def _refreshed_response(session, claims, user_id):
+    try:
+        profile, settings = _fetch_profile_and_settings(user_id, session_token=session["access_token"])
+    except _SessionDenied as error:
+        return _json({"error": str(error)}, error.status)
+    return _json({
+        "session": {
+            "access_token": session["access_token"],
+            "expires_at": session.get("expires_at"),
+        },
+        "profile": profile,
+        "settings": settings,
+        "auth_email": str(claims.get("email") or profile.get("email") or ""),
+    }, 200, refresh_token=session.get("refresh_token") or "")
+
+
 @auth_bp.route("/refresh", methods=["POST"])
 @limiter.limit("30 per minute")
 def refresh_token():
@@ -1335,24 +1372,7 @@ def refresh_token():
             if presented_user_id and refreshed_user_id and presented_user_id != refreshed_user_id:
                 return jsonify({"error": "Refresh token không khớp phiên đăng nhập"}), 401
 
-            profile = presented_profile if presented_user_id == refreshed_user_id else {}
-            if refreshed_user_id and not profile:
-                profile = _fetch_session_profile(refreshed_user_id)
-            if profile.get("is_banned"):
-                return jsonify({"error": "Tài khoản đã bị cấm"}), 403
-            if _is_access_token_revoked(refreshed_access_token, profile):
-                return jsonify({"error": "Phiên đăng nhập cần xác thực lại"}), 401
-
-            profile_payload, settings_payload = _fetch_profile_and_settings(refreshed_user_id)
-            return _json({
-                "session": {
-                    "access_token": refreshed_access_token,
-                    "expires_at": refreshed_session.get("expires_at"),
-                },
-                "profile": profile_payload,
-                "settings": settings_payload,
-                "auth_email": str(refreshed_payload.get("email") or profile_payload.get("email") or ""),
-            }, 200, refresh_token=refreshed_session.get("refresh_token") or "")
+            return _refreshed_response(refreshed_session, refreshed_payload, refreshed_user_id)
         else:
             return jsonify({"error": "Refresh thất bại"}), 401
 
@@ -1376,24 +1396,7 @@ def refresh_token():
                     if presented_user_id and cached_user_id and presented_user_id != cached_user_id:
                         return jsonify({"error": "Refresh token không khớp phiên đăng nhập"}), 401
 
-                    cached_profile = presented_profile if presented_user_id == cached_user_id else {}
-                    if cached_user_id and not cached_profile:
-                        cached_profile = _fetch_session_profile(cached_user_id)
-                    if cached_profile.get("is_banned"):
-                        return jsonify({"error": "Tài khoản đã bị cấm"}), 403
-                    if _is_access_token_revoked(cached_access_token, cached_profile):
-                        return jsonify({"error": "Phiên đăng nhập cần xác thực lại"}), 401
-
-                    profile_payload, settings_payload = _fetch_profile_and_settings(cached_user_id)
-                    return _json({
-                        "session": {
-                            "access_token": cached_access_token,
-                            "expires_at": cached_session.get("expires_at"),
-                        },
-                        "profile": profile_payload,
-                        "settings": settings_payload,
-                        "auth_email": str(cached_payload.get("email") or profile_payload.get("email") or ""),
-                    }, 200, refresh_token=cached_session.get("refresh_token") or "")
+                    return _refreshed_response(cached_session, cached_payload, cached_user_id)
             except Exception:
                 pass
             return _json({

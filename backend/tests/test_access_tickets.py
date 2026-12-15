@@ -116,6 +116,26 @@ def client(): return TestClient(main.app, base_url="https://api.mangahub.art")
 def bearer(token): return {"Authorization": "Bearer " + token}
 
 
+def test_fresh_access_verifies_profile_alongside_policy_after_snapshot(environment, monkeypatch):
+    import threading
+    _, token = environment
+    gate = threading.Barrier(2, timeout=3)
+    real_live = auth._live_user_read
+    async def live(authorization, force):
+        if force:
+            await asyncio.to_thread(gate.wait)
+        return await real_live(authorization, force)
+    def state(*, force=False):
+        if force:
+            gate.wait()
+        return REAL_STATE(force=force)
+    monkeypatch.setattr(auth, "_live_user_read", live)
+    monkeypatch.setattr(policy, "get_state", state)
+    response = client().get("/api/site-access", headers=bearer(token()))
+    assert response.status_code == 200 and response.json()["allowed"]
+    assert not gate.broken and response.cookies.get(tickets.cookie_name())
+
+
 def test_each_read_checks_every_revocation_guard_with_one_atomic_session_read(environment, monkeypatch):
     _, token = environment
     c = client(); headers = bearer(token())

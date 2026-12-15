@@ -3,6 +3,37 @@ import { authApi, clearTokens, FORCE_SITE_ACCESS_EVENT, setTokens, siteAccessApi
 
 afterEach(() => { clearTokens({ broadcast: false }); vi.unstubAllGlobals(); vi.clearAllMocks(); });
 
+it('uses the peer token received during a queued cookie restore without rotating again', async () => {
+  const send = vi.fn();
+  vi.stubGlobal('fetch', send);
+  setTokens('old', undefined, { broadcast: false });
+  const lock = vi.fn(async (_name, _options, run) => {
+    setTokens('peer', undefined, { broadcast: false });
+    return run();
+  });
+  vi.stubGlobal('navigator', { locks: { request: lock } });
+  expect(await authApi.refreshDetailed({ force: true })).toEqual({ ok: true });
+  expect(lock).toHaveBeenCalledOnce();
+  expect(send).not.toHaveBeenCalled();
+});
+
+it('returns a structured refresh result when another tab owns the storage lock', async () => {
+  vi.stubGlobal('navigator', {});
+  vi.stubGlobal('fetch', vi.fn());
+  localStorage.setItem('mb:auth-refresh-lock', JSON.stringify({ owner: 'other', expiresAt: Date.now() + 2000 }));
+  localStorage.setItem('mb:session-present', '1');
+  try {
+    setTokens('previous', undefined, { broadcast: false });
+    const result = authApi.refreshDetailed({ force: true });
+    setTokens('peer', undefined, { broadcast: false });
+    expect(await result).toEqual({ ok: true });
+    expect(fetch).not.toHaveBeenCalled();
+  } finally {
+    localStorage.removeItem('mb:auth-refresh-lock');
+    localStorage.removeItem('mb:session-present');
+  }
+});
+
 it('captures the login token before local logout and revokes cookies on both hosts', async () => {
   const requests: Array<{ url: string; options: RequestInit }> = [];
   vi.stubGlobal('fetch', vi.fn(async (url: string, options: RequestInit) => {

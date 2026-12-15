@@ -12,6 +12,7 @@ interface ChapterListProps {
   defaultSortAsc?: boolean;
   readerChapters?: Chapter[];
   readerChapterSourceFilter?: string;
+  onOpenChapter?: (id: string) => void;
 }
 
 const CHAPTERS_PER_PAGE = 100;
@@ -47,6 +48,7 @@ const ChapterList = ({
   defaultSortAsc = true,
   readerChapters,
   readerChapterSourceFilter,
+  onOpenChapter,
 }: ChapterListProps) => {
   const [sortAsc, setSortAsc] = useState(defaultSortAsc);
   const [page, setPage] = useState(1);
@@ -65,6 +67,7 @@ const ChapterList = ({
   }, [chapters.length, mangaId]);
 
   const handleChapterClick = (ch: Chapter) => {
+    onOpenChapter?.(ch.id);
     navigate(`/chapter/${ch.id}`, {
       state: {
         mangaId: mangaDetailId || mangaId,

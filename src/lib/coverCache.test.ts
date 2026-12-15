@@ -161,6 +161,33 @@ it('shows a larger reader batch without downloading preloaded, duplicate or revi
   expect(new Set(vi.mocked(fetch).mock.calls.map(([url]) => url)).size).toBe(12);
 });
 
+it('allows an in-flight image to transfer from a preload to its reader without restarting', async () => {
+  const url = cover(7);
+  const warm = acquireReaderImage(url, 'prefetch');
+  warm.release();
+  const reader = acquireReaderImage(url, 'visible');
+  expect(reader.promise).toBe(warm.promise);
+  expect(await reader.promise).toMatch(/^blob:/);
+  expect(fetch).toHaveBeenCalledTimes(1);
+  reader.release();
+});
+
+it('starts the next queued page as soon as a preload becomes visible, within both caps', async () => {
+  const finish: Array<() => void> = [];
+  vi.mocked(fetch).mockImplementation(() => new Promise(resolve => { finish.push(() => resolve(image())); }));
+  const pages = Array.from({ length: 6 }, (_, index) => acquireReaderImage(cover(index), 'prefetch'));
+  expect(fetch).toHaveBeenCalledTimes(4);
+  pages[0].promote('visible');
+  expect(fetch).toHaveBeenCalledTimes(5);
+  pages[0].promote('visible');
+  expect(fetch).toHaveBeenCalledTimes(5);
+  pages[1].promote('visible');
+  expect(fetch).toHaveBeenCalledTimes(6);
+  finish.forEach(done => done());
+  await Promise.all(pages.map(page => page.promise));
+  pages.forEach(page => page.release());
+});
+
 it('leaves download slots available for visible covers while warming another page', async () => {
   const finish: Array<() => void> = [];
   vi.mocked(fetch).mockImplementation(() => new Promise(resolve => { finish.push(() => resolve(image())); }));
