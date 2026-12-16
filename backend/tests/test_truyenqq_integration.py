@@ -30,6 +30,21 @@ LISTING = '''<div class="list_grid"><li><div class="book_avatar"><img src="https
 </li></div><a href="/truyen-moi-cap-nhat/trang-444">444</a>'''
 
 
+def test_reader_projection_preserves_detail_and_chapter_fields():
+    from truyenapi.truyenapi.parsers import parse_chapter, parse_comic
+    base = "https://truyenqqko.com/truyen-tranh/" + SLUG
+    extra = '<script type="application/ld+json">{"unneeded":true}</script>'
+    for parse, html, url in [(parse_comic, COMIC + extra, base),
+                             (parse_chapter, CHAPTER, base + "-chap-1")]:
+        full = parse(html, url)
+        compact = parse(html, url, reader_only=True)
+        assert compact["context"] == {} and compact["comments"] == []
+        for key in full.keys() - {"structured_data", "related_urls", "context", "comments"}:
+            assert compact[key] == full[key]
+        with pytest.raises(ValueError):
+            parse(html.replace('value="123"', 'value="999"'), url, reader_only=True)
+
+
 @pytest.fixture
 def live(monkeypatch, tmp_path):
     calls = []

@@ -45,17 +45,20 @@ export async function fetchWithTimeout(url: string, options: RequestInit, timeou
           progress();
           const reader = response.body.getReader();
           const chunks: Uint8Array[] = [];
-          let size = 0;
           try {
             while (true) {
               const { done, value } = await reader.read();
               if (done) break;
-              if (value.byteLength) { chunks.push(value);size += value.byteLength;progress(); }
+              if (value.byteLength) { chunks.push(value);progress(); }
             }
-            const joined = new Uint8Array(size);
-            let offset = 0;
-            for (const chunk of chunks) { joined.set(chunk, offset);offset += chunk.byteLength; }
-            bytes = joined.buffer;
+            // All bytes arrived within the deadline. Pass them to the caller
+            // without copying every image into another contiguous JS buffer.
+            bytes = new ReadableStream({
+              start(stream) {
+                for (const chunk of chunks) stream.enqueue(chunk);
+                stream.close();
+              },
+            });
           } finally { reader.releaseLock(); }
         } else bytes = response.body ? await response.arrayBuffer() : null;
         const result = new Response(bytes, { status: response.status, statusText: response.statusText, headers: response.headers });

@@ -100,7 +100,7 @@ def validate_book(soup, expected_id):
         raise ValueError("Source comic ID does not match the requested comic")
 
 
-def parse_comic(html: str, url: str) -> dict:
+def parse_comic(html: str, url: str, *, reader_only=False) -> dict:
     soup = BeautifulSoup(html, "lxml")
     slug, cid, _ = identity(url)
     validate_book(soup, cid)
@@ -123,10 +123,10 @@ def parse_comic(html: str, url: str) -> dict:
         if book == cid and number is not None:
             row = a.find_parent(class_="works-chapter-item")
             chapters[number] = {"number": number, "url": target, "title": text(a),
-                                "updated_at": text(row.select_one(".time-chap")) if row else ""}
+                                "updated_at": text(row.find(class_="time-chap")) if row else ""}
     description = soup.select_one(".story-detail-info, .detail-content")
     structured = []
-    for script in soup.select('script[type="application/ld+json"]'):
+    for script in (() if reader_only else soup.select('script[type="application/ld+json"]')):
         try:
             structured.append(json.loads(script.string or script.get_text()))
         except (ValueError, TypeError):
@@ -136,7 +136,7 @@ def parse_comic(html: str, url: str) -> dict:
     authors = [{"name": text(a), "url": urljoin(url, a["href"])}
                for a in soup.select('.author a[href]')]
     related = []
-    for a in soup.select('a[href*="/truyen-tranh/"]'):
+    for a in (() if reader_only else soup.select('a[href*="/truyen-tranh/"]')):
         target = urljoin(url, a["href"])
         try:
             _, other, chapter = identity(target)
@@ -154,8 +154,8 @@ def parse_comic(html: str, url: str) -> dict:
             "cover_urls": list(dict.fromkeys(image_urls(soup.select_one(".book_avatar img"), url) +
                               ([meta["og:image"]] if meta.get("og:image") else []))),
             "meta": meta, "structured_data": structured, "related_urls": related,
-            "chapters": list(chapters.values()), "context": context(soup),
-            "comments": parse_comments(soup, url)}
+            "chapters": list(chapters.values()), "context": {} if reader_only else context(soup),
+            "comments": [] if reader_only else parse_comments(soup, url)}
 
 
 def basic_from_comic(value):
@@ -206,7 +206,7 @@ def parse_basic(html: str, url: str) -> dict:
             "updated_at": text(row.select_one(".time-chap")) if row else None, "labels": []}
 
 
-def parse_chapter(html: str, url: str) -> dict:
+def parse_chapter(html: str, url: str, *, reader_only=False) -> dict:
     soup = BeautifulSoup(html, "lxml")
     slug, cid, number = identity(url)
     validate_book(soup, cid)
@@ -228,7 +228,8 @@ def parse_chapter(html: str, url: str) -> dict:
             "title": text(soup.select_one("h1")) or text(soup.title),
             "previous_url": nav('.chapter_control a.prev[href*="-chap-"]'),
             "next_url": nav('a.link-next-chap[href], .chapter_control a.next[href*="-chap-"]'),
-            "images": images, "context": context(soup), "comments": parse_comments(soup, url)}
+            "images": images, "context": {} if reader_only else context(soup),
+            "comments": [] if reader_only else parse_comments(soup, url)}
 
 
 def listing_items(grid, url: str) -> list[dict]:

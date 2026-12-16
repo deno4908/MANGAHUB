@@ -172,6 +172,16 @@ def test_disjoint_groups_share_complete_catalog_and_return_only_requested_rows()
     asyncio.run(check())
 
 
+def test_cold_details_and_cards_share_one_verified_read():
+    db = CountedCatalog([])
+    async def check():
+        assert await asyncio.gather(manga._detail_upload(db, "foo-12"),
+                                    manga._detail_upload(db, "bar-34"),
+                                    visibility.published_uploads(db, ["other"])) == [None, None, {}]
+        assert db.reads == [("manga_uploads", "exact", 128)]
+    asyncio.run(check())
+
+
 def test_truncated_snapshot_uses_filtered_queries_for_both_catalogs():
     db = CountedCatalog([{"manga_slug": f"book-{n}"} for n in range(130)])
     async def check():

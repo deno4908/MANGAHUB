@@ -14,6 +14,7 @@ PREFIX = "catalog:qq-sync:v1:"
 _publication_lock = Lock()
 _publications = OrderedDict()
 _PUBLICATION_TTL = 30
+_PUBLICATION_WAIT = 3.5
 _PUBLICATION_FIELDS = "manga_slug,title,cover_url,genres,publish_status"
 
 
@@ -40,6 +41,11 @@ def unmatched(identifiers, values=None):
 
 def known_external_title(db, slug):
     return missing_from_fresh_catalog(db, "manga_uploads", _PUBLICATION_FIELDS, slug)
+
+
+async def publication_snapshot(db):
+    return await small_catalog_rows(db, "manga_uploads", _PUBLICATION_FIELDS,
+                                    ttl=_PUBLICATION_TTL, wait_seconds=_PUBLICATION_WAIT)
 
 
 async def published_uploads(db, identifiers):
@@ -75,12 +81,12 @@ async def published_uploads(db, identifiers):
 
     if rows is None:
         try:
-            snapshot = await small_catalog_rows(db, "manga_uploads", fields, ttl=_PUBLICATION_TTL, wait_seconds=1.5)
+            snapshot = await publication_snapshot(db)
             if snapshot is not None:
                 rows = [snapshot[key] for key in identifiers if key in snapshot]
             else:
                 rows = await cached_public_read(("published-card-metadata", db, identifiers), load, None,
-                                                ttl=_PUBLICATION_TTL, wait_seconds=1.5, fresh_only=True)
+                                                ttl=_PUBLICATION_TTL, wait_seconds=_PUBLICATION_WAIT, fresh_only=True)
         except RuntimeError:
             rows = None
     if rows is None:

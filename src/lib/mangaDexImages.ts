@@ -3,7 +3,9 @@ import { mangaApi, getAccessToken, isSiteAccessRestricted } from "@/lib/api";
 const API_BASE = import.meta.env.VITE_API_URL || "http://localhost:8000";
 const MANGADEX_EDGE_BASE = String(
   import.meta.env.VITE_MANGADEX_EDGE_URL ||
-    (typeof window !== "undefined"
+    // The default Worker route exists on the main domain only. Standby
+    // serves the chapter API itself, so skip the dead request there.
+    (typeof window !== "undefined" && window.location.hostname !== "standby.mangahub.art"
       ? `${window.location.origin}/api/mangadex-edge`
       : ""),
 ).replace(/\/+$/, "");
@@ -41,6 +43,11 @@ export function loadMangaDexChapterPages(chapterId: string): Promise<string[]> {
         .then((data) => succeed(Array.isArray(data?.image_urls) ? data.image_urls.filter(Boolean) : []))
         .catch(fail);
     };
+    if (!MANGADEX_EDGE_BASE || Date.now() < edgeUnavailableUntil) {
+      failed = 1;
+      startBackend();
+      return;
+    }
     timer = setTimeout(startBackend, 150);
     getLocalMangaDexChapterPages(chapterId)
       .then(succeed)

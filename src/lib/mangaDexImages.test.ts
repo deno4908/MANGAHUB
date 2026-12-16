@@ -7,6 +7,24 @@ import { mangaApi } from "@/lib/api";
 afterEach(() => { restricted.value = false; vi.useRealTimers(); vi.unstubAllGlobals(); vi.clearAllMocks(); });
 
 describe("MangaDex chapter loading", () => {
+  it("starts immediately on standby without a request to an unrouted Worker", async () => {
+    vi.resetModules();
+    vi.stubEnv("VITE_MANGADEX_EDGE_URL", "");
+    vi.stubGlobal("window", { location: new URL("https://standby.mangahub.art/") });
+    vi.stubGlobal("fetch", vi.fn());
+    try {
+      vi.mocked(mangaApi.getMangaDexChapterPages).mockResolvedValue({ image_urls: ["image.jpg"] });
+      const { loadMangaDexChapterPages } = await import("./mangaDexImages");
+      const result = loadMangaDexChapterPages("standby-chapter");
+      expect(mangaApi.getMangaDexChapterPages).toHaveBeenCalledTimes(1);
+      expect(await result).toEqual(["image.jpg"]);
+      expect(fetch).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+      vi.resetModules();
+    }
+  });
+
   it("starts the backend after a short head start and shares requests with prefetch", async () => {
     vi.useFakeTimers();
     vi.stubGlobal("fetch", vi.fn(() => new Promise(() => {})));

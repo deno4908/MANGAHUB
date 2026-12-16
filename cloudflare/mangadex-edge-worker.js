@@ -43,22 +43,95 @@ async function checkSiteAccess(request, env) {
 }
 const QQ_PAGES = /^\/(?:doc-truyen|tim-kiem-nang-cao|truyen-moi-cap-nhat|truyen-tranh-moi|truyen-hoan-thanh|truyen-yeu-thich|truyen-dich-qq|top-ngay|top-tuan|top-thang|the-loai|tac-gia|truyen-tranh)(?:\/[a-zA-Z0-9._-]+)*$/;
 
-export async function fetchQQOrigin(path, query, body) {
+// Cache outages must not discard an otherwise successful source response.
+async function readCache(cache, key) {
+  try { return await cache?.match(key); } catch { return undefined; }
+}
+
+async function writeCache(cache, key, value, ctx) {
+  if (!cache) return;
+  const save = async () => {
+    try { await cache.put(key, value.clone()); } catch { /* optional */ }
+  };
+  if (ctx?.waitUntil) ctx.waitUntil(save());
+  else await save();
+}
+
+const QQ_HOST = /^truyenqq[a-z0-9]{0,8}\.(?:com|net|org|vn|com\.vn)$/;
+let migration;
+
+function movedOrigin(response, path) {
+  if (![301, 302, 307, 308].includes(response.status)) return null;
+  try {
+    const next = new URL(response.headers.get("Location"));
+    if (next.protocol === "https:" && !next.port && !next.username && !next.password &&
+        QQ_HOST.test(next.hostname) && next.pathname === path && !next.hash) return next.origin;
+  } catch { /* missing or relative Location */ }
+  return null;
+}
+
+function validQQPage(html, search) {
+  return !/cf-chl-|challenge-platform|Just a moment/i.test(html) &&
+    (search ? /search_info|no_result/.test(html) : /list_grid|book_info|chapter_content|<sitemapindex|<urlset/.test(html));
+}
+
+export async function fetchQQOrigin(path, query, body, env) {
   const search = path === "/frontend/search/search";
   const validPath = QQ_PAGES.test(path) || /^\/sitemap(?:-[a-zA-Z0-9-]+)?\.xml$/.test(path);
   if ((!search && !validPath) || query.length > 2048 || (query && !query.startsWith("?")) ||
       (body && (!search || body.length > 2048))) throw new Error("Invalid QQ source request");
-  const upstream = await fetch(QQ_SOURCE + path + query, {
+  if (path.split("/").some(part => part === "." || part === "..")) throw new Error("Invalid QQ path");
+  const primary = env?.TRUYENQQ_HOST && QQ_HOST.test(env.TRUYENQQ_HOST)
+    ? "https://" + env.TRUYENQQ_HOST : QQ_SOURCE;
+  let origin = migration?.primary === primary && migration.until > Date.now() ? migration.origin : primary;
+  const signal = AbortSignal.timeout(15000);
+  const load = host => fetch(host + path + query, {
     method: search ? "POST" : "GET", redirect: "manual", body,
     headers: {
       "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-      "Accept-Language": "vi,en;q=0.7", Referer: QQ_SOURCE + "/",
+      "Accept-Language": "vi,en;q=0.7", Referer: host + "/",
       ...(search ? { "Content-Type": "application/x-www-form-urlencoded" } : {}),
     },
-    signal: AbortSignal.timeout(15000),
+    signal,
   });
-  const html = await upstream.text();
+  let upstream;
+  try {
+    upstream = await load(origin);
+  } catch (error) {
+    if (origin !== primary) migration = undefined;
+    throw error;
+  }
+  const next = movedOrigin(upstream, path);
+  // Never follow a reader-controlled redirect. Confirm a site-wide move on
+  // a fixed, query-free listing before sending the original path or form.
+  if (next && next !== origin && origin === primary) {
+    const listing = "/doc-truyen";
+    const confirmation = path === listing && !query ? upstream :
+      await fetch(primary + listing, { redirect: "manual", signal });
+    const confirmed = movedOrigin(confirmation, listing) === next;
+    if (confirmation !== upstream) await confirmation.body?.cancel();
+    if (confirmed) {
+      await upstream.body?.cancel();
+      origin = next;
+      upstream = await load(origin);
+    }
+  }
+  let html = await upstream.text();
+  if (origin === next && upstream.status === 200 && validQQPage(html, search)) {
+    migration = { primary, origin, until: Date.now() + 600_000 };
+  } else if (origin !== primary && (next || upstream.status >= 500)) {
+    migration = undefined;
+  }
+  if (origin !== QQ_SOURCE) {
+    // Preserve the backend's canonical identifiers and signature input.
+    // Image and asset URLs must keep their actual CDN host.
+    const escaped = new URL(origin).hostname.replaceAll(".", "\\.");
+    html = html.replace(new RegExp("(?:https?:)?//" + escaped +
+      "(?=/(?:truyen-tranh/|the-loai/|tac-gia/|sitemap[.-]))", "gi"), QQ_SOURCE);
+  }
   const headers = new Headers(upstream.headers);
+  headers.delete("Location");
+  headers.delete("X-TruyenQQ-Proof");
   if (upstream.status === 403) {
     const blocked = /cf-chl-|challenge-platform|Just a moment/i.test(html) ? "challenge"
       : /cf-error-details|Attention Required|Cloudflare Ray ID/i.test(html) ? "cloudflare-block"
@@ -89,7 +162,7 @@ export async function qqSourceProof(path, keyword, observed, html, secret, now =
   return encode(raw) + '.' + encode(signature);
 }
 
-async function qqSource(request, url, env) {
+async function qqSource(request, url, env, ctx) {
   const path = url.pathname.slice(QQ_PREFIX.length);
   const search = path === "/frontend/search/search";
   const listing = QQ_PAGES.test(path) || /^\/sitemap(?:-[a-zA-Z0-9-]+)?\.xml$/.test(path);
@@ -127,7 +200,7 @@ async function qqSource(request, url, env) {
   const cacheUrl = new URL(url);
   if (search) cacheUrl.searchParams.set("qq_search", new URLSearchParams(body).get("search"));
   const cacheKey = new Request(cacheUrl, { method: "GET" });
-  const serve = async (response, hit) => {
+  const serve = async (response, hit, sourceText) => {
     const headers = new Headers(response.headers);
     let responseBody = response.body;
     headers.set("Cache-Control", "no-store");
@@ -138,8 +211,8 @@ async function qqSource(request, url, env) {
     // assuming Cache API data is replicated between the reader and the VPS.
     // A signed snapshot does not grant access: the API authorizes its reader.
     if (env?.QQ_RECOVERY_SECRET && response.status === 200) {
-      const html = await response.text();
-      responseBody = html;
+      const html = sourceText ?? await response.text();
+      if (sourceText === undefined) responseBody = html;
       const valid = search ? /search_info|no_result/.test(html) : /list_grid|book_info|chapter_content/.test(html);
       if (valid && !/cf-chl-|challenge-platform|Just a moment/i.test(html)) {
         const proof = await qqSourceProof(path + url.search,
@@ -150,16 +223,15 @@ async function qqSource(request, url, env) {
     }
     return new Response(responseBody, { status: response.status, headers });
   };
-  const cached = cache && await cache.match(cacheKey);
+  const cached = await readCache(cache, cacheKey);
   const observed = Number(cached?.headers.get('X-TruyenQQ-Observed'));
   const nearExpiry = env?.QQ_RECOVERY_SECRET && observed > 0 &&
     observed + qqFreshSeconds(path) - Math.floor(Date.now() / 1000) <= 5;
   if (cached && !nearExpiry) return serve(cached, true);
 
   try {
-    const result = await fetchQQOrigin(path, url.search, body);
-    const upstream = new Response(result.body, { status: result.status, headers: result.headers });
-    const headers = new Headers(upstream.headers);
+    const result = await fetchQQOrigin(path, url.search, body, env);
+    const headers = new Headers(result.headers);
     headers.set("Cache-Control", `public, max-age=${qqFreshSeconds(path)}`);
     headers.set("X-TruyenQQ-Relay", "1");
     headers.set("X-TruyenQQ-Colo", request.cf?.colo || "-");
@@ -169,14 +241,12 @@ async function qqSource(request, url, env) {
     headers.delete("Pragma");
     headers.delete("Content-Encoding");
     headers.delete("Content-Length");
-    const html = await upstream.text();
-    const value = new Response(html, { status: upstream.status, headers });
-    const valid = search ? /search_info|no_result/.test(html)
-      : /list_grid|book_info|chapter_content|<sitemapindex|<urlset/.test(html);
+    const html = result.body;
+    const value = new Response(html, { status: result.status, headers });
     // A browser and the backend can share valid public source pages. Never
     // preserve a challenge/error page, an authenticated response, or cookies.
-    if (cache && upstream.status === 200 && valid) await cache.put(cacheKey, value.clone());
-    return serve(value, false);
+    if (result.status === 200 && validQQPage(html, search)) await writeCache(cache, cacheKey, value, ctx);
+    return serve(value, false, html);
   } catch {
     return json({ error: "Source unavailable" }, 502, { "Cache-Control": "no-store" });
   }
@@ -196,13 +266,13 @@ function json(payload, status = 200, extraHeaders = {}) {
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
     if (request.method !== 'OPTIONS' && (url.pathname.startsWith(QQ_PREFIX + '/') || url.pathname.startsWith('/api/mangadex-edge/chapter/'))) {
       const denied = await checkSiteAccess(request, env);
       if (denied) return denied;
     }
-    if (url.pathname.startsWith(QQ_PREFIX + "/")) return qqSource(request, url, env);
+    if (url.pathname.startsWith(QQ_PREFIX + "/")) return qqSource(request, url, env, ctx);
     if (request.method === "OPTIONS") {
       return new Response(null, {
         status: 204,
@@ -223,9 +293,9 @@ export default {
     const chapterId = url.pathname.slice(prefix.length).trim();
     if (!CHAPTER_ID_RE.test(chapterId)) return json({ error: "Invalid chapter ID" }, 400);
 
-    const cache = caches.default;
+    const cache = globalThis.caches?.default;
     const cacheKey = new Request(`${url.origin}${prefix}${chapterId}`, { method: "GET" });
-    const cached = await cache.match(cacheKey);
+    const cached = await readCache(cache, cacheKey);
     if (cached) {
       const response = new Response(cached.body, cached);
       response.headers.set('Cache-Control', 'private, no-store');
@@ -249,7 +319,7 @@ export default {
 
     const payload = await upstream.json();
     const response = json(payload);
-    await cache.put(cacheKey, response.clone());
+    await writeCache(cache, cacheKey, response, ctx);
     response.headers.set('Cache-Control', 'private, no-store');
     return response;
   },

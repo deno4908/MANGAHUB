@@ -28,7 +28,10 @@ def normalized(value):
 
 
 class LiveService:
-    def __init__(self, settings: Settings, client=None, *, read_scope=None):
+    def __init__(self, settings: Settings, client=None, *, read_scope=None, reader_only=False):
+        # The MangaHub adapter uses its own comments. The standalone API
+        # keeps full source comments and structured data in its own cache.
+        self.reader_only = reader_only
         self.settings = settings
         self.client = client or SourceClient(settings)
         self.cache = MemoryCache(settings.cache_max_entries, loading_scope=read_scope)
@@ -212,7 +215,7 @@ class LiveService:
     def comic(self, identifier):
         url = self.resolve(identifier)
         def load():
-            value = parse_comic(self.html(url), url)
+            value = parse_comic(self.html(url), url, reader_only=self.reader_only)
             value["context"]["book_id"] = value["id"]
             self.remember_references([value])
             return value
@@ -252,7 +255,7 @@ class LiveService:
             raise HTTPException(422, "Số chương không hợp lệ")
         url = self.resolve(identifier) + "-chap-" + number
         def load():
-            value = parse_chapter(self.html(url), url)
+            value = parse_chapter(self.html(url), url, reader_only=self.reader_only)
             self.remember_references([{"id": value["comic_id"], "slug": value["slug"], "url": url.rsplit("-chap-", 1)[0]}])
             return value
         return self.cache.get(("chapter", url), lambda: self.html_lifetime(url, self.settings.cache_ttl), load)

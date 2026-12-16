@@ -428,6 +428,14 @@ Quy trình cập nhật: kiểm tra và build → deploy Vercel → xác nhận 
 
 ### Cloudflare
 
+#### Khi TruyenQQ chuyển tên miền
+
+Relay giữ nguyên URL nội bộ và mã chương của MangaHub. Khi nguồn chuyển hướng HTTPS sang tên miền TruyenQQ mới, Worker kiểm tra thêm đường dẫn cố định `/doc-truyen` trên nguồn cũ. Hai đường dẫn phải cùng trỏ đến máy chủ mới và giữ nguyên đường dẫn. Worker chỉ ghi nhớ đích sau khi nhận được trang hợp lệ, tối đa 10 phút trên mỗi phiên bản Worker đang chạy. Không có lượt kiểm tra định kỳ.
+
+Nếu DNS cũ ngừng hoạt động hoặc không có chuyển hướng, xác minh tên miền mới rồi đặt biến `TRUYENQQ_HOST` trên Worker `mangahub-mangadex-edge` và triển khai lại. Chỉ nhập hostname, không kèm giao thức, cổng hay đường dẫn. Biến này chỉ áp dụng cho relay. Máy chủ gọi nguồn trực tiếp dùng `TRUYEN_BASE_URL`. Kiểm tra lại bộ phân tích nếu cấu trúc HTML thay đổi. Worker không tự chuyển nguồn khi bị từ chối quyền hoặc giới hạn tần suất.
+
+#### Định tuyến và bộ nhớ đệm
+
 `cloudflare/mangadex-edge-worker.js` có cả phần relay nguồn MangaDex và QQ. `cloudflare/standby-worker.js` là router chính/dự phòng. Đây là các vai trò khác nhau, nhưng invocation có thể cùng tiêu thụ quota tài khoản.
 
 - Website local/cài mới không bắt buộc dùng router hoặc relay Worker. Chỉ bật khi đã cấu hình origin, quyền truy cập và nguồn tương ứng.

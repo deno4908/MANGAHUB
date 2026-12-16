@@ -12,6 +12,8 @@ from supabase.lib.client_options import SyncClientOptions
 class _DatabaseClient(SyncPostgrestClient):
     def create_session(self, base_url, headers, timeout, verify=True, proxy=None):
         return httpx.Client(base_url=base_url, headers=headers, timeout=timeout,
+                            limits=httpx.Limits(max_connections=100, max_keepalive_connections=20,
+                                                keepalive_expiry=30),
                             verify=verify, proxy=proxy, follow_redirects=True, http2=False)
 
 

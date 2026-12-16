@@ -5404,10 +5404,18 @@ async def manga_sitemap_xml(
 
 
 async def _detail_upload(db, slug):
-    from fastapi_app.services.catalog_visibility import known_external_title
+    from fastapi_app.services.catalog_visibility import known_external_title, publication_snapshot
 
     if known_external_title(db, slug):
         return None
+    # Share the cold read with visible cards and other detail requests. A
+    # partial catalog cannot establish absence, nor supply full upload data.
+    try:
+        snapshot = await publication_snapshot(db)
+        if snapshot is not None and slug not in snapshot:
+            return None
+    except (RuntimeError, TypeError):
+        pass  # Fall through to the original exact lookup.
     return await asyncio.to_thread(
         _safe_query,
         lambda: db.table("manga_uploads").select("*").eq("manga_slug", slug)

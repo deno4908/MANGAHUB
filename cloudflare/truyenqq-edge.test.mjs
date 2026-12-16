@@ -14,6 +14,71 @@ function mockFetch(handler, policy = { enabled: false, allowed: true }) {
 afterEach(() => { globalThis.fetch = originalFetch; });
 const edge = 'https://worker.example/api/truyenqq-edge';
 
+test('a verified QQ site move preserves canonical links and never forwards reader credentials', async () => {
+  const env = { TRUYENQQ_HOST: 'truyenqqold.com' };
+  const calls = [];
+  mockFetch(async (url, options) => {
+    calls.push(url);
+    assert.equal(options.redirect, 'manual');
+    assert.equal(new Headers(options.headers).has('authorization'), false);
+    assert.equal(new Headers(options.headers).has('cookie'), false);
+    if (url.startsWith('https://truyenqqold.com/')) {
+      return Response.redirect(url.replace('truyenqqold', 'truyenqqnew'), 301);
+    }
+    return new Response('<div class="book_info"><a href="https://truyenqqnew.com/truyen-tranh/a-1"><img src="https://truyenqqnew.com/i.jpg"></a></div>');
+  });
+  const request = new Request(edge + '/truyen-tranh/a-1?x=2', { headers: { Authorization: 'Bearer test', Cookie: 'test=1' } });
+  const result = await worker.fetch(request, env);
+  const html = await result.text();
+  assert.ok(html.includes('https://truyenqqko.com/truyen-tranh/a-1'));
+  assert.ok(html.includes('https://truyenqqnew.com/i.jpg'));
+  await worker.fetch(new Request(edge + '/doc-truyen'), env);
+  assert.deepEqual(calls, ['https://truyenqqold.com/truyen-tranh/a-1?x=2',
+    'https://truyenqqold.com/doc-truyen', 'https://truyenqqnew.com/truyen-tranh/a-1?x=2',
+    'https://truyenqqnew.com/doc-truyen']);
+});
+
+test('rejects unconfirmed moves, path changes, other hosts, ports and credentials', async () => {
+  for (const destination of ['https://truyenqqnew.com/doc-truyen', 'https://truyenqqnew.com.evil.test/doc-truyen',
+    'https://truyenqqnew.com:8443/doc-truyen', 'http://truyenqqnew.com/doc-truyen',
+    'https://truyenqqnew.com/other', 'https://user@truyenqqnew.com/doc-truyen']) {
+    let escaped = false;
+    mockFetch(async url => {
+      if (new URL(url).hostname !== 'truyenqqko.com') escaped = true;
+      return url.endsWith('?move=1') ? new Response(null, { status: 302, headers: { Location: destination } })
+        : new Response('no move');
+    });
+    const result = await worker.fetch(new Request(edge + '/doc-truyen?move=1'));
+    assert.equal(escaped, false);
+    assert.equal(result.status, 302);
+    assert.equal(result.headers.get('Location'), null);
+  }
+});
+
+test('both sources return before cache writes finish and tolerate cache failures', {timeout: 2500}, async () => {
+  const previous = globalThis.caches;
+  const tasks = [];
+  let finish;
+  const slow = new Promise(resolve => { finish = resolve; });
+  globalThis.caches = { default: {
+    match: async () => { throw new Error('cache unavailable'); },
+    put: async () => { await slow; throw new Error('cache unavailable'); },
+  }};
+  mockFetch(async url => url.includes('mangadex.org') ? Response.json({ result: 'ok' }) : new Response('list_grid'));
+  try {
+    const ctx = { waitUntil: work => tasks.push(work) };
+    const qq = await worker.fetch(new Request(edge + '/doc-truyen'), {}, ctx);
+    const md = await worker.fetch(new Request('https://worker.example/api/mangadex-edge/chapter/5a3162a6-b124-4107-a65b-5ef10bbd2fe1'), {}, ctx);
+    assert.equal(await qq.text(), 'list_grid');
+    assert.equal((await md.json()).result, 'ok');
+    assert.equal(tasks.length, 2);
+  } finally {
+    finish();
+    globalThis.caches = previous;
+    await Promise.all(tasks);
+  }
+});
+
 test('source access checks use the router binding and still fail closed',async()=>{
   let called=0;
   const env={ACCESS_ROUTER:{fetch:async r=>{

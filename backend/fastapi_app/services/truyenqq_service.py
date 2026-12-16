@@ -78,7 +78,8 @@ def get_live() -> LiveService:
     with _lock:
         if _live is None:
             settings = Settings()
-            _live = LiveService(settings, SourceClient(settings, transport=TruyenQQTransport()), read_scope=_source_job_scope)
+            _live = LiveService(settings, SourceClient(settings, transport=TruyenQQTransport()),
+                                read_scope=_source_job_scope, reader_only=True)
         return _live
 
 
@@ -771,19 +772,24 @@ def _overlay_detail_latest(payload, latest):
     return payload
 
 
+def _build_detail(slug, value):
+    item = _item(value)
+    chapters = [_chapter(ch, item["slug"]) for ch in value.get("chapters", [])]
+    item["chapters"] = [{"server_name": "TruyenQQ", "server_data": chapters}]
+    item["chaptersLatest"] = chapters[:1]
+    payload = {"status": "success", "data": {"item": item, "seoOnPage": {"titleHead": item["name"]}}}
+    raw = json.dumps(payload, ensure_ascii=False)
+    cache.set(f"truyenqq:detail:{slug}", raw, 60)
+    cache.set(f'truyenqq:detail-last-good:{slug}', raw, ttl=DETAIL_LAST_GOOD_SECONDS)
+    return payload
+
+
 @coalesce_reads(scope=_source_job_scope)
 async def _load_manga_detail(slug):
     try:
         identifier = await asyncio.to_thread(_cached_detail_identifier, slug)
         value = await run_live("comic", identifier)
-        item = await asyncio.to_thread(_item, value)
-        chapters = [_chapter(ch, item["slug"]) for ch in value.get("chapters", [])]
-        item["chapters"] = [{"server_name": "TruyenQQ", "server_data": chapters}]
-        item["chaptersLatest"] = chapters[:1]
-        payload = {"status": "success", "data": {"item": item, "seoOnPage": {"titleHead": item["name"]}}}
-        await asyncio.to_thread(_remember, f"truyenqq:detail:{slug}", payload)
-        await asyncio.to_thread(cache.set, f'truyenqq:detail-last-good:{slug}', json.dumps(payload, ensure_ascii=False), ttl=DETAIL_LAST_GOOD_SECONDS)
-        return payload
+        return await asyncio.to_thread(_build_detail, slug, value)
     except HTTPException as error:
         if error.status_code == 404:
             # A confirmed removal must not remain available through stale data.
@@ -803,17 +809,21 @@ async def get_manga_detail(slug):
         from fastapi_app.services.card_metadata import metadata_keys
         keys += metadata_keys(slug)
     values = await asyncio.to_thread(cache.get_many, keys)
-    cached, stale = _decode_cached(values.get(fresh_key)), _decode_cached(values.get(stale_key))
+    # Newly decoded JSON is private to this read. The two keys usually
+    # contain identical large chapter arrays with different expiration times.
+    fresh_raw, stale_raw = values.get(fresh_key), values.get(stale_key)
+    cached = _decode_cached(fresh_raw)
+    stale = cached if fresh_raw == stale_raw else _decode_cached(stale_raw)
     identifier = _cached_detail_identifier(slug, values) if legacy else slug
     if source_matches('/truyen-tranh/' + identifier):
         payload = await _load_manga_detail(identifier)
         await asyncio.to_thread(cache.delete, retry_key)
     elif _valid_detail(cached):
-        payload = deepcopy(cached)
+        payload = cached
         if not _valid_detail(stale):
-            await asyncio.to_thread(cache.set, stale_key, json.dumps(cached, ensure_ascii=False), ttl=DETAIL_LAST_GOOD_SECONDS)
+            await asyncio.to_thread(cache.set, stale_key, fresh_raw, ttl=DETAIL_LAST_GOOD_SECONDS)
     elif _valid_detail(stale):
-        payload = deepcopy(stale)
+        payload = stale
         job_key = (asyncio.get_running_loop(), retry_key)
         if job_key not in _catalog_jobs and not values.get(retry_key):
             await asyncio.to_thread(cache.set, retry_key, '1', ttl=30)
