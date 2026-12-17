@@ -1,6 +1,6 @@
 import { toast } from 'sonner';
 import { useEffect } from 'react';
-import { useMutation, useQueryClient, useQuery } from '@tanstack/react-query';
+import { queryOptions, useMutation, useQueryClient, useQuery } from '@tanstack/react-query';
 import { useUserStore } from '@/store/userStore';
 import { useSettingsStore } from '@/store/settingsStore';
 import { mangaApi, type LibraryStats, type LibraryDetail } from '@/lib/api';
@@ -8,6 +8,7 @@ import { adaptMangaItem } from '@/lib/adapters';
 import type { Manga } from '@/types/manga';
 import type { QueryClient } from '@tanstack/react-query';
 import { historyTime, type ReadingHistory } from '@/lib/readingHistory';
+import { forgetLibraryRow, pendingLibraryRows, rememberLibraryRow } from '@/lib/libraryPending';
 
 // Keep in-flight writes isolated by session and never persist private records in
 // the public reader store. A navigation can mount History before POST completes.
@@ -20,28 +21,62 @@ async function waitForProgress(client: QueryClient, owner: string) {
 
 export function useLibraryHistory(owner: string, book = '') {
   const client = useQueryClient();
-  return useQuery({
-    queryKey: ['private-library', owner, 'history', book],
+  const prefix = ['private-library', owner, 'history'];
+  return useQuery<ReadingHistory[]>({
+    queryKey: [...prefix, book],
+    placeholderData: () => {
+      if (!owner) return undefined;
+      const cached = book ? client.getQueryData<ReadingHistory[]>([...prefix, '']) || []
+        : client.getQueriesData<ReadingHistory[]>({ queryKey: prefix }).flatMap(([, rows]) => rows || []);
+      const rows = mergeHistory(cached, pendingLibraryRows(owner), book);
+      return rows.length ? rows : undefined;
+    },
     queryFn: async ({ signal }) => {
-      await waitForProgress(client, owner);
+      const started = Date.now();
+      const rows = await mangaApi.libraryHistory(book, signal);
       if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
-      return mangaApi.libraryHistory(book, signal);
+      // A write can finish while this GET is still returning an older list.
+      const fresh = client.getQueriesData<ReadingHistory[]>({ queryKey: prefix,
+        predicate: q => !!q.queryKey[3] && q.state.dataUpdatedAt >= started,
+      }).flatMap(([, records]) => records || []);
+      return mergeHistory(rows, [...fresh, ...pendingLibraryRows(owner)], book);
     },
     enabled: !!owner, staleTime: 15_000, retry: 1, retryDelay: 500,
   });
 }
 
-export function saveLibraryProgress(client: QueryClient, owner: string, row: ReadingHistory, keepalive: boolean) {
+function mergeHistory(rows: ReadingHistory[], pending: ReadingHistory[], book: string) {
+  const latest = new Map<string, ReadingHistory>();
+  for (const row of [...rows, ...pending]) {
+    if (book && row.manga_slug !== 'dcn-' + book) continue;
+    if (!latest.has(row.manga_slug) || historyTime(row) > historyTime(latest.get(row.manga_slug))) {
+      latest.set(row.manga_slug, row);
+    }
+  }
+  return [...latest.values()].sort((a, b) => historyTime(b) - historyTime(a));
+}
+
+export function saveLibraryProgress(client: QueryClient, owner: string, row: ReadingHistory, keepalive: boolean, recovering = false) {
+  const user = useUserStore.getState();
+  if (!owner || user.user?.id !== owner || user.user.role !== 'admin' || !user.isLoggedIn) return;
   const book = row.manga_slug.slice(4);
   const prefix = ['private-library', owner, 'history'];
+  const previous = client.getQueryData<ReadingHistory[]>([...prefix, book])?.[0];
+  if (historyTime(previous) > historyTime(row)) {
+    forgetLibraryRow(owner, book, row.client_read_at);
+    return;
+  }
+  if (!recovering) rememberLibraryRow(owner, row);
   const update = (value: ReadingHistory) => (rows: ReadingHistory[] = []) => {
     const previous = rows.find(r => r.manga_slug === value.manga_slug);
-    if (historyTime(previous) > historyTime(value)) return rows;
+    if (previous?.client_read_at !== row.client_read_at && historyTime(previous) > historyTime(value)) return rows;
     return [value, ...rows.filter(r => r.manga_slug !== value.manga_slug)];
   };
-  void client.cancelQueries({ queryKey: prefix, predicate: q => q.queryKey[3] === book || q.queryKey[3] === '' });
+  // Never cancel the initial full list or replace it with just one book.
+  void client.cancelQueries({ queryKey: [...prefix, book], exact: true });
   client.setQueryData([...prefix, book], update(row));
-  client.setQueriesData<ReadingHistory[]>({ queryKey: [...prefix, ''], exact: true }, update(row));
+  client.setQueriesData<ReadingHistory[]>({ queryKey: [...prefix, ''], exact: true },
+    rows => rows && update(row)(rows));
   const write = async () => {
     for (let attempt = 0; attempt < 2; attempt++) {
       const state = useUserStore.getState();
@@ -50,10 +85,18 @@ export function saveLibraryProgress(client: QueryClient, owner: string, row: Rea
       if (!current()) return;
       try {
         const saved = await mangaApi.saveLibraryProgress(row, keepalive);
+        forgetLibraryRow(owner, book, row.client_read_at);
         if (current()) client.setQueriesData<ReadingHistory[]>({ queryKey: prefix,
-          predicate: q => q.queryKey[3] === book || q.queryKey[3] === '' }, update(saved));
+          predicate: q => q.queryKey[3] === book || q.queryKey[3] === '' }, rows => rows && update(saved)(rows));
         return;
-      } catch {
+      } catch (error) {
+        const status = (error as {status?: number})?.status;
+        if (status && [400, 403, 404, 422].includes(status)) {
+          forgetLibraryRow(owner, book, row.client_read_at);
+          if (current()) toast.error('Chưa đồng bộ được tiến trình đọc.');
+          return;
+        }
+        if (recovering) return;
         if (attempt === 0) await new Promise(resolve => setTimeout(resolve, 900));
         else if (current()) toast.error('Chưa đồng bộ được tiến trình đọc.');
       }
@@ -70,6 +113,11 @@ export function saveLibraryProgress(client: QueryClient, owner: string, row: Rea
   writes.add(task);
 }
 
+export function recoverLibraryProgress(client: QueryClient, owner: string) {
+  if (!owner || pendingProgress.get(client)?.get(owner)?.size) return;
+  for (const row of pendingLibraryRows(owner)) saveLibraryProgress(client, owner, row, false, true);
+}
+
 export async function removeLibraryHistory(client: QueryClient, owner: string, book: string) {
   if (!owner) return;
   const key = ['private-library', owner, 'history'];
@@ -77,6 +125,7 @@ export async function removeLibraryHistory(client: QueryClient, owner: string, b
   if (useUserStore.getState().user?.id !== owner) return;
   await client.cancelQueries({ queryKey: key });
   await mangaApi.clearLibraryHistory(book);
+  forgetLibraryRow(owner, book);
   client.setQueriesData<ReadingHistory[]>({ queryKey: key }, rows => book === '*' ? [] :
     rows?.filter(row => row.manga_slug !== 'dcn-' + book));
 }
@@ -91,6 +140,15 @@ export function useLibraryOwner(): string {
 export const libraryPath = (id: string) => '/manga/dcn--' + encodeURIComponent(id.slice(4));
 export const libraryChapterPath = (book: string, token: string) =>
   '/chapter/dcn--' + encodeURIComponent(book) + '.' + encodeURIComponent(token);
+
+export function libraryChapterOptions(owner: string, token: string) {
+  return queryOptions({
+    queryKey: ['private-library', owner, 'chapter', token],
+    queryFn: ({ signal }) => mangaApi.libraryChapter(token, signal),
+    staleTime: query => query.state.data?.pages.length ? 600_000 : 0,
+    retry: false,
+  });
+}
 
 export function libraryDetailOptions(owner: string, book: string) {
   return {

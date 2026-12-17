@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as api from '@/lib/api';
 import { useReaderStore } from '@/store/readerStore';
 import HistoryPage from './HistoryPage';
+import ReadingHistorySync from '@/components/ReadingHistorySync';
 import { mangaApi } from '@/lib/api';
 import { useUserStore } from '@/store/userStore';
 import { useSettingsStore } from '@/store/settingsStore';
@@ -14,7 +15,8 @@ import { adaptMangaItem } from '@/lib/adapters';
 import MangaGrid from '@/components/manga/MangaGrid';
 import BrowseSourceTabs from '@/components/manga/BrowseSourceTabs';
 import LibraryPage from './LibraryPage';
-import { useLibraryNotifications } from '@/hooks/usePrivateLibrary';
+import { recoverLibraryProgress, removeLibraryHistory, saveLibraryProgress, useLibraryNotifications } from '@/hooks/usePrivateLibrary';
+import { clearPendingLibrary, pendingLibraryRows, rememberLibraryRow } from '@/lib/libraryPending';
 import type { User } from '@/types/manga';
 
 const detailFixture = {
@@ -95,6 +97,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup(); client.clear(); vi.restoreAllMocks();
+  clearPendingLibrary();
   useReaderStore.setState(initialReader);
   useUserStore.setState(initialUser); useSettingsStore.setState(initialSettings);
 });
@@ -254,6 +257,105 @@ it('isolates private chapter alerts and their read receipts', async () => {
 
 const progress = { manga_slug: 'dcn-test', manga_title: 'Test book', chapter_id: 'dcn-ch-1',
   chapter_name: 'Chương 1', page: 1, progress: 67, read_at: '2026-01-01T01:00:00Z' };
+
+it('orders the reader menu numerically, retains decimals, and starts history on a short visit', async () => {
+  viewer('admin');
+  useReaderStore.setState({ mode: 'horizontal', currentPage: 0, showControls: true });
+  vi.spyOn(mangaApi, 'libraryDetail').mockResolvedValue({ ...detailFixture, chapters: [
+    { token: 'dcn-ch-10', name: 'Chap 10', available:true }, ...detailFixture.chapters,
+    { token: 'dcn-ch-half', name: 'Chap 1.5', available:true },
+  ] });
+  vi.spyOn(mangaApi, 'libraryChapter').mockResolvedValue({ pages: ['/1.jpg'] });
+  openLibrary('/chapter/dcn--test.dcn-ch-1');
+  fireEvent.click(await screen.findByRole('button', { name: 'Danh sách chương' }));
+  expect(screen.getAllByRole('button', { name: /^\d+(,\d+)?$/ }).map(b => b.textContent))
+    .toEqual(['1', '1,5', '2', '10']);
+  await waitFor(() => expect(mangaApi.saveLibraryProgress).toHaveBeenCalledWith(
+    expect.objectContaining({ chapter_id: 'dcn-ch-1', page: 0 }), false));
+});
+
+it('loads only the next DCN manifest near the end and reuses it on navigation', async () => {
+  viewer('admin');
+  useReaderStore.setState({ mode: 'horizontal', currentPage: 0, showControls: true });
+  useSettingsStore.setState(s => ({ settings: { ...s.settings, reader: { ...s.settings.reader, imageLoading: 'preload' } } }));
+  vi.spyOn(mangaApi, 'libraryDetail').mockResolvedValue(detailFixture);
+  const read = vi.spyOn(mangaApi, 'libraryChapter').mockResolvedValue({ pages: ['/1.jpg','/2.jpg','/3.jpg','/4.jpg'] });
+  openLibrary('/chapter/dcn--test.dcn-ch-1');
+  await screen.findByRole('button', { name: 'Danh sách chương' });
+  expect(read).toHaveBeenCalledTimes(1);
+  act(() => useReaderStore.getState().setCurrentPage(2));
+  await waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+  expect(read.mock.calls[1][0]).toBe('dcn-ch-2');
+  expect(vi.mocked(mangaApi.saveLibraryProgress).mock.calls.some(([r]) => r.chapter_id === 'dcn-ch-2')).toBe(false);
+  fireEvent.click(screen.getByRole('button', { name: 'Danh sách chương' }));
+  fireEvent.click(screen.getByRole('button', {name: '2'}));
+  await screen.findByText('/chapter/dcn--test.dcn-ch-2');
+  await waitFor(() => expect(mangaApi.saveLibraryProgress).toHaveBeenCalledWith(
+    expect.objectContaining({ chapter_id: 'dcn-ch-2' }), false));
+  expect(read).toHaveBeenCalledTimes(2);
+});
+
+it('keeps new and previous books when a full history request finishes after a save', async () => {
+  viewer('admin');
+  vi.spyOn(api.historyApi, 'getAll').mockResolvedValue({history:[]});
+  let finish!: (items: typeof progress[]) => void;
+  vi.mocked(mangaApi.libraryHistory).mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+  render(<QueryClientProvider client={client}><MemoryRouter><HistoryPage /></MemoryRouter></QueryClientProvider>);
+  await waitFor(() => expect(mangaApi.libraryHistory).toHaveBeenCalled());
+  await act(async () => saveLibraryProgress(client, 'admin', { ...progress, client_read_at:new Date().toISOString() }, false));
+  await act(async () => finish([{ ...progress, manga_title:'Earlier book', manga_slug:'dcn-other' }]));
+  expect(await screen.findByText('Earlier book')).toBeInTheDocument();
+  expect(screen.getByText('Test book')).toBeInTheDocument();
+});
+
+it('recovers a pending checkpoint after reload only for its owner and respects explicit deletion', async () => {
+  viewer('admin');
+  const row = { ...progress, client_read_at:new Date().toISOString(), pageOffset:0.3 };
+  vi.mocked(mangaApi.saveLibraryProgress).mockReturnValueOnce(new Promise(() => {}));
+  saveLibraryProgress(client, 'admin', row, true);
+  expect(pendingLibraryRows('other')).toEqual([]);
+  expect(pendingLibraryRows('admin')).toEqual([row]);
+  client.clear();
+  client = new QueryClient();
+  recoverLibraryProgress(client, 'admin');
+  await waitFor(() => expect(pendingLibraryRows('admin')).toEqual([]));
+  expect(mangaApi.saveLibraryProgress).toHaveBeenLastCalledWith(row, false);
+  expect(client.getQueryData(['private-library','admin','history','test'])).toEqual([{ ...row, synced:true }]);
+  vi.spyOn(mangaApi, 'clearLibraryHistory').mockResolvedValue({});
+  await removeLibraryHistory(client, 'admin', 'test');
+  expect(client.getQueryData(['private-library','admin','history','test'])).toEqual([]);
+});
+
+it('retries unconfirmed reads on reconnect only for the original admin', async () => {
+  const row = { ...progress, client_read_at: new Date().toISOString() };
+  rememberLibraryRow('admin', row);
+  viewer('reader');
+  vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+  const network = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true);
+  render(<QueryClientProvider client={client}><ReadingHistorySync /></QueryClientProvider>);
+  act(() => window.dispatchEvent(new Event('online')));
+  expect(mangaApi.saveLibraryProgress).not.toHaveBeenCalled();
+  network.mockReturnValue(false);
+  act(() => viewer('admin'));
+  expect(mangaApi.saveLibraryProgress).not.toHaveBeenCalled();
+  network.mockReturnValue(true);
+  act(() => window.dispatchEvent(new Event('online')));
+  await waitFor(() => expect(pendingLibraryRows('admin')).toEqual([]));
+  expect(mangaApi.saveLibraryProgress).toHaveBeenCalledTimes(1);
+});
+
+it('restores the saved page for a migrated DCN chapter without sending a reset to page zero', async () => {
+  viewer('admin');
+  useReaderStore.setState({ mode:'horizontal', currentPage:0 });
+  vi.spyOn(mangaApi, 'libraryDetail').mockResolvedValue({ ...detailFixture, chapters: [
+    { token:'dcn-p-new', legacyToken:'dcn-ch-1', name:'Chương 1', available:true },
+  ] });
+  vi.mocked(mangaApi.libraryHistory).mockResolvedValue([progress]);
+  vi.spyOn(mangaApi, 'libraryChapter').mockResolvedValue({ pages: ['/1.jpg','/2.jpg','/3.jpg'] });
+  openLibrary('/chapter/dcn--test.dcn-p-new');
+  await waitFor(() => expect(useReaderStore.getState().currentPage).toBe(1));
+  expect(mangaApi.saveLibraryProgress).not.toHaveBeenCalled();
+});
 
 it('refreshes a fresh but incomplete DCN list before treating a new notification as missing', async () => {
   viewer('admin');

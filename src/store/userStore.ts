@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { clearCoverCache } from '@/lib/coverCache';
+import { clearPendingLibrary } from '@/lib/libraryPending';
 import { User, Notification } from '@/types/manga';
 import {
   authApi,
@@ -164,6 +165,7 @@ export const useUserStore = create<UserStore>((set, get) => ({
   },
 
   logout: (scope = 'local', options = {}) => {
+    clearPendingLibrary();
     clearCoverCache();
     clearRestoreRetry();
     if (options.server !== false) {

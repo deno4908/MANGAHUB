@@ -7,7 +7,7 @@ import { useReaderStore } from '@/store/readerStore';
 import { useSettingsStore } from '@/store/settingsStore';
 import { useUserStore } from '@/store/userStore';
 import { mangaApi } from '@/lib/api';
-import { applyLibraryStats } from '@/hooks/usePrivateLibrary';
+import { applyLibraryStats, libraryChapterOptions } from '@/hooks/usePrivateLibrary';
 import { useReaderProgress } from '@/hooks/useReaderProgress';
 import ChapterLoadState from '@/components/reader/ChapterLoadState';
 import type { ReadingHistory } from '@/lib/readingHistory';
@@ -726,6 +726,20 @@ const ChapterReader = ({ library }: { library?: LibraryReaderData } = {}) => {
   }, [visiblePage, pages, imageLoadingMode, isPrivate]);
 
   // ─── Prepare the next chapter only when the reader is near the end ───
+  const libraryOwner = library?.history.owner;
+  const privatePage = store.mode === 'horizontal' ? store.currentPage : visiblePage;
+  useEffect(() => {
+    if (!libraryOwner || !nextChapter || imageLoadingMode === 'standard' || prefetchTriggeredRef.current) return;
+    // One manifest only. Reuse it on navigation and leave images and history
+    // untouched until the reader actually enters the next chapter.
+    if (privatePage < Math.max(1, totalPages - 2) || privatePage >= totalPages) return;
+    if (store.mode === 'horizontal' && privatePage !== useReaderStore.getState().currentPage) return;
+    const connection = (navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
+    if (document.hidden || navigator.onLine === false || connection?.saveData || connection?.effectiveType?.includes('2g')) return;
+    prefetchTriggeredRef.current = true;
+    void queryClient.prefetchQuery(libraryChapterOptions(libraryOwner, nextChapter.id));
+  }, [libraryOwner, nextChapter, imageLoadingMode, privatePage, totalPages, queryClient, currentChapterId, store.mode]);
+
   useEffect(() => {
     if (isPrivate || imageLoadingMode === 'standard') return;
     if (prefetchTriggeredRef.current || !nextChapter || totalPages === 0) return;
@@ -952,6 +966,7 @@ const ChapterReader = ({ library }: { library?: LibraryReaderData } = {}) => {
                   <MessageCircle className="w-4 h-4" />
                 </motion.button>
                 <motion.button whileTap={{ scale: 0.8 }}
+                  aria-label="Danh sách chương"
                   onClick={() => { setShowChapterList(!showChapterList); setShowSettings(false); }}
                   className={`p-2 rounded-lg transition-colors ${showChapterList ? 'bg-primary/20 text-primary' : 'hover:bg-secondary/80'}`}
                 >

@@ -3,11 +3,26 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useUserStore } from '@/store/userStore';
 import { useReaderStore } from '@/store/readerStore';
 import { syncReadingHistory } from '@/lib/readingHistorySync';
+import { recoverLibraryProgress, useLibraryOwner } from '@/hooks/usePrivateLibrary';
 
 /** Continue synchronizing the private journal after the reader page unmounts. */
 export default function ReadingHistorySync() {
   const client = useQueryClient();
   const viewer = useUserStore(s => s.isLoggedIn && !s.isRestoringSession ? s.user?.id : undefined);
+  const owner = useLibraryOwner();
+  useEffect(() => {
+    if (!owner) return;
+    const recover = () => {
+      if (!document.hidden && navigator.onLine !== false) recoverLibraryProgress(client, owner);
+    };
+    recover();
+    window.addEventListener('online', recover);
+    document.addEventListener('visibilitychange', recover);
+    return () => {
+      window.removeEventListener('online', recover);
+      document.removeEventListener('visibilitychange', recover);
+    };
+  }, [client, owner]);
   useEffect(() => {
     if (!viewer) return;
     let disposed = false, running = false;
