@@ -9,7 +9,7 @@ import RatingStars from '@/components/manga/RatingStars';
 import { mangaApi } from '@/lib/api';
 import { adaptMangaItem } from '@/lib/adapters';
 import { parseChapterNumber } from '@/lib/readerMetadata';
-import { applyLibraryStats, libraryChapterPath, libraryDetailOptions, libraryPath, useLibraryHistory, useLibraryOwner, useLibraryPreferences } from '@/hooks/usePrivateLibrary';
+import { applyLibraryStats, libraryChapterOptions, libraryChapterPath, libraryDetailOptions, libraryPath, useLibraryHistory, useLibraryOwner, useLibraryPreferences } from '@/hooks/usePrivateLibrary';
 import ChapterLoadState from '@/components/reader/ChapterLoadState';
 import CommentSection from '@/components/manga/CommentSection';
 import { useSettingsStore } from '@/store/settingsStore';
@@ -50,10 +50,9 @@ function LibraryContent({ owner, book, token }: { owner: string; book: string; t
       !query.state.data.chapters.some(ch => ch.token === token || ch.legacyToken === token) ? 'always' : true,
     refetchOnWindowFocus: true, retry: retryTemporary, retryDelay: 600 });
   const chapter = useQuery({
-    queryKey: ['private-library', owner, 'chapter', token],
-    queryFn: ({ signal }) => mangaApi.libraryChapter(token!, signal),
+    ...libraryChapterOptions(owner, token || ''),
     enabled: Boolean(token && (token.startsWith('dcn-p-') || detail.data?.chapters.some(ch => ch.token === token))),
-    staleTime: query => query.state.data?.pages.length ? 600_000 : 0, retry: retryTemporary, retryDelay: 600,
+    retry: retryTemporary, retryDelay: 600,
   });
   const data = detail.data;
   // Load the shared reader bundle alongside the two existing API calls.
@@ -69,7 +68,22 @@ function LibraryContent({ owner, book, token }: { owner: string; book: string; t
   const detailPath = libraryPath(id);
   const prefs = useLibraryPreferences(!token);
   const history = useLibraryHistory(owner, book);
-  const latest = history.data?.[0];
+  const saved = history.data?.[0];
+  const migratedId = saved?.chapter_id.startsWith('dcn-ch-')
+    ? data?.chapters.find(ch => ch.legacyToken === saved.chapter_id)?.token : undefined;
+  const latest = saved && migratedId ? { ...saved, chapter_id: migratedId } : saved;
+  // Keep the newest-first source list intact for follow notifications.
+  const chapters = useMemo<Chapter[]>(() => (data?.chapters || []).map(ch => {
+    const number = parseChapterNumber(ch.name) ?? -1;
+    const simple = /^(?:chap(?:ter)?|chương)?\s*\d+(?:[.,]\d+)?$/i.test(ch.name.trim());
+    return {
+      id: ch.token, mangaId: id, number, title: simple ? 'Chương ' + number :
+        (number >= 0 ? ch.name.replace(/^\s*\[(?:chap(?:ter)?|chương)\s*\d+(?:[.,]\d+)?\]\s*[-:]?\s*/i, '') || 'Chương ' + number : ch.name),
+      pages: [], uploadDate: ch.uploadDate || '', scanlationGroup: data?.uploader || '',
+      translationSourceLabel: 'DCN',
+    };
+  }).sort((a, b) => a.number - b.number), [id, data?.chapters, data?.uploader]);
+  const readerChapters = useMemo(() => token ? chapters.map(ch => ({ ...ch, translationSource: 'damconuong', translationSourceLabel: 'Dâm Cô Nương' })) : [], [chapters, token]);
   const migrated = token && data?.chapters.find(ch => ch.legacyToken === token);
   if (migrated) return <Navigate replace to={libraryChapterPath(book, migrated.token)} />;
   if (detail.isError && !data) {
@@ -83,17 +97,14 @@ function LibraryContent({ owner, book, token }: { owner: string; book: string; t
   }
   if (!data) return token ? <ChapterLoadState loading /> : <MangaDetailLoader />;
 
-  const openChapter = (chapterId: string) => navigate(libraryChapterPath(book, chapterId));
-  const chapters: Chapter[] = data.chapters.map(ch => {
-    const number = parseChapterNumber(ch.name) ?? -1;
-    const simple = /^(?:chap(?:ter)?|chương)?\s*\d+(?:[.,]\d+)?$/i.test(ch.name.trim());
-    return {
-      id: ch.token, mangaId: id, number, title: simple ? 'Chương ' + number :
-        (number >= 0 ? ch.name.replace(/^\s*\[(?:chap(?:ter)?|chương)\s*\d+(?:[.,]\d+)?\]\s*[-:]?\s*/i, '') || 'Chương ' + number : ch.name),
-      pages: [], uploadDate: ch.uploadDate || '', scanlationGroup: data.uploader || '',
-      translationSourceLabel: 'DCN',
-    };
-  });
+  const prepareChapter = (chapterId: string) => {
+    void loadReader().catch(() => {});
+    void client.prefetchQuery(libraryChapterOptions(owner, chapterId));
+  };
+  const openChapter = (chapterId: string) => {
+    prepareChapter(chapterId);
+    navigate(libraryChapterPath(book, chapterId));
+  };
   if (token) {
     const listed = chapters.some(c => c.id === token);
     if (!listed && detail.isFetching) return <ChapterLoadState loading />;
@@ -105,16 +116,15 @@ function LibraryContent({ owner, book, token }: { owner: string; book: string; t
     }
     return <ChapterReader library={{ token, book, cover: data.cover_url, title: data.name, pages,
       history: { owner, data: latest, isPending: history.isPending, isError: history.isError },
-      chapters: chapters.map(ch => ({ ...ch, translationSource: 'damconuong', translationSourceLabel: 'Dâm Cô Nương' })),
+      chapters: readerChapters,
       detailPath, navigate: openChapter }} />;
   }
 
-  const ordered = [...chapters].sort((a, b) => a.number - b.number);
   const manga = adaptMangaItem({ ...data, source: 'damconuong', id, slug: id });
-  const resume = data.chapters.find(ch => ch.token === latest?.chapter_id || (latest && ch.legacyToken === latest.chapter_id));
-  const start = ordered.find(ch => ch.id === resume?.token) || ordered[0];
+  const resume = data.chapters.find(ch => ch.token === latest?.chapter_id);
+  const start = chapters.find(ch => ch.id === resume?.token) || chapters[0];
   const followed = !!prefs.data?.follow.some(item => item.book === book);
-  const saved = !!prefs.data?.bookmark.some(item => item.book === book);
+  const bookmarked = !!prefs.data?.bookmark.some(item => item.book === book);
   const toggle = (kind: 'follow' | 'bookmark', active: boolean) =>
     prefs.mutation.mutate({ book, title: manga.title, cover: manga.cover, kind, active, head: kind === 'follow' ? data?.chapters[0]?.token : undefined });
   const primary = 'px-5 py-2.5 rounded-xl bg-manga-red text-white font-bold text-sm hover:bg-manga-red/90 transition-colors shadow-lg flex items-center gap-2';
@@ -124,9 +134,12 @@ function LibraryContent({ owner, book, token }: { owner: string; book: string; t
         interactive mangaSlug={id} userScore={data.my_score}
         submitRating={async score => applyLibraryStats(client, owner, book, await mangaApi.rateLibraryBook(book, score))} />}
       actions={<>
-        {start && <Link className={primary} to={libraryChapterPath(book, start.id)}><BookOpen className="w-4 h-4" /> {resume ? 'Đọc tiếp' : 'Đọc ngay'}</Link>}
-        <LibraryActions isFollowed={followed} isBookmarked={saved} disabled={!prefs.data || prefs.mutation.isPending}
-          handleToggleFollow={() => toggle('follow', !followed)} handleToggleBookmark={() => toggle('bookmark', !saved)} />
+        {start && <Link className={primary} to={libraryChapterPath(book, start.id)}
+          onPointerEnter={() => void loadReader().catch(() => {})}
+          onPointerDown={event => { if (event.button === 0) prepareChapter(start.id); }}>
+          <BookOpen className="w-4 h-4" /> {resume ? 'Đọc tiếp' : 'Đọc ngay'}</Link>}
+        <LibraryActions isFollowed={followed} isBookmarked={bookmarked} disabled={!prefs.data || prefs.mutation.isPending}
+          handleToggleFollow={() => toggle('follow', !followed)} handleToggleBookmark={() => toggle('bookmark', !bookmarked)} />
         {prefs.query.isError && <button onClick={() => prefs.query.refetch()}>Tải lại trạng thái lưu</button>}
       </>}
     >

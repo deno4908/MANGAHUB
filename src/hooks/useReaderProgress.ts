@@ -43,14 +43,15 @@ export function useReaderProgress(options: Options) {
   const [interacted, setInteracted] = useState('');
   const key = `${viewer || ''}:${options.manga}:${options.chapter}:${options.mode}`;
   const ready = !!options.totalPages && (!viewer || !!history.data || !history.isPending || interacted === key);
+  const waitForInteraction = !ready || (!!options.privateHistory && history.isError && interacted !== key);
 
   useEffect(() => {
-    if (ready) return;
+    if (!waitForInteraction) return;
     const reading = () => setInteracted(key);
     const events = ['wheel', 'touchstart', 'pointerdown', 'keydown'] as const;
     events.forEach(event => window.addEventListener(event, reading, { passive: true }));
     return () => events.forEach(event => window.removeEventListener(event, reading));
-  }, [key, ready]);
+  }, [key, waitForInteraction]);
 
   useEffect(() => {
     if (!ready || restored.current === key) return;
@@ -150,7 +151,12 @@ export function useReaderProgress(options: Options) {
       snapshot = undefined;
     };
     captureCurrent.current = capture;
-    if (identity.privateHistory) capture();
+    if (identity.privateHistory) {
+      // Record a real visit as soon as the chapter is ready. A short visit
+      // must not depend on the next timer tick or a mobile pagehide event.
+      if (!history.isError && !history.isPending && history.data?.chapter_id !== identity.chapter) flush();
+      else capture();
+    }
     // A fixed timer still fires during continuous scrolling and auto-scroll.
     const timer = window.setInterval(() => flush(), 3_000);
     const hide = () => flush(true);
