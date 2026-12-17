@@ -15,7 +15,7 @@ import struct
 import subprocess
 import tempfile
 import time
-from urllib.parse import unquote, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 from urllib.robotparser import RobotFileParser
 
 import httpx
@@ -373,8 +373,12 @@ async def chapter(value):
     keys = row.get("scrambles") or []
     pages = []
     for index, url in enumerate(row["pages"]):
+        checked = _live_image(url)
         key = keys[index] if index < len(keys) else ""
-        pages.append(await _fixed_image(url, key) if key else _live_image(url))
+        if checked and key:
+            # Same-origin image route. Do not embed the reassembled bytes in this JSON.
+            checked = "/api/images/dcn?src=" + quote(checked, safe="") + "&key=" + quote(key, safe="")
+        pages.append(checked)
     if not pages or not all(pages):
         raise HTTPException(502, "Invalid image host")
     return {"pages": pages}
@@ -571,6 +575,58 @@ def _slice_plan(seed, height):
         swap = below(index + 1)
         perm[index], perm[swap] = perm[swap], perm[index]
     return strips, strip_h, perm
+
+
+async def render_fixed_image(url, key):
+    checked = _live_image(url)
+    if not checked:
+        raise ValueError("bad image host")
+    client = _client
+    owns = False
+    if client is None:
+        client = httpx.AsyncClient(http2=True, trust_env=False, follow_redirects=False, timeout=20,
+                                    headers={"User-Agent": _UA})
+        owns = True
+    try:
+        response = await client.get(checked, headers={"accept": "image/*", "user-agent": _UA}, follow_redirects=False)
+        response.raise_for_status()
+        if len(response.content) > 12_000_000:
+            raise ValueError("image too large")
+        body = await asyncio.to_thread(_png_bytes, response.content, key)
+    finally:
+        if owns:
+            await client.aclose()
+    if not body:
+        raise ValueError("could not reassemble")
+    return body, "image/png"
+
+
+def _png_bytes(raw, key):
+    try:
+        from PIL import Image
+    except ImportError:
+        return b""
+    seed = _decode_key(key)
+    if seed is None:
+        return b""
+    with Image.open(io.BytesIO(raw)) as image:
+        image.load()
+        plan = _slice_plan(seed, image.height)
+        if plan is None:
+            return b""
+        strips, strip_h, perm = plan
+        out = Image.new(image.mode, image.size)
+        for index, dest in enumerate(perm):
+            src_y = index * strip_h
+            out.paste(image.crop((0, src_y, image.width, src_y + strip_h)), (0, dest * strip_h))
+        used = strips * strip_h
+        if image.height > used:
+            out.paste(image.crop((0, used, image.width, image.height)), (0, used))
+        if out.mode not in ("RGB", "RGBA"):
+            out = out.convert("RGB")
+        buf = io.BytesIO()
+        out.save(buf, format="PNG")
+    return buf.getvalue()
 
 
 async def _fixed_image(url, key):

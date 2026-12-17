@@ -1075,6 +1075,25 @@ async def proxy_image(url: str, request: Request, retry: int = 0):
     )
 
 
+@router.get("/dcn")
+async def dcn_page(src: str, key: str = ""):
+    """Reassemble one live DCN page. The chapter JSON only carries this URL."""
+    from fastapi_app.services import dcn_live
+    from fastapi_app.services.private_library import image_url
+
+    checked = image_url(src)
+    if not checked or not re.fullmatch(r"[A-Za-z0-9._-]{8,80}", key or ""):
+        return Response(status_code=400, content="Unsupported image")
+    try:
+        body, media = await dcn_live.render_fixed_image(checked, key)
+    except Exception:
+        return Response(status_code=502, content="Could not reassemble image")
+    return Response(content=body, media_type=media, headers={
+        "Cache-Control": "public, max-age=86400",
+        "X-Content-Type-Options": "nosniff",
+    })
+
+
 @router.get("/preload")
 async def preload_images(urls: str):
     """Pre-warm cache for a batch of image URLs (comma-separated, max 10)."""

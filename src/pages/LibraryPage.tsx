@@ -93,7 +93,12 @@ function LibraryContent({ owner, book, token }: { owner: string; book: string; t
     if (missing || !chapter.data?.pages.length) {
       return <ChapterLoadState missing={missing} retry={() => void chapter.refetch()} />;
     }
-    return <ChapterReader library={{ token, book, cover: data.cover_url, title: data.name, pages: chapter.data.pages,
+    const pages = chapter.data.pages.map(page => page.startsWith('/api/')
+      ? (window.location.origin === 'https://standby.mangahub.art'
+        ? window.location.origin + page
+        : (import.meta.env.VITE_API_URL || 'http://localhost:8000') + page)
+      : page);
+    return <ChapterReader library={{ token, book, cover: data.cover_url, title: data.name, pages,
       history: { owner, data: latest, isPending: history.isPending, isError: history.isError },
       chapters: chapters.map(ch => ({ ...ch, translationSource: 'damconuong', translationSourceLabel: 'Dâm Cô Nương' })),
       detailPath, navigate: openChapter }} />;
