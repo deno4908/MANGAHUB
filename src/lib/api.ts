@@ -1,4 +1,5 @@
 import { fetchWithTimeout } from "./http";
+import { readLibraryLines, readLibrarySuggestions } from './libraryStream';
 import { batchReadUrl, usesStandbyTicket } from './bootstrapOrigin';
 import { retryAfterMs } from './retryAfter';
 import { fetchWithTruyenQQRelay } from "./truyenqqRelay";
@@ -1043,37 +1044,11 @@ export const mangaApi = {
       return await response.json() as LibraryMetadata[];
     }
     const rows: LibraryMetadata[] = [];
-    const accept = (line: string) => {
-      if (!line.trim()) return;
-      const row: LibraryMetadata = JSON.parse(line);
+    await readLibraryLines<LibraryMetadata>(response, signal, row => {
       rows.push(row);
       onCard?.(row);
-    };
-    const reader = response.body?.getReader();
-    if (!reader) {
-      (await response.text()).split('\n').forEach(accept);
-      return rows;
-    }
-    const decode = new TextDecoder();
-    let buffer = '';
-    const stop = () => { void reader.cancel().catch(() => {}); };
-    const timer = setTimeout(stop, 12_000);
-    signal.addEventListener('abort', stop);
-    try {
-      while (!signal.aborted) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        const lines = (buffer + decode.decode(value, { stream: true })).split('\n');
-        buffer = lines.pop() || '';
-        lines.forEach(accept);
-      }
-      if (!signal.aborted) accept(buffer + decode.decode());
-      return rows;
-    } finally {
-      clearTimeout(timer);
-      signal.removeEventListener('abort', stop);
-      reader.releaseLock();
-    }
+    });
+    return rows;
   },
   libraryUpdates: (signal: AbortSignal) =>
     admin<import('@/types/manga').Notification[]>('/api/admin/library/updates', { signal, cache: 'no-store' }),
@@ -1343,8 +1318,15 @@ export const mangaApi = {
     admin('/api/admin/library/history?book=' + encodeURIComponent(book), { method: 'DELETE' }),
   libraryPreview: (keyword: string, signal: AbortSignal) =>
     admin<any>(`/api/admin/library/preview?keyword=${encodeURIComponent(keyword)}`, { signal, cache: 'no-store' }),
-  librarySearch: (keyword: string, page: number, signal: AbortSignal) =>
-    admin<any>(`/api/admin/library/search?keyword=${encodeURIComponent(keyword)}&page=${page}`, { signal, cache: 'no-store' }),
+  librarySearch: async (keyword: string, page: number, signal: AbortSignal,
+    onItems?: Parameters<typeof readLibrarySuggestions>[2]) => {
+    const path = `/api/admin/library/search?keyword=${encodeURIComponent(keyword)}&page=${page}`;
+    if (!onItems || page !== 1) return admin<any>(path, { signal, cache: 'no-store' });
+    const response = await apiFetchResponse(adminURL(path + '&stream=true'), {
+      signal, cache: 'no-store', suppressForbiddenRedirect: true,
+    });
+    return readLibrarySuggestions(response, signal, onItems);
+  },
   getMixedBrowse: (options: {
     libraryScope?: 'all' | 'damconuong';
     page: number; sort: string; genreSlugs: string[]; status?: string; year?: number | null;

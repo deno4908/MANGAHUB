@@ -823,7 +823,8 @@ async def search_keys(keyword):
     recent = [(row["slug"], row["title"]) for _, data in _cache.values()
               for row in (data.get("items", []) + data.get("extras", []) if data["kind"] == "listing" else
                           [data] if data["kind"] == "detail" else [])]
-    keys = await asyncio.to_thread(_matches, query, recent, _index)
+    index = _index
+    keys = await asyncio.to_thread(_matches, query, recent, index)
     # A title may have been published since the last daily sitemap.
     if not keys and len(query) >= 5 and "-" in query and BOOK.fullmatch(query):
         try:
@@ -832,6 +833,9 @@ async def search_keys(keyword):
         except HTTPException as exc:
             if exc.status_code != 404:
                 raise
+    if not keys and not index:
+        # An unfinished or unavailable sitemap cannot confirm a negative match.
+        raise HTTPException(503, "Search index unavailable")
     return keys
 
 
@@ -842,21 +846,38 @@ async def _summary(book, *, tags_only=False):
         return summary
     try:
         row = await detail(book, compact=True)
-    except HTTPException:
+    except HTTPException as exc:
+        # A recent card is still useful during a temporary source outage.
+        # Don't revive removed titles or extend the existing expiry.
+        if exc.status_code >= 500 and expires > time.monotonic():
+            return summary
         return None
     return {k: v for k, v in row.items() if k not in ("chapters", "content")}
 
 
-async def metadata(books):
+async def metadata_results(books):
     # Keep the same concurrency cap but immediately reuse each free slot.
     # A slow first lookup must not hold up results five and six.
     slots = asyncio.Semaphore(4)
 
-    async def lookup(book):
+    async def lookup(index, book):
         async with slots:
-            return await _summary(book)
+            return index, await _summary(book)
 
-    rows = await asyncio.gather(*(lookup(book) for book in books))
+    pending = [asyncio.create_task(lookup(i, book)) for i, book in enumerate(books)]
+    try:
+        for task in asyncio.as_completed(pending):
+            yield await task
+    finally:
+        for task in pending:
+            task.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)
+
+
+async def metadata(books):
+    rows = [None] * len(books)
+    async for index, row in metadata_results(books):
+        rows[index] = row
     return [row for row in rows if row]
 
 

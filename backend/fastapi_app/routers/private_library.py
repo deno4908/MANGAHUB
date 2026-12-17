@@ -1,5 +1,7 @@
 """Admin-only library. No public catalog writeback, relay or response cache."""
 import asyncio
+from contextlib import aclosing
+import json
 import logging
 import os
 import sqlite3
@@ -47,17 +49,49 @@ async def preview(keyword: str = Query("", max_length=200)):
     return await private_cards({"data": {"items": rows}})
 
 
+def _search_page(rows, total, page):
+    data = {"items": rows, "params": {"pagination": {
+        "totalItems": total, "totalItemsPerPage": 6, "currentPage": page}}}
+    if len(rows) < min(6, total - (page - 1) * 6):
+        data["source_error"] = "incomplete_metadata"
+    return {"data": data}
+
+
+def _private_stream(lines):
+    return StreamingResponse(lines, media_type="application/x-ndjson", headers={
+        "Cache-Control": "private, no-store, no-transform", "CDN-Cache-Control": "no-store",
+        "Vary": "Authorization, Cookie", "X-Accel-Buffering": "no"})
+
+
+async def _suggestions(books, total):
+    # Early records contain only the fields used by the dropdown. The final
+    # record is the complete search page, with the same ranking and counts.
+    rows = [None] * len(books)
+    async with aclosing(dcn_live.metadata_results(books)) as results:
+        async for index, row in results:
+            if not row:
+                continue
+            rows[index] = row
+            item = {k: row[k] for k in ("source", "id", "slug", "name", "cover_url", "latest", "latestToken") if k in row}
+            yield json.dumps({"rank": index, "item": item}, ensure_ascii=False) + "\n"
+    final = await private_cards(_search_page([r for r in rows if r], total, 1))
+    yield final.body + b"\n"
+
+
 @router.get("/search")
-async def search(keyword: str = Query(..., min_length=1, max_length=200), page: int = Query(1, ge=1)):
+async def search(keyword: str = Query(..., min_length=1, max_length=200), page: int = Query(1, ge=1),
+                 stream: bool = False):
     if not dcn_live.enabled():
         rows = await asyncio.to_thread(lambda: library().preview(keyword)) if page == 1 else []
         total = len(rows)
     else:
         keys = await dcn_live.search_keys(keyword.strip())
         total = len(keys)
-        rows = await dcn_live.metadata(keys[(page - 1) * 6:page * 6])
-    return await private_cards({"data": {"items": rows, "params": {"pagination": {
-        "totalItems": total, "totalItemsPerPage": 6, "currentPage": page}}}})
+        books = keys[(page - 1) * 6:page * 6]
+        if stream and page == 1:
+            return _private_stream(_suggestions(books, total))
+        rows = await dcn_live.metadata(books)
+    return await private_cards(_search_page(rows, total, page))
 
 
 @router.post("/metadata")
@@ -66,15 +100,11 @@ async def metadata(books: list[str], stream: bool = False):
         raise HTTPException(422)
     books = list(dict.fromkeys(books))
     if stream and dcn_live.enabled():
-        import json
-
         async def lines():
             async for row in dcn_live.card_updates(books):
                 yield json.dumps(row, ensure_ascii=False) + "\n"
 
-        return StreamingResponse(lines(), media_type="application/x-ndjson", headers={
-            "Cache-Control": "private, no-store, no-transform", "CDN-Cache-Control": "no-store",
-            "Vary": "Authorization, Cookie", "X-Accel-Buffering": "no"})
+        return _private_stream(lines())
     return private(await dcn_live.metadata(books) if dcn_live.enabled() else [])
 
 

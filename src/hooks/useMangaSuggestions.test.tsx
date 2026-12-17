@@ -29,6 +29,125 @@ describe('independent source suggestions', () => {
   });
   afterEach(() => { cleanup(); vi.useRealTimers(); });
 
+  function privateLookup() {
+    const client = new QueryClient();
+    requests.qq.mockResolvedValue(page());
+    requests.mdx.mockResolvedValue(page());
+    return { client, ...renderHook(q => useMangaSuggestions(q, {
+      client, library: true, showMature: true, viewerKey: 'admin',
+    }), { initialProps: 'sample' }) };
+  }
+
+  it('recovers a missing private title without retrying public sources or reloading', async () => {
+    const one = { id: 'dcn-one', slug: 'dcn-one', source: 'damconuong' };
+    const two = { id: 'dcn-two', slug: 'dcn-two', source: 'damconuong' };
+    vi.mocked(mangaApi.librarySearch)
+      .mockResolvedValueOnce({ data: { items: [one], sourceUnavailable: true } })
+      .mockResolvedValueOnce(page(one, two));
+    const { result, client } = privateLookup();
+    await debounce();
+    expect(result.current.items.map(item => item.slug)).toEqual(['dcn-one']);
+    await act(async () => { await vi.advanceTimersByTimeAsync(700); });
+    expect(result.current.items.map(item => item.slug)).toEqual(['dcn-one', 'dcn-two']);
+    expect(mangaApi.librarySearch).toHaveBeenCalledTimes(2);
+    expect(mangaApi.searchSuggestions).toHaveBeenCalledTimes(3);
+    client.clear();
+  });
+
+  it('keeps received matches after two interruptions without caching an unfinished page', async () => {
+    vi.mocked(mangaApi.librarySearch).mockImplementation(async (_q, _page, _signal, emit) => {
+      emit?.([{ id: 'dcn-a', name: 'Sample', cover_url: '', slug: 'dcn-a', source: 'damconuong' }]);
+      throw new Error('Incomplete search response');
+    });
+    const { result, client } = privateLookup();
+    await debounce();
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    expect(result.current.items[0]?.id).toBe('dcn-a');
+    expect(client.getQueryData(librarySearchOptions('admin', 'sample', 1).queryKey)).toBeUndefined();
+    expect(mangaApi.librarySearch).toHaveBeenCalledTimes(2);
+    client.clear();
+  });
+
+  it('does not retry forbidden requests or a transient failure after clearing the input', async () => {
+    vi.mocked(mangaApi.librarySearch)
+      .mockRejectedValueOnce(Object.assign(new Error('denied'), { status: 403 }))
+      .mockRejectedValueOnce(Object.assign(new Error('busy'), { status: 503 }));
+    const { rerender, client } = privateLookup();
+    await debounce();
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    expect(mangaApi.librarySearch).toHaveBeenCalledTimes(1);
+    rerender('changed');
+    await debounce();
+    rerender('');
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    expect(mangaApi.librarySearch).toHaveBeenCalledTimes(2);
+    client.clear();
+  });
+
+  it('rechecks an empty private search when the same query is entered again', async () => {
+    vi.mocked(mangaApi.librarySearch).mockResolvedValueOnce(page())
+      .mockResolvedValueOnce(page({ id: 'dcn-new', source: 'damconuong' }));
+    const { result, rerender, client } = privateLookup();
+    await debounce();
+    expect(result.current.items).toEqual([]);
+    rerender('');
+    rerender('sample');
+    await debounce();
+    expect(result.current.items[0]?.id).toBe('dcn-new');
+    client.clear();
+  });
+
+  it('shows same-viewer matches immediately while typing and replaces them with the ranked results', async () => {
+    const client = new QueryClient();
+    const home = { id: 'dcn-a', title: 'Đường về', source: 'damconuong' };
+    client.setQueryData(['private-library', 'owner', 'preview', ''], [home]);
+    const slow = pending();
+    let emit!: (rows: any[]) => void;
+    vi.mocked(mangaApi.librarySearch).mockImplementation((_q, _page, _signal, onItems) => {
+      emit = onItems!;
+      return slow.promise;
+    });
+    requests.qq.mockResolvedValue(page());
+    requests.mdx.mockResolvedValue(page());
+    const { result, rerender } = renderHook(({ q, owner }) => useMangaSuggestions(q, {
+      client, library: true, showMature: true, viewerKey: owner,
+    }), { initialProps: { q: 'duong', owner: 'owner' } });
+    expect(result.current.items).toEqual([home]);
+    expect(mangaApi.librarySearch).not.toHaveBeenCalled();
+    await debounce();
+    const other = { id: 'dcn-b', slug: 'dcn-b', title: 'Đường phố', source: 'damconuong' };
+    act(() => emit([other]));
+    expect(result.current.items).toEqual([other]);
+    expect(client.getQueryData(librarySearchOptions('owner', 'duong', 1).queryKey)).toBeUndefined();
+    await act(async () => slow.resolve(page(home, other)));
+    expect(result.current.items).toEqual([home, other]);
+    rerender({ q: 'duong ph', owner: 'owner' });
+    expect(result.current.items).toEqual([other]);
+    rerender({ q: 'duong ph', owner: 'different' });
+    expect(result.current.items).toEqual([]);
+    expect(mangaApi.librarySearch).toHaveBeenCalledTimes(1);
+    client.clear();
+  });
+
+  it('ignores late suggestions from the previous keyword', async () => {
+    const client = new QueryClient();
+    let emit!: (rows: any[]) => void;
+    const slow = pending();
+    vi.mocked(mangaApi.librarySearch).mockImplementation((_q, _page, _signal, onItems) => {
+      emit = onItems!;
+      return slow.promise;
+    });
+    const { result, rerender } = renderHook(q => useMangaSuggestions(q, {
+      client, library: true, showMature: true, viewerKey: 'admin',
+    }), { initialProps: 'before' });
+    await debounce();
+    rerender('after');
+    act(() => emit([{ slug: 'dcn-before', source: 'damconuong' }]));
+    await act(async () => slow.resolve(page({ id: 'dcn-before' })));
+    expect(result.current.items).toEqual([]);
+    client.clear();
+  });
+
   it('reuses the first private page for search, scoped to the same viewer and page', async () => {
     const client = new QueryClient();
     const resultPage = { items: [{ id: 'dcn-test', source: 'damconuong' }], totalItems: 24 };
