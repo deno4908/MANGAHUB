@@ -1,3 +1,5 @@
+import asyncio
+import json
 import sqlite3
 from unittest.mock import AsyncMock, patch
 
@@ -66,6 +68,113 @@ def test_privileged_boundary_before_data_access(path):
     for role in ("reader", "uploader", "moderator"):
         with patch.object(dependencies, "get_current_user", AsyncMock(return_value={"role": role, "id": "other"})):
             assert client.get(url, headers={"Authorization": "Bearer test"}).status_code == 403
+
+
+def test_suggestions_deliver_fast_matches_before_slow_book_and_preserve_order(monkeypatch):
+    async def run():
+        release = asyncio.Event()
+        seen = []
+
+        async def summary(book):
+            seen.append(book)
+            if book == "slow":
+                await release.wait()
+            return {"source": SOURCE, "id": "dcn-" + book, "name": book}
+
+        monkeypatch.setattr(api.dcn_live, "_summary", summary)
+        monkeypatch.setattr(api.library_comments, "attach_counts", lambda page: page)
+        stream = api._suggestions(["slow", "fast"], 8)
+        first = json.loads(await asyncio.wait_for(anext(stream), timeout=1))
+        assert first["rank"] == 1 and first["item"]["name"] == "fast"
+        release.set()
+        assert json.loads(await anext(stream))["rank"] == 0
+        page = json.loads(await anext(stream))["data"]
+        assert [row["name"] for row in page["items"]] == ["slow", "fast"]
+        assert page["params"]["pagination"] == {"currentPage": 1, "totalItems": 8, "totalItemsPerPage": 6}
+        assert sorted(seen) == ["fast", "slow"]
+        await stream.aclose()
+    asyncio.run(run())
+
+
+def test_closing_suggestions_cancels_unfinished_lookups(monkeypatch):
+    async def run():
+        cancelled = asyncio.Event()
+
+        async def summary(book):
+            if book == "slow":
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    cancelled.set()
+            return {"id": book}
+
+        monkeypatch.setattr(api.dcn_live, "_summary", summary)
+        stream = api._suggestions(["slow", "fast"], 2)
+        await anext(stream)
+        await stream.aclose()
+        assert cancelled.is_set()
+    asyncio.run(run())
+
+
+def test_search_stream_is_private_and_matches_normal_page(monkeypatch):
+    app = FastAPI()
+    app.include_router(api.router)
+    role = "reader"
+
+    @app.middleware("http")
+    async def authenticated(request, call_next):
+        request.state.api_user = {"role": role, "id": "test"}
+        return await call_next(request)
+
+    monkeypatch.setenv("PRIVATE_LIBRARY_DIRECT", "1")
+    keys = AsyncMock(return_value=["first", "second"])
+    monkeypatch.setattr(api.dcn_live, "search_keys", keys)
+    monkeypatch.setattr(api.dcn_live, "_summary", AsyncMock(side_effect=lambda k: {"name": k, "id": "dcn-" + k}))
+    monkeypatch.setattr(api.library_comments, "attach_counts", lambda page: page)
+    with TestClient(app) as client:
+        path = "/search?keyword=sample"
+        assert client.get(path + "&stream=true").status_code == 403
+        keys.assert_not_called()
+        role = "admin"
+        response = client.get(path + "&stream=true")
+        assert response.headers["content-type"].startswith("application/x-ndjson")
+        assert response.headers["x-accel-buffering"] == "no"
+        assert "no-store" in response.headers["cache-control"]
+        assert json.loads(response.text.splitlines()[-1]) == client.get(path).json()
+        assert client.get(path + "&page=2&stream=true").json()["data"]["items"] == []
+
+
+def test_search_distinguishes_missing_metadata_from_empty_page():
+    assert api._search_page([], 1, 1)["data"]["source_error"] == "incomplete_metadata"
+    assert "source_error" not in api._search_page([], 0, 1)["data"]
+    assert "source_error" not in api._search_page([], 6, 2)["data"]
+    assert "source_error" not in api._search_page([{"name": "last"}], 7, 2)["data"]
+
+
+def test_unready_index_is_not_a_negative_search(monkeypatch):
+    live = api.dcn_live
+    monkeypatch.setattr(live, "_cache", {})
+    monkeypatch.setattr(live, "_rules", object())
+    monkeypatch.setattr(live, "_index", ())
+    monkeypatch.setattr(live, "_index_task", None)
+    monkeypatch.setattr(live, "_warm_index", lambda: None)
+    with pytest.raises(api.HTTPException) as exc:
+        asyncio.run(live.search_keys("sample"))
+    assert exc.value.status_code == 503
+    monkeypatch.setattr(live, "_index", ("unrelated",))
+    assert asyncio.run(live.search_keys("sample")) == []
+
+
+@pytest.mark.parametrize("status,should_reuse", [(503, True), (404, False)])
+def test_search_summary_fallback_only_for_transient_errors(monkeypatch, status, should_reuse):
+    live = api.dcn_live
+    summary = {"name": "cached"}
+    expires = live.time.monotonic() + 30
+    monkeypatch.setattr(live, "_summaries", {"one": (expires, summary), "expired": (0, summary)})
+    monkeypatch.setattr(live, "detail", AsyncMock(side_effect=api.HTTPException(status)))
+    assert asyncio.run(live._summary("one")) == (summary if should_reuse else None)
+    assert live._summaries["one"][0] == expires
+    assert asyncio.run(live._summary("expired")) is None
 
 
 def test_private_routes(data):
