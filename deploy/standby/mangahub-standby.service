@@ -29,6 +29,9 @@ PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
 ReadWritePaths=/opt/mangahub/standby/backend
+# SQLite needs the directory for WAL, shared memory and private pagination snapshots.
+# Allow installations without the optional library to start normally.
+ReadWritePaths=-/opt/mangahub/standby/private-library
 UMask=0077
 
 [Install]

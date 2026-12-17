@@ -19,6 +19,32 @@ beforeEach(() => {
 afterEach(() => { cleanup(); client.clear(); vi.useRealTimers(); vi.restoreAllMocks(); });
 const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>;
 
+it('opens DCN from a fresh complete Home window without mixing users, widgets or sort orders', async () => {
+  const items = Array.from({ length: 24 }, (_, i) => ({
+    source: 'damconuong', id: 'dcn-' + i, libraryGroups: ['latest'],
+  }));
+  const key = ['private-library', 'owner', 'preview', ''];
+  client.setQueryData(key, [{ source: 'damconuong', id: 'hot', libraryGroups: ['hot'] }, ...items]);
+  const options = (owner: string, query = '') =>
+    mixedBrowseOptions(client, mixedFilters(new URLSearchParams(query)), true, 1, owner, true);
+  expect((await client.fetchQuery(options('owner'))).items).toEqual(items);
+  expect(mangaApi.getMixedBrowse).not.toHaveBeenCalled();
+  await client.fetchQuery(options('owner', 'sort=alphabetical'));
+  await client.fetchQuery(options('owner', 'genre=action'));
+  await client.fetchQuery(options('other'));
+  expect(mangaApi.getMixedBrowse).toHaveBeenCalledTimes(3);
+  await vi.advanceTimersByTimeAsync(61_000);
+  await client.fetchQuery(options('owner', 'sort=latest'));
+  expect(mangaApi.getMixedBrowse).toHaveBeenCalledTimes(4);
+});
+
+it('allows the all tab ranking to warm while private tags are streaming', async () => {
+  void client.fetchQuery({ queryKey: ['private-library', 'owner', 'card', 'test'], queryFn: () => new Promise(() => {}) });
+  renderHook(() => useMixedBrowsePrefetch(true, mixedFilters(), true, [1], 'owner'), { wrapper });
+  await act(async () => { await vi.advanceTimersByTimeAsync(1800); });
+  expect(mangaApi.getMixedBrowse).toHaveBeenCalledWith(expect.objectContaining({ libraryScope: 'all', page: 1 }));
+});
+
 it('waits until Home is ready and warms at most two JSON pages sequentially, reusing cache on navigation', async () => {
   const hook = renderHook(({ ready }) => useMixedBrowsePrefetch(ready, mixedFilters(), false, [1, 2, 3, 4]),
     { wrapper, initialProps: { ready: false } });

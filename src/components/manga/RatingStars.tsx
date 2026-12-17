@@ -11,10 +11,11 @@ interface RatingStarsProps {
   mangaSlug?: string;
   interactive?: boolean;
   userScore?: number | null;
+  submitRating?: (score: number) => Promise<void>;
   onRated?: (score: number) => void;
 }
 
-const RatingStars = ({ rating, count, size = 'sm', mangaSlug, interactive = false, userScore, onRated }: RatingStarsProps) => {
+const RatingStars = ({ rating, count, size = 'sm', mangaSlug, interactive = false, userScore, onRated, submitRating }: RatingStarsProps) => {
   const iconSize = size === 'sm' ? 'w-3.5 h-3.5' : 'w-5 h-5';
   const textSize = size === 'sm' ? 'text-xs' : 'text-sm';
   const [hovered, setHovered] = useState(0);
@@ -32,7 +33,8 @@ const RatingStars = ({ rating, count, size = 'sm', mangaSlug, interactive = fals
     setLocalUserScore(score);
     setSubmitting(true);
     try {
-      await ratingApi.rate(mangaSlug, score);
+      if (submitRating) await submitRating(score);
+      else await ratingApi.rate(mangaSlug, score);
       onRated?.(score);
       toast.success(`Đã đánh giá ${score} sao!`);
     } catch {

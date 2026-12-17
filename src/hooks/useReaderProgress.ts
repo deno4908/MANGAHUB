@@ -5,12 +5,14 @@ import { useUserStore } from '@/store/userStore';
 import { useReaderStore } from '@/store/readerStore';
 import { historyIdentity, historyTime, latestReadingHistory, upsertReadingHistory, type ReadingHistory } from '@/lib/readingHistory';
 import { syncReadingHistory } from '@/lib/readingHistorySync';
+import { saveLibraryProgress } from './usePrivateLibrary';
 
 type Options = {
   chapter: string; manga: string; mangaId: string; title: string; thumb: string; chapterName: string;
   totalPages: number; mode: string; currentPage: number; container: RefObject<HTMLDivElement>;
   resume?: ReadingHistory;
   resumeViewer?: string;
+  privateHistory?: { data: ReadingHistory | undefined; isPending: boolean; isError: boolean; owner: string };
 };
 
 export function readViewportPosition(container: HTMLElement | null, totalPages: number) {
@@ -30,7 +32,9 @@ export function readViewportPosition(container: HTMLElement | null, totalPages: 
 export function useReaderProgress(options: Options) {
   const viewer = useUserStore(s => s.isLoggedIn && !s.isRestoringSession ? s.user?.id : undefined);
   const client = useQueryClient();
-  const history = useMangaReadingHistory([options.manga, options.mangaId], !!options.manga);
+  const publicHistory = useMangaReadingHistory(options.privateHistory ? [] : [options.manga, options.mangaId],
+    !options.privateHistory && !!options.manga);
+  const history = options.privateHistory ?? publicHistory;
   const values = useRef(options);
   values.current = options;
   const restored = useRef('');
@@ -56,7 +60,8 @@ export function useReaderProgress(options: Options) {
     const current = values.current;
     const candidates = [history.data, current.resumeViewer === viewer ? current.resume : undefined].filter(Boolean) as ReadingHistory[];
     const saved = candidates.sort((a, b) => historyTime(b) - historyTime(a))
-      .find(row => historyIdentity(row.chapter_id) === historyIdentity(current.chapter));
+      .find(row => current.privateHistory ? row.chapter_id === current.chapter
+        : historyIdentity(row.chapter_id) === historyIdentity(current.chapter));
     if (!saved) return;
     const page = Math.min(Math.max(Math.trunc(saved.page || 0), 0), current.totalPages - 1);
     if (current.mode === 'horizontal') {
@@ -103,6 +108,9 @@ export function useReaderProgress(options: Options) {
       const current = values.current;
       // Never read the next chapter's reset page into the old chapter's flush.
       if (current.chapter !== identity.chapter || current.manga !== identity.manga || current.mode !== identity.mode) return;
+      // React may already have detached the page nodes during navigation.
+      // Flush the last scroll sample in that case instead of writing page zero.
+      if (current.mode !== 'horizontal' && !current.container.current) return;
       const position = current.mode === 'horizontal'
         ? { page: Math.min(useReaderStore.getState().currentPage, current.totalPages - 1), pageOffset: 0 }
         : readViewportPosition(current.container.current, current.totalPages);
@@ -126,6 +134,13 @@ export function useReaderProgress(options: Options) {
       capture();
       const state = useUserStore.getState();
       if (!state.isLoggedIn || state.user?.id !== viewer) return;
+      if (identity.privateHistory) {
+        if (snapshot && identity.privateHistory.owner === viewer && state.user.role === 'admin') {
+          saveLibraryProgress(client, viewer, snapshot, keepalive);
+        }
+        snapshot = undefined;
+        return;
+      }
       if (snapshot) {
         useReaderStore.getState().saveProgress(viewer, snapshot);
         upsertReadingHistory(client, snapshot, viewer);
@@ -135,6 +150,7 @@ export function useReaderProgress(options: Options) {
       snapshot = undefined;
     };
     captureCurrent.current = capture;
+    if (identity.privateHistory) capture();
     // A fixed timer still fires during continuous scrolling and auto-scroll.
     const timer = window.setInterval(() => flush(), 3_000);
     const hide = () => flush(true);

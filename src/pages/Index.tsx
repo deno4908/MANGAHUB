@@ -7,6 +7,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { loadHomeCardMetadata, cardMetadataRetryInterval } from '@/lib/homeCardMetadata';
 import { useHomepageCombined } from '@/hooks/useApi';
 import { useSettingsStore } from '@/store/settingsStore';
+import { useLibraryOwner, useLibraryPreview } from '@/hooks/usePrivateLibrary';
 import { useUserStore } from '@/store/userStore';
 import MangaGrid from '@/components/manga/MangaGrid';
 import HeroSlider from '@/components/manga/HeroSlider';
@@ -383,6 +384,11 @@ const chapterRecencyTime = (manga: Manga): number => {
   }
   return parseTime(manga.lastUpdated);
 };
+
+const compareHomeUpdates = (a: Manga, b: Manga) =>
+  chapterRecencyTime(b) - chapterRecencyTime(a) ||
+  Number(Boolean(b.isFeatured)) - Number(Boolean(a.isFeatured)) ||
+  parseTime(b.featuredAt) - parseTime(a.featuredAt);
 
 const toNumber = (value: unknown): number => {
   const num = Number(value);
@@ -1005,7 +1011,9 @@ const Index = () => {
   // stable instead of flashing the initial skeleton on every recovery attempt.
   const hasHomepageLoadFailed = isHomepageError || (!data && homepageErrorCount > 0);
   const isHomepageCoreReady = !isInitialMergedLoading || hasHomepageLoadFailed;
-  useMixedBrowsePrefetch(Boolean(data) && !isHomepageFetching && !hasHomepageLoadFailed, mixedFilters(), showMatureContent, [1, 2]);
+  const libraryOwner = useLibraryOwner();
+  const libraryUpdates = useLibraryPreview();
+  useMixedBrowsePrefetch(Boolean(data) && !isHomepageFetching && !hasHomepageLoadFailed, mixedFilters(), showMatureContent, [1, 2], libraryOwner);
   const homeBannerData = data?.mangadex;
   const isHomeBannerError = (data?.unavailableSources.includes('mangadex') && !homeBannerData?.items.length)
     || (hasHomepageLoadFailed && !data);
@@ -1460,55 +1468,27 @@ const Index = () => {
     };
   };
 
-  const heroBannerItems = useMemo(() => {
-    const merged = dedupeById([...featuredRated, ...applyBatchRatings(homeBannerItems), ...latestMergedRated, ...ongoingMergedRated]);
-    const visibleForBanner = showMatureContent
-      ? merged
-      : merged.filter((m) => !isEcchiManga(m));
-
-    const featuredItems = visibleForBanner
-      .filter((m) => Boolean(m.isFeatured))
-      .sort((a, b) => {
-        const featuredAtDiff = parseTime(b.featuredAt) - parseTime(a.featuredAt);
-        if (featuredAtDiff !== 0) return featuredAtDiff;
-        return chapterRecencyTime(b) - chapterRecencyTime(a);
-      });
-
-    const featuredBoostMap = new Map<string, number>();
-    const totalFeatured = featuredItems.length;
-    featuredItems.forEach((item, index) => {
-      const key = String(item.id || '').trim().toLowerCase();
-      if (!key) return;
-      // Pinned manga gets an explicit boost level.
-      // If 1 pinned manga => boost +1, if N pinned mangas => boosts +N..+1.
-      featuredBoostMap.set(key, Math.max(1, totalFeatured - index));
-    });
-
-    return [...visibleForBanner].sort((a, b) => {
-      const keyA = String(a.id || '').trim().toLowerCase();
-      const keyB = String(b.id || '').trim().toLowerCase();
-      const boostA = featuredBoostMap.get(keyA) || 0;
-      const boostB = featuredBoostMap.get(keyB) || 0;
-      if (boostB !== boostA) return boostB - boostA;
-
-      const featuredDiff = Number(Boolean(b.isFeatured)) - Number(Boolean(a.isFeatured));
-      if (featuredDiff !== 0) return featuredDiff;
-
-      const featuredAtDiff = parseTime(b.featuredAt) - parseTime(a.featuredAt);
-      if (featuredAtDiff !== 0) return featuredAtDiff;
-
-      const updatedDiff = chapterRecencyTime(b) - chapterRecencyTime(a);
-      if (updatedDiff !== 0) return updatedDiff;
-      return compareByPopular(a, b);
-    });
-  }, [featuredRated, homeBannerItems, latestMergedRated, ongoingMergedRated, showMatureContent, applyBatchRatings]);
-
   const latestHomeDisplay = useMemo(() => {
-    // Source and banner pinning must not outrank the actual chapter date.
-    return dedupeById(applyBatchRatings(data?.latestFeed || []))
+    // The preview also contains discovery widgets. Only releases belong in this feed.
+    const privateReleases = (libraryUpdates || []).filter(m =>
+      (!m.libraryGroups?.length || m.libraryGroups.includes('latest')) && chapterRecencyTime(m) > 0);
+    const recent = [...applyBatchRatings(data?.latestFeed || []), ...privateReleases]
       .filter(m => showMatureContent || !isMatureManga(m))
-      .sort((a, b) => chapterRecencyTime(b) - chapterRecencyTime(a)).slice(0, 10);
-  }, [data?.latestFeed, applyBatchRatings, showMatureContent]);
+      .sort(compareHomeUpdates);
+    return dedupeById(recent).slice(0, 10);
+  }, [data?.latestFeed, applyBatchRatings, showMatureContent, libraryUpdates]);
+
+  const bannerSlides = useMemo(() => {
+    const eligible = (m: Manga) => showMatureContent || !isEcchiManga(m);
+    const recent = latestHomeDisplay.filter(eligible);
+    if (data?.latestFeed && recent.length) return recent.slice(0, 5);
+
+    // Keep the surviving source usable during an incomplete home refresh.
+    const fallback = [...latestMergedRated, ...applyBatchRatings(homeBannerItems), ...featuredRated, ...ongoingMergedRated]
+      .filter(eligible).sort(compareHomeUpdates);
+    return dedupeById([...recent, ...fallback]).slice(0, 5);
+  }, [latestHomeDisplay, data?.latestFeed, latestMergedRated, homeBannerItems, featuredRated,
+    ongoingMergedRated, showMatureContent, applyBatchRatings]);
 
   const { data: trendingPayload, isLoading: isTrendingLoading, isError: isTrendingError,
     refetch: refetchTrending } = useQuery({
@@ -1561,6 +1541,7 @@ const Index = () => {
         : [];
       const trendingChapters = buildTrendingChapter(itemId, row);
       const views = normalizeTrendingViews(row, isMdx);
+      if (views <= 0) continue;
       const lastUpdated = getTrendingUpdatedAt(row) || base?.lastUpdated || '';
 
       const nextItem: Manga = {
@@ -1636,7 +1617,8 @@ const Index = () => {
     placeholderData: (previousData) => previousData,
   });
   const popularRatedVisible = useMemo(
-    () => applyBatchRatingsPayload(popularVisible, popularBatchRatingData, { pending: true }),
+    () => applyBatchRatingsPayload(popularVisible, popularBatchRatingData, { pending: true })
+      .filter(item => item.views > 0),
     [popularVisible, popularBatchRatingData],
   );
   const popularMangaDexIds = useMemo(() => {
@@ -1660,6 +1642,7 @@ const Index = () => {
     placeholderData: (previousData) => previousData,
   });
 
+  // Only the site ranking is authoritative. Source-specific hot lists have no local view counts.
   const popularDisplay = useMemo(
     () => syncMangaDexLatestChapters(popularRatedVisible, popularMangaDexChapterMap as Record<string, MangaDexLatestChapterMeta>),
     [popularRatedVisible, popularMangaDexChapterMap],
@@ -1734,8 +1717,8 @@ const Index = () => {
       <section className="container mx-auto px-4 pt-5">
         {isHeroBannerLoading ? (
           <div className="h-[340px] bg-muted rounded-2xl animate-pulse" />
-        ) : heroBannerItems.length > 0 ? (
-          <HeroSlider manga={heroBannerItems.slice(0, 5)} />
+        ) : bannerSlides.length > 0 ? (
+          <HeroSlider key={bannerSlides[0].id} manga={bannerSlides} />
         ) : (
           <div className="h-[340px] bg-muted rounded-2xl flex items-center justify-center">
             {hasHomepageLoadFailed && isHomeBannerError ? (
@@ -1756,7 +1739,7 @@ const Index = () => {
               <SkeletonHorizontal />
               <SkeletonHorizontal />
             </div>
-          ) : !data?.latestFeed ? (
+          ) : !data?.latestFeed && !latestHomeDisplay.length ? (
             <div className="py-8 text-center text-sm text-muted-foreground">
               <p>Chưa tải đủ danh sách mới cập nhật. Vui lòng thử lại.</p>
               <button className="mt-3 text-primary disabled:opacity-60" disabled={isHomepageFetching}

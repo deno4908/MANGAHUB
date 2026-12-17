@@ -64,6 +64,8 @@ backend/database/*.sql
 
 # Generated deployment output and private local tooling
 .codex-artifacts/
+/private-library/
+/damconuong-lab/output/
 .vercel/
 .wrangler/
 cloudflare/.wrangler-dry-run/

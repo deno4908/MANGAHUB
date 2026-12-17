@@ -1,8 +1,11 @@
 export interface Manga {
+  libraryCardTags?: string[];
+  libraryTagsResolved?: boolean;
+  libraryGroups?: ('house' | 'hot' | 'latest')[];
   id: string;
   /** Source-native human slug. OTruyen detail APIs still resolve by slug. */
   slug?: string;
-  source?: 'truyenqq' | 'mangadex' | 'uploaded';
+  source?: 'truyenqq' | 'mangadex' | 'uploaded' | 'damconuong';
   title: string;
   altTitle?: string;
   author: string;
@@ -44,7 +47,7 @@ export interface Manga {
   externalUrl?: string;
 }
 
-export type ChapterTranslationSource = 'mangadex' | 'local' | 'truyenqq';
+export type ChapterTranslationSource = 'mangadex' | 'local' | 'truyenqq' | 'damconuong';
 
 export interface Chapter {
   id: string;

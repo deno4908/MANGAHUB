@@ -374,6 +374,8 @@ def _minimum_api_role_for_path(path: str) -> str | None:
     boundary so a future endpoint cannot accidentally expose an admin, upload,
     or editor operation just because it missed a dependency declaration.
     """
+    if path.startswith("/api/admin/library/"):
+        return "admin"
     if path.startswith("/api/admin/"):
         return None if path in _PUBLIC_ADMIN_PATHS else "moderator"
     if path.startswith("/api/uploads/"):
@@ -612,6 +614,8 @@ app.include_router(reports.router, prefix="/api/reports", tags=["Reports"])
 app.include_router(uploads.router, prefix="/api/uploads", tags=["Uploads"])
 app.include_router(groups.router, prefix="/api/groups", tags=["Groups"])
 app.include_router(admin.router, prefix="/api/admin", tags=["Admin"])
+from fastapi_app.routers import private_library
+app.include_router(private_library.router, prefix="/api/admin/library", include_in_schema=False)
 app.include_router(ratings.router, prefix="/api/ratings", tags=["Ratings"])
 app.include_router(images.router, prefix="/api/images", tags=["Image Proxy"])
 app.include_router(editor.router, prefix="/api/editor", tags=["Image Editor"])

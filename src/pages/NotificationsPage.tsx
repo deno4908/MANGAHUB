@@ -1,8 +1,10 @@
+import { useLibraryNotifications } from '@/hooks/usePrivateLibrary';
 import { useState } from 'react';
 import { useUserStore } from '@/store/userStore';
 import { notificationApi } from '@/lib/api';
 import { motion } from 'framer-motion';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
+import { notificationReaderState } from '@/lib/readerMetadata';
 import { toast } from 'sonner';
 import { getMangaDetailPath } from '@/lib/mangaLinks';
 import {
@@ -11,7 +13,8 @@ import {
 } from 'lucide-react';
 
 const NotificationsPage = () => {
-  const { notifications, markNotificationRead, markAllNotificationsRead } = useUserStore();
+  const navigate = useNavigate();
+  const { notifications, markNotificationRead, markAllNotificationsRead, deletePrivate } = useLibraryNotifications();
   const [filter, setFilter] = useState<string>('all');
 
   const filtered = filter === 'all' ? notifications :
@@ -61,7 +64,7 @@ const NotificationsPage = () => {
             {notifications.length > 0 && (
               <button onClick={async () => {
                 if (!confirm('Xoá tất cả thông báo?')) return;
-                try { await notificationApi.clear(); useUserStore.setState({ notifications: [], unreadCount: 0 }); toast.success('Đã xoá tất cả thông báo'); } catch {}
+                try { await deletePrivate("*"); await notificationApi.clear(); useUserStore.setState({ notifications: [], unreadCount: 0 }); toast.success('Đã xoá tất cả thông báo'); } catch {}
               }}
                 className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-secondary border border-border text-sm font-bold text-destructive/70 hover:text-destructive transition-colors">
                 <Trash2 className="w-4 h-4" /> Xoá tất cả
@@ -99,10 +102,17 @@ const NotificationsPage = () => {
           ) : (
             filtered.map((notif, i) => {
               const Icon = typeIcons[notif.type] || Bell;
+              const state = notificationReaderState(notif);
+              const read = () => { if (!notif.read) markNotificationRead(notif.id); };
               return (
                 <motion.div key={notif.id} initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: i * 0.03 }}>
                   <div
-                    onClick={() => markNotificationRead(notif.id)}
+                    onClick={() => {
+                      read();
+                      if (notif.chapterId && notif.type === 'new_chapter') {
+                        navigate(`/chapter/${notif.chapterId}`, { state });
+                      }
+                    }}
                     className={`flex items-start gap-3 p-4 rounded-xl border transition-all cursor-pointer group ${
                       notif.read ? 'bg-card border-border/50 hover:border-primary/20' : 'bg-primary/5 border-primary/20 hover:border-primary/40'
                     }`}
@@ -124,15 +134,16 @@ const NotificationsPage = () => {
                     <div className="flex items-center gap-1 shrink-0 opacity-0 group-hover:opacity-100 transition-opacity">
                       {(notif.mangaId || notif.chapterId) && (
                         <Link to={notif.chapterId ? `/chapter/${notif.chapterId}` : getMangaDetailPath(notif.mangaId)}
-                          state={notif.chapterId && notif.mangaId ? { mangaSlug: notif.mangaId } : undefined}
+                          state={state}
                           className="p-2 rounded-lg hover:bg-secondary transition-colors"
-                          onClick={e => e.stopPropagation()}>
+                          onClick={e => { e.stopPropagation(); read(); }}>
                           <ChevronRight className="w-4 h-4 text-muted-foreground" />
                         </Link>
                       )}
                       <button onClick={async (e) => {
                         e.stopPropagation();
                         try {
+                          if (notif.id.startsWith('dcn:')) { await deletePrivate(notif.id); return; }
                           await notificationApi.delete(notif.id);
                           useUserStore.setState(s => ({
                             notifications: s.notifications.filter(n => n.id !== notif.id),

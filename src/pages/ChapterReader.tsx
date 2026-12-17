@@ -1,4 +1,5 @@
-import { readReaderMetaFromStorage, writeReaderMetaToStorage, parseChapterNumber, formatChapterNumber, isInvalidMangaSlug, cleanSlug, parseQQChapter, mergeReaderChapters, type ReaderChapter, type PersistedChapterMeta } from '@/lib/readerMetadata';
+import { mangaDetailQueryKey } from '@/lib/mangaDetailQuery';
+import { notificationReaderState, readReaderMetaFromStorage, writeReaderMetaToStorage, parseChapterNumber, formatChapterNumber, isInvalidMangaSlug, cleanSlug, parseQQChapter, mergeReaderChapters, type ReaderChapter, type PersistedChapterMeta } from '@/lib/readerMetadata';
 import { useParams, useNavigate, Link, useLocation } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useChapter } from '@/hooks/useApi';
@@ -6,7 +7,9 @@ import { useReaderStore } from '@/store/readerStore';
 import { useSettingsStore } from '@/store/settingsStore';
 import { useUserStore } from '@/store/userStore';
 import { mangaApi } from '@/lib/api';
+import { applyLibraryStats } from '@/hooks/usePrivateLibrary';
 import { useReaderProgress } from '@/hooks/useReaderProgress';
+import ChapterLoadState from '@/components/reader/ChapterLoadState';
 import type { ReadingHistory } from '@/lib/readingHistory';
 import { adaptMangaDetail, getChapterPageFallback } from '@/lib/adapters';
 import { getMangaDetailPath, normalizeMangaDexId } from '@/lib/mangaLinks';
@@ -39,6 +42,8 @@ const createReadSessionId = () => {
 };
 
 interface ChapterState {
+  fromNotification?: boolean;
+  includeOtherGroups?: boolean;
   mangaId?: string;
   mangaSlug?: string;
   mangaTitle?: string;
@@ -196,8 +201,22 @@ function extractSlugFromChapterPath(chapterPath?: string | null): string {
   return '';
 }
 
-const ChapterReader = () => {
-  const { id } = useParams<{ id: string }>();
+interface LibraryReaderData {
+  book: string;
+  cover: string;
+  history: { data: ReadingHistory | undefined; isPending: boolean; isError: boolean; owner: string };
+  token: string;
+  title: string;
+  pages: string[];
+  chapters: ReaderChapter[];
+  detailPath: string;
+  navigate: (id: string) => void;
+}
+
+const ChapterReader = ({ library }: { library?: LibraryReaderData } = {}) => {
+  const params = useParams<{ id: string }>();
+  const id = library?.token || params.id;
+  const isPrivate = Boolean(library);
   const navigate = useNavigate();
   const location = useLocation();
   const normalizedChapterId = id?.startsWith('mdx-') ? id.slice(4) : id;
@@ -209,13 +228,21 @@ const ChapterReader = () => {
     return () => { activeChapterRef.current = ''; };
   }, [currentChapterId]);
   const qqChapter = parseQQChapter(currentChapterId);
-  const chapterState = (location.state || {}) as ChapterState;
-  const { data: chapterData, isLoading, isFetching: isChapterFetching, error: chapterError, refetch: retryChapter } = useChapter(currentChapterId || undefined);
+  const { user, isLoggedIn, notifications } = useUserStore();
+  const routeState = location.state as ChapterState | null;
+  // A new tab may have the alert, but no navigation state.
+  const notified = !library && !routeState?.mangaSlug && !routeState?.mangaId
+    ? notifications?.find(n => n.type === 'new_chapter' && n.chapterId && chapterIdMatches(n.chapterId, [currentChapterId]))
+    : undefined;
+  const chapterState: ChapterState = library
+    ? { mangaTitle: library.title, chapters: library.chapters }
+    : notificationReaderState(notified) ?? routeState ?? {};
+  const { data: chapterData, isLoading, isFetching: isChapterFetching, error: chapterError, refetch: retryChapter } = useChapter(isPrivate ? undefined : currentChapterId || undefined);
   const store = useReaderStore();
   const imageLoadingMode = useSettingsStore((s) => s.settings.reader.imageLoading || 'preload');
   const silentViewTracking = useSettingsStore((s) => Boolean(s.settings.privacy.silentViewTracking));
-  const { user, isLoggedIn } = useUserStore();
   const shouldSuppressViewTracking = user?.role === 'admin' && silentViewTracking;
+  const viewTarget = library?.book;
   const queryClient = useQueryClient();
   const detectedMobile = useIsMobile();
   const mobileReaderRef = useRef(detectedMobile);
@@ -226,6 +253,7 @@ const ChapterReader = () => {
   const readSessionIdRef = useRef('');
   const readSessionStartedAtRef = useRef(0);
   const commentRef = useRef<HTMLDivElement>(null);
+  const releaseCommentAnchor = useRef<(() => void) | null>(null);
 
   const [showSettings, setShowSettings] = useState(false);
   const [showChapterList, setShowChapterList] = useState(false);
@@ -250,14 +278,14 @@ const ChapterReader = () => {
     navigate(`/chapter/${normalizedChapterId}`, { replace: true, state: location.state });
   }, [id, normalizedChapterId, navigate, location.state]);
 
-  const pages = chapterData?.pages || [];
+  const pages = library?.pages || chapterData?.pages || [];
   const totalPages = pages.length;
   const rawItem = chapterData?.raw?.data?.item || {};
   const rawSeo = chapterData?.raw?.data?.seoOnPage || {};
 
   const persistedMeta = useMemo(
-    () => readReaderMetaFromStorage([id, currentChapterId, normalizedChapterId]),
-    [id, currentChapterId, normalizedChapterId]
+    (): PersistedChapterMeta => isPrivate ? {} : readReaderMetaFromStorage([id, currentChapterId, normalizedChapterId], chapterState.mangaId),
+    [isPrivate, id, currentChapterId, normalizedChapterId, chapterState.mangaId]
   );
 
   const fallbackMangaSlug = (() => {
@@ -277,16 +305,19 @@ const ChapterReader = () => {
   const fallbackChapterTitle = rawItem.chapter_title || '';
   const rawMangaDetailId = String(qqChapter?.slug || chapterState.mangaId || persistedMeta.mangaId || '').trim();
   const mangaSlug = cleanSlug(qqChapter?.slug || chapterState.mangaSlug || persistedMeta.mangaSlug || fallbackMangaSlug || rawMangaDetailId);
-  const safeMangaSlug = isInvalidMangaSlug(mangaSlug) ? '' : mangaSlug;
+  const safeMangaSlug = isPrivate || isInvalidMangaSlug(mangaSlug) ? '' : mangaSlug;
   const mangaDetailId = rawMangaDetailId || safeMangaSlug;
-  const mangaDetailPath = mangaDetailId ? getMangaDetailPath(mangaDetailId) : '/manga';
-  const mangaTitle = chapterState.mangaTitle || persistedMeta.mangaTitle || fallbackMangaTitle;
-  const mangaThumb = String(chapterState.mangaThumb || persistedMeta.mangaThumb || fallbackMangaThumb || '').trim();
+  const mangaDetailPath = library?.detailPath ?? (mangaDetailId ? getMangaDetailPath(mangaDetailId) : '/manga');
+  const cachedBook = safeMangaSlug && chapterState.fromNotification
+    ? queryClient.getQueryData<{ title?: string; cover?: string; chapters?: ReaderChapter[] }>(mangaDetailQueryKey(safeMangaSlug))
+    : undefined;
+  const mangaTitle = chapterState.mangaTitle || cachedBook?.title || persistedMeta.mangaTitle || fallbackMangaTitle;
+  const mangaThumb = String(chapterState.mangaThumb || cachedBook?.cover || persistedMeta.mangaThumb || fallbackMangaThumb || '').trim();
   useEffect(() => retainCachedCover(mangaThumb), [mangaThumb]);
   const provisionalChapterNumber = qqChapter?.number ?? parseChapterNumber(chapterState.chapterNumber) ?? fallbackChapterNumber;
   const stateChapters = useMemo(
-    () => normalizeReaderChapters(chapterState.chapters || []),
-    [chapterState.chapters]
+    () => normalizeReaderChapters(chapterState.chapters || cachedBook?.chapters || []),
+    [chapterState.chapters, cachedBook?.chapters]
   );
   const persistedChapters = useMemo(
     () => normalizeReaderChapters(persistedMeta.chapters || []),
@@ -306,8 +337,8 @@ const ChapterReader = () => {
     getUniqueChapterCount(persistedChapters)
   );
 
-  const { data: fallbackChapterList = EMPTY_READER_CHAPTERS, isFetching: isFallbackChapterListLoading } = useQuery({
-    queryKey: ['manga', 'detail', safeMangaSlug, 'chapter-list-fallback'],
+  const { data: fallbackChapterList = EMPTY_READER_CHAPTERS, isFetching: isFallbackChapterListLoading, refetch: reloadList } = useQuery({
+    queryKey: isPrivate ? ['private-library', 'disabled'] : ['manga', 'detail', safeMangaSlug, 'chapter-list-fallback'],
     queryFn: async ({ signal }) => {
       if (!safeMangaSlug) return [] as ReaderChapter[];
 
@@ -343,7 +374,7 @@ const ChapterReader = () => {
       return normalizeReaderChapters(detail.chapters || []);
     },
     enabled: !!safeMangaSlug,
-    initialData: () => knownChapterCount > 1
+    initialData: () => !isPrivate && knownChapterCount > 1
       ? (stateChapters.length >= persistedChapters.length ? stateChapters : persistedChapters)
       : undefined,
     // Persisted navigation can render immediately, but its age must survive a
@@ -353,16 +384,39 @@ const ChapterReader = () => {
     staleTime: 10 * 60 * 1000,
   });
 
-  const baseChapters = useMemo(() => mergeReaderChapters(
-    [persistedChapters, stateChapters, fallbackChapterList], currentChapterId),
-    [stateChapters, persistedChapters, fallbackChapterList, currentChapterId]
-  );
+  // A new release of the same book can open without remounting the query.
+  const priorRoute = useRef({ slug: safeMangaSlug, chapter: currentChapterId });
+  useEffect(() => {
+    const previous = priorRoute.current;
+    priorRoute.current = { slug: safeMangaSlug, chapter: currentChapterId };
+    if (chapterState.fromNotification && safeMangaSlug && previous.slug === safeMangaSlug &&
+        previous.chapter !== currentChapterId && !fallbackChapterList.some(ch => chapterIdMatches(ch.id, [currentChapterId]))) {
+      void reloadList({ cancelRefetch: false });
+    }
+  }, [safeMangaSlug, currentChapterId, fallbackChapterList, reloadList, chapterState.fromNotification]);
+
+  const releaseHint = chapterState.fromNotification || Boolean(qqChapter);
+  const releaseTitle = chapterState.fromNotification ? chapterState.chapterTitle : undefined;
+  const baseChapters = useMemo(() => {
+    const rows = mergeReaderChapters([persistedChapters, stateChapters, fallbackChapterList], currentChapterId);
+    // The release feed may precede the detail feed. Include only the current
+    // chapter after its pages load. Never guess a previous or next chapter ID.
+    if (!isPrivate && totalPages && safeMangaSlug && releaseHint &&
+        ((provisionalChapterNumber !== undefined && provisionalChapterNumber >= 0) || releaseTitle) &&
+        !rows.some(ch => chapterIdMatches(ch.id, [currentChapterId]))) {
+      rows.push({ id: currentChapterId, number: provisionalChapterNumber ?? -1,
+        title: releaseTitle || 'Chương ' + formatChapterNumber(provisionalChapterNumber) });
+    }
+    return rows;
+  }, [stateChapters, persistedChapters, fallbackChapterList, currentChapterId, isPrivate, totalPages,
+    safeMangaSlug, releaseHint, releaseTitle, provisionalChapterNumber]);
 
   const chapters = useMemo(() => {
     const nonEmptyId = baseChapters.filter((chapter) => String(chapter?.id || '').trim());
-    const nonNegative = nonEmptyId.filter((chapter) => Number.isFinite(Number(chapter.number)) && Number(chapter.number) >= 0);
-    return nonNegative.length > 0 ? nonNegative : nonEmptyId;
-  }, [baseChapters]);
+    const nonNegative = nonEmptyId.filter(chapter =>
+      (Number.isFinite(chapter.number) && chapter.number >= 0) || (releaseTitle && chapter.id === currentChapterId));
+    return !isPrivate && nonNegative.length > 0 ? nonNegative : nonEmptyId;
+  }, [baseChapters, isPrivate, releaseTitle, currentChapterId]);
 
   const currentChapterFromList = useMemo(
     () => chapters.find((chapter) => chapterIdMatches(chapter.id, [currentChapterId, id, normalizedChapterId])),
@@ -373,7 +427,8 @@ const ChapterReader = () => {
   const chapterTitle = currentChapterFromList?.title ?? chapterState.chapterTitle ?? fallbackChapterTitle;
   const chapterFallbackLabel = chapterNumberLabel !== '?' ? `Chương ${chapterNumberLabel}` : 'Chương hiện tại';
   const cleanChapterTitle = String(chapterTitle || '').trim();
-  const chapterDisplayTitle = cleanChapterTitle && cleanChapterTitle !== chapterFallbackLabel ? cleanChapterTitle : '';
+  const chapterDisplayTitle = chapterNumberLabel !== '?' && cleanChapterTitle !== chapterFallbackLabel ? cleanChapterTitle : '';
+  const currentLabel = chapterNumberLabel === '?' ? cleanChapterTitle || chapterFallbackLabel : `Ch. ${chapterNumberLabel}`;
   const chapterHistoryName = cleanChapterTitle || chapterFallbackLabel;
 
   const chapterSourceOptions = useMemo(() => {
@@ -444,7 +499,9 @@ const ChapterReader = () => {
     writeReaderMetaToStorage([id, currentChapterId, normalizedChapterId], payload);
   }, [id, currentChapterId, normalizedChapterId, mangaDetailId, safeMangaSlug, mangaTitle, mangaThumb, chapters, chapterSourceFilter]);
 
+  const includeOtherGroups = chapterState.fromNotification || chapterState.includeOtherGroups;
   const navigationChapters = useMemo(() => {
+    if (includeOtherGroups && chapterSourceFilter === CHAPTER_SOURCE_ALL) return chapters;
     const inferredFilter = chapterSourceFilter === CHAPTER_SOURCE_ALL
       ? inferReaderChapterFilter(currentChapterFromList)
       : chapterSourceFilter;
@@ -454,12 +511,16 @@ const ChapterReader = () => {
       chapterIdMatches(chapter.id, [currentChapterId, id, normalizedChapterId])
     ));
     return hasCurrentInFilter ? candidateList : chapters;
-  }, [chapterSourceFilter, chapters, currentChapterFromList, currentChapterId, filteredChapters, id, normalizedChapterId]);
+  }, [chapterSourceFilter, includeOtherGroups, chapters, currentChapterFromList, currentChapterId, filteredChapters, id, normalizedChapterId]);
 
   // Normalize chapter order to avoid edge cases like chapter 0 losing next button.
   const orderedChapters = useMemo(
-    () => [...navigationChapters].sort((a, b) => chapterSortNumber(a.number) - chapterSortNumber(b.number)),
-    [navigationChapters]
+    () => {
+      const order = (ch: ReaderChapter) => releaseTitle && ch.id === currentChapterId && ch.number < 0
+        ? Number.MAX_SAFE_INTEGER : chapterSortNumber(ch.number);
+      return [...navigationChapters].sort((a, b) => order(a) - order(b));
+    },
+    [navigationChapters, currentChapterId, releaseTitle]
   );
   const chapterIndex = orderedChapters.findIndex((chapter) => (
     chapterIdMatches(chapter.id, [currentChapterId, id, normalizedChapterId])
@@ -492,7 +553,7 @@ const ChapterReader = () => {
   // ─── Start a server-side read session before a view can be counted ───
   useEffect(() => {
     if (shouldSuppressViewTracking) return;
-    if (!id || !safeMangaSlug || viewSessionStartedRef.current) return;
+    if (isPrivate || !id || !safeMangaSlug || viewSessionStartedRef.current) return;
     if (!readSessionIdRef.current) {
       readSessionIdRef.current = createReadSessionId();
       readSessionStartedAtRef.current = Date.now();
@@ -502,21 +563,21 @@ const ChapterReader = () => {
       chapterId: id,
       readSessionId: readSessionIdRef.current,
     }).catch(() => {});
-  }, [id, safeMangaSlug, shouldSuppressViewTracking]);
+  }, [id, safeMangaSlug, isPrivate, shouldSuppressViewTracking]);
 
   useEffect(() => {
     if (shouldSuppressViewTracking) return;
-    if (!id || !safeMangaSlug || viewTrackedRef.current) return;
+    if (!id || (!safeMangaSlug && !viewTarget) || viewTrackedRef.current) return;
     const timer = window.setInterval(() => {
       setViewEligibilityTick((tick) => tick + 1);
     }, 2000);
     return () => window.clearInterval(timer);
-  }, [id, safeMangaSlug, shouldSuppressViewTracking]);
+  }, [id, safeMangaSlug, viewTarget, shouldSuppressViewTracking]);
 
   // ─── Count view only after real reading signals are present ───
   useEffect(() => {
     if (shouldSuppressViewTracking) return;
-    if (!id || !safeMangaSlug || viewTrackedRef.current) return;
+    if (!id || (!safeMangaSlug && !viewTarget) || viewTrackedRef.current) return;
     if (!readSessionIdRef.current || !readSessionStartedAtRef.current) return;
     if (totalPages <= 0) return;
 
@@ -531,6 +592,12 @@ const ChapterReader = () => {
     if (progress < VIEW_TRACK_MIN_PROGRESS && pageSeen < minPages) return;
 
     viewTrackedRef.current = true;
+    if (library) {
+      void mangaApi.countLibraryView(library.book, {
+        chapter:id, elapsed:elapsedSeconds, progress:Math.min(100, Math.max(0, progress)), page_seen:pageSeen, total:totalPages,
+      }).then(stats => applyLibraryStats(queryClient, library.history.owner, library.book, stats)).catch(() => {});
+      return;
+    }
     mangaApi.addView(safeMangaSlug, id, {
       readSessionId: readSessionIdRef.current,
       elapsedSeconds,
@@ -555,12 +622,14 @@ const ChapterReader = () => {
     store.mode,
     scrollProgress,
     viewEligibilityTick,
+    viewTarget,
     shouldSuppressViewTracking,
   ]);
 
   useReaderProgress({
-    chapter: currentChapterId, manga: safeMangaSlug, mangaId: mangaDetailId,
-    title: mangaTitle, thumb: mangaThumb, chapterName: chapterHistoryName,
+    chapter: currentChapterId, manga: library ? 'dcn-' + library.book : safeMangaSlug, mangaId: mangaDetailId,
+    privateHistory: library?.history,
+    title: mangaTitle, thumb: library?.cover || mangaThumb, chapterName: chapterHistoryName,
     totalPages, mode: store.mode, currentPage: store.currentPage,
     container: readerRef, resume: chapterState.resume,
     resumeViewer: chapterState.resumeViewer,
@@ -611,6 +680,7 @@ const ChapterReader = () => {
       url = getPreferredMangaDexImageUrl(url);
       if (canCacheReaderImage(url)) { privatePreloads.current.add(warmReaderImages([url]));return; }
       const img = new Image();
+      if (isPrivate) img.referrerPolicy = 'no-referrer';
       img.fetchPriority = priority;
       img.src = url;
     };
@@ -626,7 +696,7 @@ const ChapterReader = () => {
     // Keep bandwidth focused on the current reading area instead of queueing
     // the whole chapter and delaying images the user is actively viewing.
     preloadUrls(pages.slice(0, eagerCount), eagerCount);
-  }, [pages, imageLoadingMode]);
+  }, [pages, imageLoadingMode, isPrivate]);
 
   // ─── Preload pages around the currently visible page ───
   useEffect(() => {
@@ -645,6 +715,7 @@ const ChapterReader = () => {
       url = getPreferredMangaDexImageUrl(url);
       if (canCacheReaderImage(url)) { privatePreloads.current.add(warmReaderImages([url]));return; }
       const img = new Image();
+      if (isPrivate) img.referrerPolicy = 'no-referrer';
       img.fetchPriority = priority;
       img.src = url;
     };
@@ -652,11 +723,11 @@ const ChapterReader = () => {
       const url = pages[i];
       preloadImageUrl(url, i <= visiblePage + HIGH_PRIORITY_AHEAD ? 'high' : 'low');
     }
-  }, [visiblePage, pages, imageLoadingMode]);
+  }, [visiblePage, pages, imageLoadingMode, isPrivate]);
 
   // ─── Prepare the next chapter only when the reader is near the end ───
   useEffect(() => {
-    if (imageLoadingMode === 'standard') return;
+    if (isPrivate || imageLoadingMode === 'standard') return;
     if (prefetchTriggeredRef.current || !nextChapter || totalPages === 0) return;
 
     const pagesFromEnd = imageLoadingMode === 'aggressive' ? 5 : 3;
@@ -682,14 +753,59 @@ const ChapterReader = () => {
         image.fetchPriority = 'low';image.referrerPolicy = 'no-referrer';image.src = url;
       }
     });
-  }, [visiblePage, totalPages, nextChapter, queryClient, imageLoadingMode, currentChapterId]);
+  }, [isPrivate, visiblePage, totalPages, nextChapter, queryClient, imageLoadingMode, currentChapterId]);
+
+  useEffect(() => () => releaseCommentAnchor.current?.(), [currentChapterId, store.mode]);
+
+  const toggleComments = useCallback(() => {
+    releaseCommentAnchor.current?.();
+    if (showComments) {
+      setShowComments(false);
+      return;
+    }
+    useReaderStore.getState().setAutoScroll(false);
+    setShowSettings(false);
+    setShowChapterList(false);
+    if (!isMobile || store.mode === 'horizontal') {
+      setShowComments(true);
+      return;
+    }
+    const target = commentRef.current;
+    const reader = readerRef.current;
+    if (!reader || !target) return;
+
+    // Jump over lazy images. Keep the heading visible while placeholders above
+    // it resize, but hand control back immediately on the next user gesture.
+    let frame = 0;
+    const align = () => {
+      if (target.isConnected) target.scrollIntoView({ block: 'start', behavior: 'instant' });
+    };
+    const schedule = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(align);
+    };
+    const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(schedule) : null;
+    const gestures = ['touchstart', 'pointerdown', 'wheel', 'keydown'] as const;
+    const stop = () => {
+      cancelAnimationFrame(frame);
+      observer?.disconnect();
+      reader.removeEventListener('load', schedule, true);
+      gestures.forEach(event => window.removeEventListener(event, stop, true));
+      releaseCommentAnchor.current = null;
+    };
+    releaseCommentAnchor.current = stop;
+    gestures.forEach(event => window.addEventListener(event, stop, { capture:true, passive:true }));
+    observer?.observe(reader);
+    observer?.observe(target);
+    reader.addEventListener('load', schedule, true);
+    align();
+  }, [isMobile, store.mode, showComments]);
 
   const handleKeyDown = useCallback((e: KeyboardEvent) => {
+    if (e.target instanceof HTMLElement && (e.target.isContentEditable || e.target.closest('textarea, input, select'))) return;
     const key = e.key.toLowerCase();
-    if (key === 'c') {
-      if (showComments) setShowComments(false);
-      else if (isMobile) commentRef.current?.scrollIntoView({ behavior: 'smooth' });
-      else setShowComments(true);
+    if (key === 'c' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      if (!e.repeat) toggleComments();
       return;
     }
     if (showComments) return;
@@ -704,7 +820,7 @@ const ChapterReader = () => {
     if (e.key === '+' || e.key === '=') store.setZoom(store.zoom + 10);
     if (e.key === '-') store.setZoom(store.zoom - 10);
     if (e.key === '0') store.setZoom(100);
-  }, [store.mode, store.currentPage, totalPages, store.pageDirection, store.autoScroll, store.zoom, showComments, isMobile]);
+  }, [store.mode, store.currentPage, totalPages, store.pageDirection, store.autoScroll, store.zoom, showComments, toggleComments]);
 
   useEffect(() => {
     window.addEventListener('keydown', handleKeyDown);
@@ -751,6 +867,7 @@ const ChapterReader = () => {
   };
 
   const navigateChapter = (ch: ReaderChapter) => {
+    if (library) return library.navigate(ch.id);
     navigate(`/chapter/${ch.id}`, {
       state: {
         mangaId: mangaDetailId,
@@ -759,36 +876,17 @@ const ChapterReader = () => {
         mangaThumb,
         chapterNumber: ch.number,
         chapterTitle: ch.title,
+        includeOtherGroups,
         chapters,
         chapterSourceFilter,
       },
     });
   };
 
-  if (isLoading || (!totalPages && isChapterFetching)) {
-    return (
-      <div className="min-h-screen flex items-center justify-center flex-col gap-3 bg-background">
-        <Loader2 className="w-8 h-8 animate-spin text-primary" />
-        <p className="text-muted-foreground text-sm">Đang tải chương...</p>
-      </div>
-    );
-  }
-
-  if (!chapterData || totalPages === 0) {
-    const missing = (chapterError as Error & { status?: number } | null)?.status === 404;
-    return (
-      <div className="min-h-screen flex items-center justify-center flex-col gap-3 bg-background">
-        <p className="text-4xl">😕</p>
-        <p role="alert" className="text-muted-foreground font-medium">
-          {missing ? 'Không tìm thấy chương này.' : 'Chưa tải được chương. Kết nối tới nguồn đang gián đoạn.'}
-        </p>
-        {!missing && <button onClick={() => void retryChapter()} disabled={isChapterFetching}
-          className="rounded-lg bg-primary px-4 py-2 text-sm font-bold text-primary-foreground">
-          Thử tải lại chương
-        </button>}
-        <Link to="/" className="text-primary hover:underline text-sm font-bold">← Về trang chủ</Link>
-      </div>
-    );
+  if (!library && (isLoading || (!totalPages && isChapterFetching))) return <ChapterLoadState loading />;
+  if (!library && (!chapterData || totalPages === 0)) {
+    return <ChapterLoadState missing={(chapterError as Error & { status?: number } | null)?.status === 404}
+      retry={() => void retryChapter()} />;
   }
 
   const progress = store.mode === 'horizontal' ? ((store.currentPage + 1) / totalPages) * 100 : scrollProgress;
@@ -842,15 +940,13 @@ const ChapterReader = () => {
                 </Link>
                 <div className="min-w-0">
                   <p className="text-sm font-bold line-clamp-1">{mangaTitle}</p>
-                  <p className="text-[11px] text-muted-foreground">Ch. {chapterNumberLabel} {chapterDisplayTitle ? `• ${chapterDisplayTitle}` : ''}</p>
+                  <p className="text-[11px] text-muted-foreground truncate">{currentLabel} {chapterDisplayTitle ? `• ${chapterDisplayTitle}` : ''}</p>
                 </div>
               </div>
               <div className="flex items-center gap-0.5 shrink-0">
                 <motion.button whileTap={{ scale: 0.8 }}
-                  onClick={() => {
-                    if (isMobile) commentRef.current?.scrollIntoView({ behavior: 'smooth' });
-                    else setShowComments(!showComments);
-                  }}
+                  aria-label="Bình luận"
+                  onClick={toggleComments}
                   className={`p-2 rounded-lg transition-colors ${showComments ? 'bg-primary/20 text-primary' : 'hover:bg-secondary/80'}`}
                 >
                   <MessageCircle className="w-4 h-4" />
@@ -877,7 +973,7 @@ const ChapterReader = () => {
               {showChapterList && (
                 <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }} exit={{ opacity: 0, height: 0 }} className="overflow-hidden border-t border-border/50">
                   <div className="container mx-auto px-4 py-3 max-h-72 overflow-y-auto scrollbar-hide">
-                    {isFallbackChapterListLoading ? (
+                    {isFallbackChapterListLoading && chapters.length === 0 ? (
                       <div className="py-3 flex items-center justify-center gap-2 text-xs text-muted-foreground">
                         <Loader2 className="w-3.5 h-3.5 animate-spin" />
                         Đang tải danh sách chương...
@@ -915,7 +1011,7 @@ const ChapterReader = () => {
                                 title={getReaderChapterSourceLabel(ch)}
                                 className={`px-2 py-1.5 rounded text-xs font-bold transition-all ${chapterIdMatches(ch.id, [currentChapterId, id, normalizedChapterId]) ? 'bg-primary text-primary-foreground' : 'bg-secondary/40 text-muted-foreground hover:text-foreground hover:bg-secondary'}`}
                               >
-                                {formatChapterNumber(ch.number)}
+                                {ch.number < 0 && ch.title ? ch.title : formatChapterNumber(ch.number)}
                               </button>
                             ))}
                           </div>
@@ -1000,9 +1096,12 @@ const ChapterReader = () => {
                 )}
               </div>
 
-              <div ref={commentRef} className="max-w-3xl mx-auto mt-12 text-left">
+              <div ref={commentRef} className="max-w-3xl mx-auto mt-12 scroll-mt-16 text-left">
                 <CommentSection
-                  mangaSlug={safeMangaSlug}
+                  key={library?.token}
+                  privateBook={library?.book}
+                  mangaSlug={library ? 'dcn-' + library.book : safeMangaSlug}
+                  chapterId={library?.token}
                   postChapterId={id}
                   chapterLabel={chapterFallbackLabel}
                 />
@@ -1017,13 +1116,14 @@ const ChapterReader = () => {
 
       {/* Comment sidebar */}
       <AnimatePresence>
-        {showComments && !isMobile && (
+        {showComments && (
           <motion.div
             initial={{ width: 0, opacity: 0 }}
             animate={{ width: '35%', opacity: 1 }}
             exit={{ width: 0, opacity: 0 }}
             transition={{ duration: 0.3 }}
-            className="h-screen sticky top-0 bg-card border-l border-border overflow-y-auto overflow-x-hidden shrink-0 max-w-[35vw]"
+            className={isMobile ? 'fixed inset-0 z-[80] !w-full h-dvh bg-card overflow-y-auto' :
+              'h-screen sticky top-0 bg-card border-l border-border overflow-y-auto overflow-x-hidden shrink-0 max-w-[35vw]'}
             onClick={e => e.stopPropagation()}
             onDoubleClick={e => e.stopPropagation()}
           >
@@ -1033,7 +1133,10 @@ const ChapterReader = () => {
                 <button onClick={() => setShowComments(false)} className="p-2 rounded-lg hover:bg-secondary transition-colors text-sm font-bold text-muted-foreground">✕</button>
               </div>
               <CommentSection
-                mangaSlug={safeMangaSlug}
+                key={library?.token}
+                privateBook={library?.book}
+                mangaSlug={library ? 'dcn-' + library.book : safeMangaSlug}
+                chapterId={library?.token}
                 postChapterId={id}
                 chapterLabel={chapterFallbackLabel}
               />
@@ -1061,7 +1164,7 @@ const ChapterReader = () => {
                   <span className="text-[10px] text-muted-foreground font-bold w-4">{store.pageDirection === 'rtl' ? 1 : totalPages}</span>
                 </div>
               ) : (
-                <span className="text-xs font-bold text-muted-foreground">Ch. {chapterNumberLabel} / {chapters.length || '?'}</span>
+                <span className="text-xs font-bold text-muted-foreground truncate">{currentLabel}{chapters.length > 0 && ` / ${chapters.length}`}</span>
               )}
               {nextChapter ? (
                 <button onClick={() => navigateChapter(nextChapter)} className="flex items-center gap-1 text-sm font-bold text-muted-foreground hover:text-primary transition-colors shrink-0">

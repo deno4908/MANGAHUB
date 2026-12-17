@@ -11,6 +11,8 @@ import { getMangaDetailPath, getMangaSource } from '@/lib/mangaLinks';
 import OptimizedImage from '@/components/ui/OptimizedImage';
 import { useCallback, useEffect, useRef, type TouchEvent } from 'react';
 import { useCardMetadata } from '@/hooks/useCardMetadata';
+import { useLibraryCard } from '@/hooks/useLibraryCard';
+import { libraryDetailOptions, libraryPath, useLibraryOwner } from '@/hooks/usePrivateLibrary';
 import { useCardChapter } from '@/hooks/useCardChapter';
 
 interface MangaCardProps {
@@ -167,26 +169,42 @@ function pickLatestChapter(chapters: Manga['chapters']): Manga['chapters'][numbe
   })[0];
 }
 
-const MangaCard = ({ manga: originalManga, index = 0, variant = 'default', animateEntrance = true }: MangaCardProps) => {
-  const manga = useCardChapter(useCardMetadata(originalManga));
+function PublicCard(props: MangaCardProps) {
+  const manga = useCardChapter(useCardMetadata(props.manga));
+  return <CardView {...props} manga={manga} />;
+}
+
+function PrivateCard(props: MangaCardProps) {
+  const owner = useLibraryOwner();
+  const { ref, card } = useLibraryCard(owner, props.manga);
+  return owner ? <div className="h-full" ref={ref}><CardView {...props} manga={card} owner={owner} /></div> : null;
+}
+
+function MangaCard(props: MangaCardProps) {
+  return props.manga.source === 'damconuong' ? <PrivateCard {...props} /> : <PublicCard {...props} />;
+}
+
+const CardView = ({ manga, owner, index = 0, variant = 'default', animateEntrance = true }: MangaCardProps & { owner?: string }) => {
+  const displayTags = owner && manga.libraryCardTags?.length
+    ? [...new Set([...manga.genres, ...manga.libraryCardTags])] : manga.genres;
   const lastChapter = manga.releaseChapter || pickLatestChapter(manga.chapters);
   const chapterTime = manga.chapterAvailability ? '' : chapterTimeLabel(lastChapter);
   const queryClient = useQueryClient();
   const isMangaDexItem = getMangaSource(manga.id, manga.source) === 'mangadex';
-  const isOTruyenItem = !isMangaDexItem && manga.source !== 'uploaded';
+  const isOTruyenItem = !owner && !isMangaDexItem && manga.source !== 'uploaded';
   const chapterLabel = manga.chapterAvailability === 'unavailable' ? 'Chưa tìm thấy trên QQ'
     : manga.chapterAvailability === 'empty' ? (isMangaDexItem ? 'Chưa có chương tiếng Việt' : 'Chưa có chương')
     : chapterDisplay(lastChapter, manga.status, isMangaDexItem);
   const chapterMetaLabel = chapterTime ? `${chapterLabel} - ${chapterTime}` : chapterLabel;
   const safeCoverFallback = String(manga.coverProxy || '').trim() || DEFAULT_CARD_COVER_FALLBACK;
-  const mangaDexCover = resolveSavedMangaCover(manga.id, manga.cover, manga.coverProxy, 256);
+  const mangaDexCover = owner ? { primary: manga.cover, fallback: safeCoverFallback } : resolveSavedMangaCover(manga.id, manga.cover, manga.coverProxy, 256);
   const coverSrc = isMangaDexItem || isOTruyenItem ? mangaDexCover.primary : manga.cover;
   const coverFallbackSrc = isMangaDexItem || isOTruyenItem ? mangaDexCover.fallback : safeCoverFallback;
   const coverFallbackDelayMs = isMangaDexItem ? 8000 : isOTruyenItem ? 10_000 : undefined;
   const coverPriority = variant === 'horizontal' ? index < 3 : index < 4;
   const coverMaxRetries = isMangaDexItem || isOTruyenItem ? 2 : 1;
-  const detailLinkState = { previewManga: manga };
-  const detailPath = getMangaDetailPath(manga.id);
+  const detailLinkState = owner ? undefined : { previewManga: manga };
+  const detailPath = owner ? libraryPath(manga.id) : getMangaDetailPath(manga.id);
   const ratingLabel = manga.ratingPending ? '…' : Number(manga.rating).toFixed(1);
   const rawViewCount = Math.max(0, Math.floor(Number(manga.views) || 0));
   const localMangaDexViewCount = Math.max(
@@ -228,6 +246,17 @@ const MangaCard = ({ manga: originalManga, index = 0, variant = 'default', anima
   );
 
   const prefetchDetail = useCallback(() => {
+    if (owner) {
+      void import('@/pages/LibraryPage').catch(() => {});
+      const options = libraryDetailOptions(owner, manga.id.slice(4));
+      const cached = queryClient.getQueryData<Awaited<ReturnType<typeof mangaApi.libraryDetail>>>(options.queryKey);
+      const latest = manga.chapters[0]?.id;
+      if (cached && latest?.startsWith('dcn-p-') && !cached.chapters.some(ch => ch.token === latest)) {
+        void queryClient.invalidateQueries({ queryKey: options.queryKey, refetchType: 'none' });
+      }
+      void queryClient.prefetchQuery(options);
+      return;
+    }
     if (manga.externalUrl || isMangaDexItem) return;
     const detailLookupId = manga.slug || manga.id;
     const prefetchKey = mangaDetailQueryKey(detailLookupId);
@@ -241,7 +270,7 @@ const MangaCard = ({ manga: originalManga, index = 0, variant = 'default', anima
       staleTime: 2 * 60 * 1000,
       gcTime: 5 * 60 * 1000,
     });
-  }, [isMangaDexItem, manga.externalUrl, manga.id, manga.slug, queryClient]);
+  }, [owner, isMangaDexItem, manga.externalUrl, manga.id, manga.slug, queryClient, manga]);
 
   const prefetchTimer = useRef<ReturnType<typeof setTimeout>>();
   const touchIntent = useRef<{ x: number; y: number; moved: boolean }>();
@@ -411,7 +440,7 @@ const MangaCard = ({ manga: originalManga, index = 0, variant = 'default', anima
                 <p className="text-[10px] font-semibold text-primary mt-1">Bạn: {manga.myRating}★</p>
               )}
               <div className="flex flex-wrap gap-1 mt-auto pt-1.5 min-h-[24px]">
-                {manga.genres.slice(0, 2).map(g => (
+                {displayTags.slice(0, 2).map(g => (
                   <span key={g} className="px-1.5 py-0.5 rounded text-[8px] bg-muted text-muted-foreground font-medium uppercase tracking-wide">
                     {g}
                   </span>
@@ -455,7 +484,7 @@ const MangaCard = ({ manga: originalManga, index = 0, variant = 'default', anima
               <p className="text-[10px] font-semibold text-primary mt-1">Bạn: {manga.myRating}★</p>
             )}
             <div className="flex flex-wrap gap-1 mt-auto pt-1.5 min-h-[24px]">
-              {manga.genres.slice(0, 2).map(g => (
+              {displayTags.slice(0, 2).map(g => (
                 <span key={g} className="px-1.5 py-0.5 rounded text-[8px] bg-muted text-muted-foreground font-medium uppercase tracking-wide">
                   {g}
                 </span>

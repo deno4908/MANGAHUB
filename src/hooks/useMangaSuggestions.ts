@@ -7,20 +7,22 @@ import type { Manga } from '@/types/manga';
 type State = { items: Manga[]; loading: boolean; failed: boolean; settled: boolean };
 const empty: State = { items: [], loading: false, failed: false, settled: false };
 const keyOf = (text: string) => text.trim().toLocaleLowerCase();
-const sources = ['uploaded', 'truyenqq', 'mangadex'] as const;
+const publicSources = ['uploaded', 'truyenqq', 'mangadex'] as const;
 
 export function useMangaSuggestions(keyword: string, options: {
-  enabled?: boolean; showMature?: boolean; viewerKey?: string;
+  enabled?: boolean; showMature?: boolean; viewerKey?: string; library?: boolean;
 } = {}) {
   const { enabled = true, showMature = false, viewerKey = 'guest' } = options;
+  const library = Boolean(options.library && showMature);
   const [state, setState] = useState<State>(empty);
   const cache = useRef(new Map<string, { items: Manga[]; expires: number }>());
-  const owner = useRef({ viewerKey, showMature });
+  const owner = useRef({ viewerKey, showMature, library });
   const query = keyOf(keyword);
 
   useEffect(() => {
-    const sameOwner = owner.current.viewerKey === viewerKey && owner.current.showMature === showMature;
-    if (!sameOwner) { cache.current.clear(); owner.current = { viewerKey, showMature }; }
+    const sources = library ? [...publicSources, 'damconuong'] as const : publicSources;
+    const sameOwner = owner.current.library === library && owner.current.viewerKey === viewerKey && owner.current.showMature === showMature;
+    if (!sameOwner) { cache.current.clear(); owner.current = { viewerKey, showMature, library }; }
     if (!enabled || query.length < 2) { setState(empty); return; }
     const controller = new AbortController();
     let live = true, failures = 0;
@@ -49,7 +51,9 @@ export function useMangaSuggestions(keyword: string, options: {
       for (const { source, index } of missing) {
         void (async () => {
           try {
-            const payload = await mangaApi.searchSuggestions(query, source, { showMature, signal: controller.signal });
+            const payload = source === 'damconuong'
+              ? await mangaApi.libraryPreview(query, controller.signal)
+              : await mangaApi.searchSuggestions(query, source, { showMature, signal: controller.signal });
             if (!live) return;
             results[index] = (payload?.data?.items || []).map(adaptMangaItem)
               .filter((item: Manga) => showMature || !isMatureManga(item));
@@ -63,7 +67,7 @@ export function useMangaSuggestions(keyword: string, options: {
       }
     }, 120);
     return () => { live = false; window.clearTimeout(timer); controller.abort(); };
-  }, [query, enabled, showMature, viewerKey]);
+  }, [query, enabled, showMature, viewerKey, library]);
 
-  return state;
+  return owner.current.library === library && owner.current.viewerKey === viewerKey ? state : empty;
 }

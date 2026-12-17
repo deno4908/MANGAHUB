@@ -1,4 +1,5 @@
-import { useHistory } from '@/hooks/useApi';
+import { historyLink, usePersonalHistory } from '@/hooks/usePersonalHistory';
+import { removeLibraryHistory } from '@/hooks/usePrivateLibrary';
 import { historyApi } from '@/lib/api';
 import { Link } from 'react-router-dom';
 import { motion } from 'framer-motion';
@@ -6,17 +7,22 @@ import { History as HistoryIcon, Trash2, X, Loader2 } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
 import OptimizedImage from '@/components/ui/OptimizedImage';
 import { toast } from 'sonner';
-import { getSavedMangaDetailPath } from '@/lib/savedManga';
 import { useReaderStore } from '@/store/readerStore';
 import { useUserStore } from '@/store/userStore';
 import { removeReadingHistoryCache } from '@/lib/readingHistory';
 
 const HistoryPage = () => {
-  const { data: history = [], isLoading } = useHistory();
+  const { history, owner, isLoading, library: privateHistory } = usePersonalHistory();
   const qc = useQueryClient();
   const viewer = useUserStore(s => s.user?.id);
 
-  const handleRemove = async (slug: string) => {
+  const removePrivate = (book: string) => removeLibraryHistory(qc, owner, book);
+  const handleRemove = async (slug: string, privateBook?: string) => {
+    if (owner && privateBook) {
+      try { await removePrivate(privateBook); toast.success('Đã xoá khỏi lịch sử'); }
+      catch { toast.error('Không thể xoá lịch sử. Vui lòng thử lại.'); }
+      return;
+    }
     const snapshots = qc.getQueriesData<any[]>({ queryKey: ['history'] });
     qc.setQueriesData({ queryKey: ['history'] }, (old: any) => {
       if (!Array.isArray(old)) return old;
@@ -45,6 +51,7 @@ const HistoryPage = () => {
     });
 
     try {
+      if (owner) await removePrivate('*');
       await historyApi.clear();
       if (viewer) useReaderStore.getState().removeProgress(viewer);
       if (viewer) removeReadingHistoryCache(qc, viewer);
@@ -57,7 +64,7 @@ const HistoryPage = () => {
     }
   };
 
-  if (isLoading) {
+  if (isLoading && !history.length) {
     return (
       <div className="container mx-auto px-4 py-20 flex justify-center">
         <Loader2 className="w-8 h-8 animate-spin text-primary" />
@@ -81,7 +88,8 @@ const HistoryPage = () => {
         )}
       </div>
 
-      {history.length === 0 ? (
+      {owner && privateHistory.isError && <button className="text-primary text-sm" onClick={() => void privateHistory.refetch()}>Thử tải lại lịch sử DCN</button>}
+      {history.length === 0 && owner && privateHistory.isPending ? null : history.length === 0 ? (
         <div className="text-center py-20">
           <HistoryIcon className="w-10 h-10 text-muted-foreground/30 mx-auto mb-3" />
           <p className="text-muted-foreground font-medium">Chưa đọc truyện nào.</p>
@@ -97,11 +105,11 @@ const HistoryPage = () => {
               transition={{ delay: Math.min(i, 5) * 0.03 }}
               className="flex items-center gap-3 p-3 rounded-xl bg-card border border-border/50 hover:border-primary/20 transition-all group"
             >
-              <Link to={getSavedMangaDetailPath(item)} className="shrink-0">
+              <Link to={historyLink(item)} className="shrink-0">
                 <OptimizedImage src={item.manga_thumb || ''} fallbackSrc={item.manga_thumb_fallback || undefined} alt="" priority={i < 4} className="w-12 h-16 rounded-lg object-cover border border-border" />
               </Link>
               <div className="flex-1 min-w-0">
-                <Link to={getSavedMangaDetailPath(item)} className="text-sm font-bold line-clamp-1 hover:text-primary transition-colors">
+                <Link to={historyLink(item)} className="text-sm font-bold line-clamp-1 hover:text-primary transition-colors">
                   {item.manga_title}
                 </Link>
                 <p className="text-[11px] text-muted-foreground mt-0.5">
@@ -110,7 +118,7 @@ const HistoryPage = () => {
                 <p className="text-[10px] text-muted-foreground">{timeAgoVi(item.read_at || item.last_read_at || item.created_at)}</p>
               </div>
               <button
-                onClick={() => handleRemove(item.manga_slug)}
+                onClick={() => handleRemove(item.manga_slug, item.privateBook)}
                 className="p-1.5 rounded-lg opacity-0 group-hover:opacity-100 hover:bg-destructive/10 transition-all"
               >
                 <X className="w-3.5 h-3.5 text-muted-foreground hover:text-destructive" />

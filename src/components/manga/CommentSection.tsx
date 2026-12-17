@@ -3,7 +3,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { ThumbsUp, Reply, User, MessageCircle, Send, Smile, ChevronDown, ChevronUp, Zap, Flame, Heart, Star, MoreHorizontal, Flag, Shield, Upload, Crown, Sparkles, Trash2, Edit3 } from 'lucide-react';
 import { useState, useEffect, useRef } from 'react';
 import { Link } from 'react-router-dom';
-import { commentApi, reportApi } from '@/lib/api';
+import { commentApi as publicCommentApi, libraryCommentApi, reportApi } from '@/lib/api';
 import { useUserStore } from '@/store/userStore';
 import {
   getNameEffectClass,
@@ -68,7 +68,7 @@ const mapApiComment = (c: any): Comment => ({
   replies: (c.replies || []).map((r: any) => mapApiComment(r)),
 });
 
-const CommentItem = ({ comment, depth = 0, mangaSlug, chapterId, postChapterId, getChapterLabel, onReplyPosted, onCommentDeleted, onCommentUpdated }: { comment: Comment; depth?: number; mangaSlug?: string; chapterId?: string; postChapterId?: string; getChapterLabel?: (comment: Comment) => string | null; onReplyPosted?: (reply: Comment, parentId: string) => void; onCommentDeleted?: (commentId: string) => void; onCommentUpdated?: (commentId: string, newContent: string) => void }) => {
+const CommentItem = ({ privateBook, comment, depth = 0, mangaSlug, chapterId, postChapterId, getChapterLabel, onReplyPosted, onCommentDeleted, onCommentUpdated }: { privateBook?: string; comment: Comment; depth?: number; mangaSlug?: string; chapterId?: string; postChapterId?: string; getChapterLabel?: (comment: Comment) => string | null; onReplyPosted?: (reply: Comment, parentId: string) => void; onCommentDeleted?: (commentId: string) => void; onCommentUpdated?: (commentId: string, newContent: string) => void }) => {
   const [liked, setLiked] = useState(comment.isLiked ?? false);
   const [likeCount, setLikeCount] = useState(comment.likes);
   const [showReplies, setShowReplies] = useState(true);
@@ -90,6 +90,7 @@ const CommentItem = ({ comment, depth = 0, mangaSlug, chapterId, postChapterId, 
   const replyImageInputRef = useRef<HTMLInputElement>(null);
   const user = useUserStore(s => s.user);
   const isLoggedIn = useUserStore(s => s.isLoggedIn);
+  const commentApi = privateBook ? libraryCommentApi(privateBook) : publicCommentApi;
   const canDelete = !!user && user.id === comment.userId;
   const chapterLabel = getChapterLabel?.(comment);
   const profileTarget = String(comment.profileUsername || comment.userId || '').trim();
@@ -514,7 +515,7 @@ const CommentItem = ({ comment, depth = 0, mangaSlug, chapterId, postChapterId, 
                   </button>
                 )}
 
-                {!canDelete && (
+                {!privateBook && !canDelete && (
                   <button
                     onClick={() => {
                       setShowDeleteConfirm(false);
@@ -570,7 +571,7 @@ const CommentItem = ({ comment, depth = 0, mangaSlug, chapterId, postChapterId, 
 
             {/* Report modal */}
             <AnimatePresence>
-              {showReportMenu && !canDelete && (
+              {!privateBook && showReportMenu && !canDelete && (
                 <motion.div
                   initial={{ opacity: 0 }}
                   animate={{ opacity: 1 }}
@@ -784,6 +785,7 @@ const CommentItem = ({ comment, depth = 0, mangaSlug, chapterId, postChapterId, 
             key={r.id}
             comment={r}
             depth={depth + 1}
+            privateBook={privateBook}
             mangaSlug={mangaSlug}
             chapterId={chapterId}
             postChapterId={postChapterId}
@@ -798,7 +800,7 @@ const CommentItem = ({ comment, depth = 0, mangaSlug, chapterId, postChapterId, 
   );
 };
 
-const CommentSection = ({ mangaSlug, chapterId, postChapterId, chapterLabel, chapterMap }: { mangaSlug?: string; chapterId?: string; postChapterId?: string; chapterLabel?: string; chapterMap?: Record<string, string> } = {}) => {
+const CommentSection = ({ privateBook, mangaSlug, chapterId, postChapterId, chapterLabel, chapterMap }: { privateBook?: string; mangaSlug?: string; chapterId?: string; postChapterId?: string; chapterLabel?: string; chapterMap?: Record<string, string> } = {}) => {
   const [commentText, setCommentText] = useState('');
   const [activeTab, setActiveTab] = useState<'hot' | 'new'>('hot');
   const [comments, setComments] = useState<Comment[]>([]);
@@ -815,13 +817,13 @@ const CommentSection = ({ mangaSlug, chapterId, postChapterId, chapterLabel, cha
   const commentImageInputRef = useRef<HTMLInputElement>(null);
   const user = useUserStore(s => s.user);
   const isLoggedIn = useUserStore(s => s.isLoggedIn);
+  const commentApi = privateBook ? libraryCommentApi(privateBook) : publicCommentApi;
 
   const resolveChapterLabel = (c: Comment): string | null => {
     if (chapterId && chapterLabel) return chapterLabel;
     if (c.chapterLabel) return c.chapterLabel;
     if (c.chapterId && chapterMap && chapterMap[c.chapterId]) return chapterMap[c.chapterId];
     // Don't show raw IDs — only show chapter label if it can be properly resolved
-    return null;
     return null;
   };
 
@@ -1111,7 +1113,8 @@ const CommentSection = ({ mangaSlug, chapterId, postChapterId, chapterLabel, cha
             >
               <CommentItem
                 comment={c}
-                mangaSlug={mangaSlug}
+                privateBook={privateBook}
+            mangaSlug={mangaSlug}
                 chapterId={chapterId}
                 postChapterId={postChapterId}
                 getChapterLabel={resolveChapterLabel}

@@ -1,4 +1,5 @@
-import { useQueryClient } from '@tanstack/react-query';
+import { useLibraryOwner } from '@/hooks/usePrivateLibrary';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCategories } from '@/hooks/useApi';
 import { useMangaStore } from '@/store/mangaStore';
 import { mangaApi } from '@/lib/api';
@@ -86,7 +87,14 @@ const FilterPanel = () => {
   const [searchParams] = useSearchParams();
   const isMangaDexSource = searchParams.get('source') === 'mangadex';
   const isAllSources = !isMangaDexSource && searchParams.get('source') !== 'truyenqq';
-  const { data: categories = [] } = useCategories(isAllSources ? 'all' : isMangaDexSource ? 'mangadex' : 'truyenqq');
+  const owner = useLibraryOwner();
+  const isLibrary = Boolean(owner) && searchParams.get('source') === 'damconuong';
+  const { data: publicCategories = [] } = useCategories(isAllSources ? 'all' : isMangaDexSource ? 'mangadex' : 'truyenqq', !isLibrary);
+  const genres = useQuery({
+    queryKey: ['private-library', owner, 'genres'], enabled: isLibrary,
+    queryFn: ({ signal }) => mangaApi.libraryGenres(signal), staleTime: 30 * 60_000, retry: 1,
+  });
+  const categories = isLibrary ? genres.data || [] : publicCategories;
 
   const prefetchGenre = (slug: string, pages: number[] = [1]) => {
     if (!slug || isAllSources) return;
@@ -101,6 +109,7 @@ const FilterPanel = () => {
   };
 
   const toggleGenre = (slug: string) => {
+    if (isLibrary) return setFilter('genres', filters.genres.includes(slug) ? [] : [slug]);
     const genres = filters.genres.includes(slug)
       ? filters.genres.filter(g => g !== slug)
       : [...filters.genres, slug];
@@ -177,6 +186,7 @@ const FilterPanel = () => {
       <div>
         <h4 className="text-xs font-bold mb-2 text-foreground/80 uppercase tracking-wider">Thể loại</h4>
         <div className="space-y-3">
+          {isLibrary && genres.isError && <button className="text-sm text-primary" onClick={() => genres.refetch()}>Tải lại thể loại</button>}
           {(isMangaDexSource ? MANGADEX_TAG_GROUPS : [{ group: 'all', label: '' }]).map(section => (
             <div key={section.group}>
               {section.label && <h5 className="mb-1.5 text-xs font-semibold text-muted-foreground">{section.label}</h5>}

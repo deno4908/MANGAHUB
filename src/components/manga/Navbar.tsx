@@ -5,10 +5,12 @@ import { Search, Menu, X, User, Home, Compass, History, Bell, Shuffle, Settings,
 import { useUserStore } from '@/store/userStore';
 import { mangaApi } from '@/lib/api';
 import { adaptMangaItem } from '@/lib/adapters';
+import { libraryPath, useLibraryNotifications, useLibraryOwner } from '@/hooks/usePrivateLibrary';
 import { useMangaSuggestions } from '@/hooks/useMangaSuggestions';
 import { useSettingsStore } from '@/store/settingsStore';
 import SuggestionCover from '@/components/manga/SuggestionCover';
 import SuggestionChapter from '@/components/manga/SuggestionChapter';
+import { notificationReaderState } from '@/lib/readerMetadata';
 import { getMangaDetailPath } from '@/lib/mangaLinks';
 import BrandLogo from '@/components/manga/BrandLogo';
 
@@ -39,11 +41,13 @@ const Navbar = ({ maintenanceMode = false }: NavbarProps) => {
   const notifRef = useRef<HTMLDivElement>(null);
   const location = useLocation();
   const navigate = useNavigate();
-  const { isLoggedIn, user, notifications, markNotificationRead, markAllNotificationsRead, logout } = useUserStore();
+  const { isLoggedIn, user, logout } = useUserStore();
+  const { notifications, markNotificationRead, markAllNotificationsRead } = useLibraryNotifications();
   const showMature = useSettingsStore(s => s.settings.privacy.showMatureContent);
+  const libraryOwner = useLibraryOwner();
   const search = useMangaSuggestions(searchQuery, { enabled: !maintenanceMode && !dismissedSearch,
-    showMature, viewerKey: isLoggedIn ? user?.id || 'restoring' : 'guest' });
-  const suggestions = search.items;
+    showMature, library: Boolean(libraryOwner), viewerKey: isLoggedIn ? user?.id || 'restoring' : 'guest' });
+  const suggestions = search.items.filter(m => m.source !== 'damconuong' || libraryOwner);
   const showSuggestions = suggestions.length > 0 || search.loading || search.settled;
   const searchMessage = search.loading ? 'Đang tìm truyện…'
     : search.failed ? 'Chưa tải được gợi ý. Vui lòng thử lại.' : 'Không tìm thấy truyện phù hợp.';
@@ -186,12 +190,12 @@ const Navbar = ({ maintenanceMode = false }: NavbarProps) => {
                 <motion.div initial={{ opacity: 0, y: -4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -4 }}
                   className="absolute top-full left-0 right-0 mt-1.5 bg-card rounded-lg border border-border p-1 shadow-elevated z-50">
                   {suggestions.map(m => (
-                    <Link key={m.id} to={getMangaDetailPath(m.id)} onClick={() => { setSearchQuery(''); clearSuggestions(); }}
+                    <Link key={m.id} to={m.source === 'damconuong' ? libraryPath(m.id) : getMangaDetailPath(m.id)} onClick={() => { setSearchQuery(''); clearSuggestions(); }}
                       className="flex items-center gap-3 px-3 py-2 rounded-md hover:bg-muted transition-colors">
                       <SuggestionCover manga={m} />
                       <div className="min-w-0">
                         <p className="text-sm font-semibold line-clamp-1">{m.title}</p>
-                        <p className="text-[10px] text-muted-foreground line-clamp-1">{compactAuthorText(m.author)} · <SuggestionChapter manga={m} /></p>
+                        <p className="text-[10px] text-muted-foreground line-clamp-1">{m.source === 'damconuong' ? m.chapters[0]?.title : <>{compactAuthorText(m.author)} · <SuggestionChapter manga={m} /></>}</p>
                       </div>
                     </Link>
                   ))}
@@ -228,7 +232,7 @@ const Navbar = ({ maintenanceMode = false }: NavbarProps) => {
               <>
                 {/* Notifications */}
                 <div ref={notifRef} className="relative">
-                  <button onClick={() => setShowNotifications(!showNotifications)} className="p-2 hover:bg-muted rounded-lg transition-colors relative">
+                  <button aria-label="Thông báo" aria-expanded={showNotifications} onClick={() => setShowNotifications(!showNotifications)} className="p-2 hover:bg-muted rounded-lg transition-colors relative">
                     <Bell className="w-4 h-4 text-muted-foreground" />
                     {unreadCount > 0 && (
                       <span className="absolute -top-0.5 -right-0.5 w-4 h-4 rounded-full bg-primary text-[9px] font-bold flex items-center justify-center text-primary-foreground">
@@ -246,7 +250,12 @@ const Navbar = ({ maintenanceMode = false }: NavbarProps) => {
                         </div>
                         <div className="max-h-80 overflow-y-auto">
                           {notifications.length > 0 ? notifications.map(n => (
-                            <button key={n.id} onClick={() => { markNotificationRead(n.id); if (n.chapterId) navigate(`/chapter/${n.chapterId}`); else if (n.mangaId) navigate(getMangaDetailPath(n.mangaId)); setShowNotifications(false); }}
+                            <button key={n.id} onClick={() => {
+                              if (!n.read) markNotificationRead(n.id);
+                              if (n.chapterId) navigate(`/chapter/${n.chapterId}`, { state: notificationReaderState(n) });
+                              else if (n.mangaId) navigate(getMangaDetailPath(n.mangaId));
+                              setShowNotifications(false);
+                            }}
                               className={`w-full text-left px-4 py-3 border-b border-border/50 last:border-0 hover:bg-muted transition-colors ${!n.read ? 'bg-primary/3' : ''}`}>
                               <p className="text-xs font-bold">{n.title}</p>
                               <p className="text-[11px] text-muted-foreground line-clamp-2 mt-0.5">{n.message}</p>
@@ -321,12 +330,12 @@ const Navbar = ({ maintenanceMode = false }: NavbarProps) => {
             {showSuggestions && (
               <div className="border-t border-border max-h-72 overflow-y-auto">
                 {suggestions.map(m => (
-                  <Link key={m.id} to={getMangaDetailPath(m.id)} onClick={() => { setSearchQuery(''); clearSuggestions(); setShowSearch(false); }}
+                  <Link key={m.id} to={m.source === 'damconuong' ? libraryPath(m.id) : getMangaDetailPath(m.id)} onClick={() => { setSearchQuery(''); clearSuggestions(); setShowSearch(false); }}
                     className="flex items-center gap-3 px-4 py-2.5 hover:bg-muted transition-colors">
                     <SuggestionCover manga={m} />
                     <div className="min-w-0">
                       <p className="text-sm font-semibold line-clamp-1">{m.title}</p>
-                      <p className="text-[10px] text-muted-foreground line-clamp-1">{compactAuthorText(m.author)} · <SuggestionChapter manga={m} /></p>
+                      <p className="text-[10px] text-muted-foreground line-clamp-1">{m.source === 'damconuong' ? m.chapters[0]?.title : <>{compactAuthorText(m.author)} · <SuggestionChapter manga={m} /></>}</p>
                     </div>
                   </Link>
                 ))}

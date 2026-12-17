@@ -277,7 +277,7 @@ def genre_groups(values):
     return [sorted(families.get(mapping.get(slug(value), slug(value)), {slug(value)})) for value in values]
 
 
-async def page(*, db, hidden, **options):
+async def page(*, db, hidden, catalog=None, **options):
     from fastapi_app.services import mangadex_service as mdx, truyenqq_service as qq
     await asyncio.to_thread(sync_mangadex)
     target = store()
@@ -291,7 +291,10 @@ async def page(*, db, hidden, **options):
     hidden_ids = {aliases[key][1] for key in hidden if key in aliases} | set(hidden)
     options['hidden'] = sorted(hidden_ids)
     options['genres'] = genre_groups(options.get('genres', []))
-    result = await asyncio.to_thread(target.page, **options)
+    if hasattr(catalog, "mixed_page"):
+        result = await catalog.mixed_page(target, options)
+    else:
+        result = await asyncio.to_thread((catalog or target).page, **options)
     visible_mdx = [card['id'] for card in result['items'] if card.get('raw', {}).get('relationships') is not None]
     # Reuse the current thumbnail references so warm mixed cards take exactly
     # the existing image path. No additional metadata/source request is made.
@@ -299,7 +302,9 @@ async def page(*, db, hidden, **options):
         [f'mangadex:cover-url:v2:{mid}{suffix}' for mid in visible_mdx for suffix in ('', ':stale')]) if visible_mdx else {}
     items, hints = [], {}
     for card in result['items']:
-        if card.get('raw', {}).get('relationships') is not None:
+        if card.get('source') == 'damconuong' and catalog is not None:
+            item = card['raw']
+        elif card.get('raw', {}).get('relationships') is not None:
             row = card['raw']
             from fastapi_app.services.mangadex_release_index import manga_relation, release_order
             attrs = manga_relation(row).get('attributes') or {}

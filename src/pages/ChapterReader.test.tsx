@@ -3,8 +3,10 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { MemoryRouter, Routes, Route, useLocation } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import ChapterReader from './ChapterReader';
+import { useReaderStore } from '@/store/readerStore';
 import { mangaApi } from '@/lib/api';
-import { writeReaderMetaToStorage } from '@/lib/readerMetadata';
+import { notificationReaderState, writeReaderMetaToStorage } from '@/lib/readerMetadata';
+import type { Notification } from '@/types/manga';
 import * as imageCache from '@/lib/coverCache';
 
 const chapter = vi.hoisted(() => ({ result: {} as any, retry: vi.fn() }));
@@ -12,7 +14,7 @@ vi.mock('@/hooks/useApi', () => ({ useChapter: () => chapter.result }));
 vi.mock('@/hooks/useReaderProgress', () => ({ useReaderProgress: vi.fn() }));
 vi.mock('@/store/userStore', () => ({ useUserStore: () => ({ user: { role: 'admin' }, isLoggedIn: true }) }));
 vi.mock('@/store/settingsStore', () => ({ useSettingsStore: (select: any) => select({ settings: { reader: { imageLoading: 'lazy' }, privacy: { silentViewTracking: true } } }) }));
-vi.mock('@/lib/api', () => ({ mangaApi: { getDetail: vi.fn(), getChapter: vi.fn() } }));
+vi.mock('@/lib/api', () => ({ mangaApi: { getDetail: vi.fn(), getChapter: vi.fn(), getMangaDexDetail: vi.fn() } }));
 vi.mock('@/components/reader/ReaderImage', () => ({ default: ({ index, onVisible }: any) => <button data-testid={`reader-image-${index}`} onClick={() => onVisible?.(index)}>Page</button> }));
 vi.mock('@/components/manga/CommentSection', () => ({ default: () => null }));
 vi.mock('@/components/reader/ReaderSettings', () => ({ default: () => null }));
@@ -23,7 +25,12 @@ const chapters = [0, 1, 2].map(number => ({ id: id(number), number, title: `Chư
 let client: QueryClient;
 const Location = () => <output data-testid="location">{useLocation().pathname}</output>;
 function open(number: number) {
-  render(<QueryClientProvider client={client}><MemoryRouter initialEntries={[`/chapter/${id(number)}`]}>
+  openReader(id(number));
+}
+function openReader(chapterId: string, notification?: Notification) {
+  render(<QueryClientProvider client={client}><MemoryRouter initialEntries={[{
+    pathname: '/chapter/' + chapterId, state: notificationReaderState(notification),
+  }]}>
     <Location /><Routes><Route path="/chapter/:id" element={<ChapterReader />} /></Routes>
   </MemoryRouter></QueryClientProvider>);
 }
@@ -38,7 +45,81 @@ beforeEach(() => {
     slug, name: 'Reader comic', source: 'truyenqq', chapters: [{ server_name: 'TruyenQQ', server_data: chapters.map(ch => ({ chapter_name: String(ch.number), chapter_api_data: `/api/manga/chapter/${ch.id}` })) }],
   } } });
 });
-afterEach(() => { cleanup(); client.clear(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+const mangaId = 'b1111111-1111-4111-8111-111111111111';
+const first = 'b2222222-2222-4222-8222-222222222222';
+const second = 'b3333333-3333-4333-8333-333333333333';
+const third = 'b4444444-4444-4444-8444-444444444444';
+const release: Notification = {
+  id:'n', type:'new_chapter', title:'Chương mới: Test series', message:'Chương 3.5 đã được cập nhật!',
+  mangaId:'mangadex:' + mangaId, chapterId:third, read:false, createdAt:'2026-12-10T10:00:00Z',
+};
+it('opens a MangaDex notification on a cold device, even before the new chapter reaches detail', async () => {
+  const detail = vi.mocked(mangaApi.getMangaDexDetail).mockReset().mockResolvedValue({manga:{
+    chapters:[{id:first, chapter:'1'},{id:second, chapter:'2'}],
+  }});
+  openReader(third, release);
+  expect(screen.getAllByText(/^Ch\. 3,5/).length).toBeGreaterThan(0);
+  expect(screen.getByText('Test series')).toBeInTheDocument();
+  const prev = await screen.findByRole('button', {name:'Chương trước'});
+  expect(detail).toHaveBeenCalledWith(mangaId,'all','vi',expect.anything());
+  expect(detail).toHaveBeenCalledTimes(1);
+  expect(mangaApi.getDetail).not.toHaveBeenCalled();
+  fireEvent.click(prev);
+  expect(screen.getByTestId('location')).toHaveTextContent('/chapter/' + second);
+});
+
+it('keeps older chapters usable from storage while a new MangaDex release refreshes', async () => {
+  writeReaderMetaToStorage([second], {mangaId, mangaSlug:mangaId,
+    chapters:[{id:first,number:1,title:'One'},{id:second,number:2,title:'Two'}]});
+  vi.mocked(mangaApi.getMangaDexDetail).mockReset().mockImplementation(() => new Promise(() => {}));
+  openReader(third, release);
+  expect(screen.getByRole('button',{name:'Chương trước'})).toBeInTheDocument();
+  expect(screen.queryByText(/Ch\. \?/)).not.toBeInTheDocument();
+});
+
+it('allows previous chapters across translation groups when opening a new release', async () => {
+  vi.mocked(mangaApi.getMangaDexDetail).mockReset().mockResolvedValue({manga:{
+    chapters:[{id:second,chapter:'2',group:'Team A'},{id:third,chapter:'3.5',group:'Team B'}],
+  }});
+  openReader(third, release);
+  fireEvent.click(await screen.findByRole('button',{name:'Chương trước'}));
+  expect(screen.getByTestId('location')).toHaveTextContent('/chapter/' + second);
+});
+
+it('keeps a real QQ release linked to the canonical comic even on an old follow slug', async () => {
+  openReader(id(3), {...release, mangaId:'old-title', chapterId:id(3)});
+  fireEvent.click(await screen.findByRole('button',{name:'Chương trước'}));
+  expect(mangaApi.getDetail).toHaveBeenCalledWith(slug, expect.any(AbortSignal));
+  expect(screen.getByTestId('location')).toHaveTextContent('/chapter/' + id(2));
+});
+const initialReader = useReaderStore.getState();
+afterEach(() => { cleanup(); client.clear(); useReaderStore.setState(initialReader); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+it.each(['vertical', 'webtoon'] as const)('anchors mobile %s comments across late image loads until the reader takes over', async mode => {
+  vi.stubGlobal('innerWidth', 390);
+  useReaderStore.setState({ mode, showControls:true });
+  open(1);
+  const target = document.querySelector('.scroll-mt-16') as HTMLElement;
+  const jump = vi.fn();
+  target.scrollIntoView = jump;
+  fireEvent.click(screen.getByRole('button', { name:'Bình luận' }));
+  expect(jump).toHaveBeenCalledWith({ block:'start', behavior:'instant' });
+  const page = screen.getByTestId('reader-image-0');
+  fireEvent.load(page);
+  await waitFor(() => expect(jump.mock.calls.length).toBeGreaterThan(1));
+  fireEvent.touchStart(window);
+  jump.mockClear();
+  fireEvent.load(page);
+  await act(async () => { await new Promise<void>(resolve => requestAnimationFrame(() => resolve())); });
+  expect(jump).not.toHaveBeenCalled();
+  const input = document.createElement('textarea');
+  target.appendChild(input);
+  fireEvent.keyDown(input, { key:'c' });
+  expect(jump).not.toHaveBeenCalled();
+  fireEvent.keyDown(window, { key:'c' });
+  expect(jump).toHaveBeenCalledTimes(1);
+});
 
 it.each([false, true])('preloads at most the first next-chapter image and respects saveData=%s', async saveData => {
   const previousConnection = Object.getOwnPropertyDescriptor(navigator, 'connection');

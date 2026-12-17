@@ -1727,9 +1727,10 @@ const SingleSourceBrowseManga = () => {
 
     const nextParams = new URLSearchParams(searchParams);
     nextParams.set('source', nextSource);
-    applyBrowseFiltersToSearchParams(nextParams, nextSource === 'all' ? 'truyenqq' : nextSource, filters);
-    const rememberedPage = nextSource === 'all' ? 1 : getRememberedBrowsePage(buildBrowsePageMemoryKey(nextSource, filters));
-    if (nextSource === 'all' && filters.search) nextParams.set('q', filters.search);
+    const combined = nextSource === 'all' || nextSource === 'damconuong';
+    applyBrowseFiltersToSearchParams(nextParams, combined ? 'truyenqq' : nextSource, filters);
+    const rememberedPage = combined ? 1 : getRememberedBrowsePage(buildBrowsePageMemoryKey(nextSource, filters));
+    if (combined && filters.search) nextParams.set('q', filters.search);
     if (rememberedPage > 1) {
       nextParams.set('page', String(rememberedPage));
     } else {

@@ -45,7 +45,8 @@ export function bootstrapOriginRoute(value: string, options: RequestInit) {
       (/^\/api\/(?:bookmarks\/(?:follows\/)?check|history\/manga|comments\/manga|uploads\/published)\/[a-zA-Z0-9._-]+$/.test(url.pathname) ||
        /^\/api\/ratings\/manga\/[a-zA-Z0-9._-]+(?:\/me)?$/.test(url.pathname));
     const libraryRead = url.origin === 'https://api.mangahub.art' &&
-      ['/api/bookmarks/', '/api/bookmarks/follows', '/api/history/'].includes(url.pathname);
+      (['/api/bookmarks/', '/api/bookmarks/follows', '/api/history/'].includes(url.pathname) ||
+       /^\/api\/admin\/library\/(?:preview|browse|genres|preferences|(?:detail|chapter)\/[a-zA-Z0-9_-]+)$/.test(url.pathname));
     const otherCatalogRead = url.origin === 'https://api.mangahub.art' &&
       ['/api/manga/browse-all', '/api/manga/featured', '/api/manga/trending'].includes(url.pathname);
     if (url.username || url.password || !(

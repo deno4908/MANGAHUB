@@ -548,10 +548,10 @@ export function useChapter(chapterId: string | undefined) {
   return useQuery(chapterQueryOptions(chapterId));
 }
 
-export function useSearch(keyword: string, page = 1, enabled = true, genres: string[] = []) {
+export function useSearch(keyword: string, page = 1, enabled = true, genres: string[] = [], limit = 24) {
   const normalizedKeyword = keyword.trim();
   const showMature = useSettingsStore(s => s.settings.privacy.showMatureContent);
-  const options = searchPageOptions(normalizedKeyword, page, genres, showMature);
+  const options = searchPageOptions(normalizedKeyword, page, genres, showMature, limit);
   return useQuery({
     ...options,
     enabled: enabled && normalizedKeyword.length > 0,
@@ -560,9 +560,10 @@ export function useSearch(keyword: string, page = 1, enabled = true, genres: str
   });
 }
 
-export function useCategories(source: 'all' | 'mangadex' | 'truyenqq' = 'all') {
+export function useCategories(source: 'all' | 'mangadex' | 'truyenqq' = 'all', enabled = true) {
   const showMature = useSettingsStore(s => s.settings.privacy.showMatureContent);
   return useQuery({
+    enabled,
     queryKey: ["manga", "categories", 'native-v2', source === 'mangadex' ? 'mangadex' : 'truyenqq'],
     initialData: source === 'mangadex' ? MANGADEX_TAGS : undefined,
     queryFn: async () => {

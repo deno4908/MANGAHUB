@@ -1,6 +1,7 @@
 import { useState, useMemo, useEffect, useCallback, useRef } from "react";
 import { useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useLibraryOwner } from '@/hooks/usePrivateLibrary';
 import { searchPageOptions } from '@/lib/searchQuery';
 import { warmCovers } from '@/lib/coverCache';
 import { resolveSavedMangaCover } from '@/lib/savedManga';
@@ -87,11 +88,21 @@ const SearchPage = () => {
   };
 
   const trimmedDebouncedQuery = debouncedQuery.trim();
+  const owner = useLibraryOwner();
+  const includeLibrary = Boolean(owner && trimmedDebouncedQuery && !selectedGenres.length);
+  const publicLimit = includeLibrary ? 18 : 24;
+  const privateSearch = useQuery({
+    queryKey: ['private-library', owner, 'search', trimmedDebouncedQuery, page],
+    enabled: includeLibrary,
+    queryFn: async ({ signal }) => adaptListData(await mangaApi.librarySearch(trimmedDebouncedQuery, page, signal)),
+    staleTime: 60_000, retry: false,
+  });
+  const privateResults = includeLibrary ? privateSearch.data : undefined;
   const serverSearchPage = page;
   const { data: homepageData } = useHomepage(!trimmedDebouncedQuery && selectedGenres.length === 0);
   const { data: categories = [] } = useCategories();
   const selectedSlugs = selectedGenres.map(name => categories.find(cat => cat.name === name)?.slug || toSlug(name));
-  const combinedQuery = useSearch(trimmedDebouncedQuery, page, true, selectedSlugs);
+  const combinedQuery = useSearch(trimmedDebouncedQuery, page, true, selectedSlugs, publicLimit);
   const filteredQuery = useQuery({
     queryKey: ["search", "filtered-v2", trimmedDebouncedQuery, selectedSlugs, page, showMatureContent],
     enabled: selectedGenres.length > 0 && !trimmedDebouncedQuery,
@@ -115,23 +126,23 @@ const SearchPage = () => {
   const isSearchFetching = activeQuery.isFetching;
   const isSearchPlaceholderData = activeQuery.isPlaceholderData;
   const genreKey = [...selectedSlugs].sort().join(',');
-  const totalPages = searchData?.totalPages || 1;
+  const totalPages = Math.max(searchData?.totalPages || 1, privateResults?.totalPages || 1);
   const canWarmSearch = !!trimmedDebouncedQuery && query.trim() === trimmedDebouncedQuery
     && !isSearchFetching && !isSearchPlaceholderData && searchData?.currentPage === page
-    && !combinedQuery.data?.unavailableSources.length;
+    && !combinedQuery.data?.unavailableSources.length && page < (searchData?.totalPages || 1);
   const prefetchSearchPage = useCallback((target: number) => {
     const connection = (navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
     if (!canWarmSearch || target === page || target < 1 || target > totalPages
         || document.visibilityState === 'hidden' || connection?.saveData || /(^|-)2g$/.test(connection?.effectiveType || '')) return;
     return queryClient.prefetchQuery(searchPageOptions(trimmedDebouncedQuery, target,
-      genreKey ? genreKey.split(',') : [], showMatureContent));
-  }, [canWarmSearch, page, totalPages, queryClient, trimmedDebouncedQuery, genreKey, showMatureContent]);
+      genreKey ? genreKey.split(',') : [], showMatureContent, publicLimit));
+  }, [canWarmSearch, page, totalPages, queryClient, trimmedDebouncedQuery, genreKey, showMatureContent, publicLimit]);
   useEffect(() => {
     if (!canWarmSearch || page >= totalPages) return;
     let live = true;
     let releaseCovers = () => {};
     const options = searchPageOptions(trimmedDebouncedQuery, page + 1,
-      genreKey ? genreKey.split(',') : [], showMatureContent);
+      genreKey ? genreKey.split(',') : [], showMatureContent, publicLimit);
     // Only the adjacent page; this does not recursively crawl later pages.
     const timer = window.setTimeout(() => {
       const request = prefetchSearchPage(page + 1);
@@ -149,7 +160,7 @@ const SearchPage = () => {
       // Give newly mounted cards a chance to acquire the same image bytes.
       queueMicrotask(releaseCovers);
     };
-  }, [canWarmSearch, page, totalPages, trimmedDebouncedQuery, genreKey, showMatureContent, prefetchSearchPage, queryClient]);
+  }, [canWarmSearch, page, totalPages, trimmedDebouncedQuery, genreKey, showMatureContent, prefetchSearchPage, queryClient, publicLimit]);
   const toggleGenre = (g: string) => {
     setPage(1);
     setSelectedGenres((prev) =>
@@ -164,12 +175,15 @@ const SearchPage = () => {
     if (!showMatureContent) {
       items = items.filter((m) => !isMatureManga(m));
     }
-    return items;
-  }, [debouncedQuery, searchData, homepageData, showMatureContent, selectedGenres]);
+    if (!privateResults?.items.length) return items;
+    const merged = items.slice(0, publicLimit);
+    privateResults.items.forEach((item, index) => merged.splice(index * 4 + 1, 0, item));
+    return dedupeManga(merged);
+  }, [debouncedQuery, searchData, homepageData, showMatureContent, selectedGenres, privateResults, publicLimit]);
   const results = allResults.slice(0, 24);
 
   const loadingState =
-    (isLoading && allResults.length === 0) ||
+    ((isLoading || (includeLibrary && privateSearch.isPending)) && allResults.length === 0) ||
     (
       Boolean(trimmedDebouncedQuery) &&
       isSearchFetching &&
@@ -240,7 +254,7 @@ const SearchPage = () => {
                 {debouncedQuery.trim() || selectedGenres.length > 0 ? (
                   <MangaPagination
                     currentPage={page}
-                    totalPages={searchData?.totalPages || 1}
+                    totalPages={totalPages}
                     onPageChange={setPage}
                     onPageIntent={prefetchSearchPage}
                   />
@@ -250,7 +264,7 @@ const SearchPage = () => {
               <div className="text-center py-20">
                 <SearchIcon className="w-10 h-10 text-muted-foreground/30 mx-auto mb-3" />
                 <p className="text-muted-foreground font-medium">
-                  {activeQuery.isError ? 'Chưa tải được kết quả. Vui lòng thử lại.' : 'Không tìm thấy truyện nào. Thử từ khoá khác nhé!'}
+                  {activeQuery.isError || (includeLibrary && privateSearch.isError) ? 'Chưa tải được kết quả. Vui lòng thử lại.' : 'Không tìm thấy truyện nào. Thử từ khoá khác nhé!'}
                 </p>
                 {activeQuery.isError && <button className="mt-3 px-4 py-2 rounded-lg bg-primary text-primary-foreground" onClick={() => void activeQuery.refetch()}>Thử lại</button>}
               </div>

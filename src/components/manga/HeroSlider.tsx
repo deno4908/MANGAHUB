@@ -5,6 +5,7 @@ import { ArrowRight, ChevronLeft, ChevronRight, Star } from 'lucide-react';
 import { Manga } from '@/types/manga';
 import OptimizedImage from '@/components/ui/OptimizedImage';
 import { getMangaDetailPath, normalizeMangaDexId } from '@/lib/mangaLinks';
+import { libraryPath, libraryChapterPath } from '@/hooks/usePrivateLibrary';
 import { resolveSavedMangaCover } from '@/lib/savedManga';
 
 const DEFAULT_COVER_FALLBACK = '/no-cover.svg';
@@ -25,7 +26,8 @@ const HeroSlider = ({ manga }: { manga: Manga[] }) => {
 
   const mangaDexId = normalizeMangaDexId(m.id);
   const isMangaDexManga = !!mangaDexId;
-  const mangaDexCover = resolveSavedMangaCover(m.id, m.cover, m.coverProxy, 512);
+  const privateItem = m.source === 'damconuong';
+  const mangaDexCover = privateItem ? { primary: m.cover, fallback: undefined } : resolveSavedMangaCover(m.id, m.cover, m.coverProxy, 512);
   const heroCoverSrc = isMangaDexManga ? mangaDexCover.primary : m.cover;
   const heroCoverFallbackSrc = isMangaDexManga ? mangaDexCover.fallback
     : (String(m.coverProxy || '').trim() || DEFAULT_COVER_FALLBACK);
@@ -42,11 +44,18 @@ const HeroSlider = ({ manga }: { manga: Manga[] }) => {
   const validNumberChapters = chapterCandidates
     .filter((chapter) => Number.isFinite(Number(chapter.number)) && Number(chapter.number) >= 0)
     .sort((a, b) => Number(a.number) - Number(b.number));
-  const latestReadableChapter = validNumberChapters[validNumberChapters.length - 1] || null;
+  // The latest release can have a label without a readable chapter ID (e.g. a oneshot).
+  const latestRelease = m.releaseChapter || [...(m.chapters || [])].sort((a, b) =>
+    b.number - a.number || (Date.parse(b.uploadDate) || 0) - (Date.parse(a.uploadDate) || 0))[0];
+  const chapterLabel = latestRelease && latestRelease.number >= 0
+    ? `Chương ${latestRelease.number}`
+    : latestRelease?.title && /one[\s-]?shot/i.test(latestRelease.title) ? latestRelease.title : '';
   const startChapter = validNumberChapters[0] || null;
-  const detailPath = getMangaDetailPath(m.id);
-  const readNowTarget = startChapter ? `/chapter/${startChapter.id}` : detailPath;
-  const readNowState = startChapter
+  const detailPath = privateItem ? libraryPath(m.id) : getMangaDetailPath(m.id);
+  const readNowTarget = privateItem
+    ? startChapter?.id.startsWith('dcn-p-') ? libraryChapterPath(m.id.slice(4), startChapter.id) : detailPath
+    : startChapter ? `/chapter/${startChapter.id}` : detailPath;
+  const readNowState = !privateItem && startChapter
     ? {
         mangaSlug: m.slug || m.id,
         mangaId: m.id,
@@ -89,9 +98,9 @@ const HeroSlider = ({ manga }: { manga: Manga[] }) => {
             </div>
             <h2 className="ed-heading text-3xl md:text-5xl text-white mb-1 line-clamp-2 leading-[1.1]">{m.title}</h2>
             {m.altTitle && <p className="text-sm text-white/70 mb-2">{m.altTitle}</p>}
-            {latestReadableChapter && (
+            {chapterLabel && (
               <p className="text-xs text-white/80 font-semibold mb-2">
-                Chương {latestReadableChapter.number}
+                {chapterLabel}
               </p>
             )}
             <p className="text-sm text-white/80 line-clamp-2 mb-4 max-w-md">{m.description}</p>
@@ -109,7 +118,7 @@ const HeroSlider = ({ manga }: { manga: Manga[] }) => {
                 Đọc ngay <ArrowRight className="w-4 h-4" />
               </Link>
               <Link to={detailPath}
-                state={{ previewManga: m }}
+                state={privateItem ? undefined : { previewManga: m }}
                 className="px-5 py-2 rounded-lg bg-white/15 text-white font-bold text-sm hover:bg-white/25 transition-all border border-white/25">
                 Chi tiết
               </Link>

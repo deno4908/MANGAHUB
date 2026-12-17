@@ -1,8 +1,10 @@
+import { historyLink, usePersonalHistory } from '@/hooks/usePersonalHistory';
+import { removeLibraryHistory } from '@/hooks/usePrivateLibrary';
 import type { LucideIcon } from "lucide-react";
 import { useUserStore } from '@/store/userStore';
 import { useReaderStore } from '@/store/readerStore';
 import { removeReadingHistoryCache } from '@/lib/readingHistory';
-import { useBookmarks, useFollows, useHistory, useToggleFollow, useToggleBookmark } from '@/hooks/useApi';
+import { useBookmarks, useFollows, useToggleFollow, useToggleBookmark } from '@/hooks/useApi';
 import { historyApi, commentApi, mangaApi, ratingApi, userApi } from '@/lib/api';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import AvatarEditorModal from '@/components/manga/AvatarEditorModal';
@@ -237,7 +239,8 @@ const Profile = () => {
   const toggleBookmark = (slug: string) => {
     toggleBookmarkMutation.mutate({ slug, title: '', thumb: '', isBookmarked: true });
   };
-  const removeHistoryItem = async (slug: string) => {
+  const removeHistoryItem = async (slug: string, privateBook?: string) => {
+    if (privateBook) return removeLibraryHistory(qc, libraryOwner, privateBook);
     await historyApi.remove(slug);
     if (user?.id) {
       useReaderStore.getState().removeProgress(user.id, [slug]);
@@ -247,7 +250,9 @@ const Profile = () => {
   };
   const clearHistory = async () => {
     if (!confirm('Xoá tất cả lịch sử đọc?')) return;
+    if (libraryOwner) await removeLibraryHistory(qc, libraryOwner, '*');
     await historyApi.clear();
+    toast.success('Đã xoá lịch sử');
     if (user?.id) {
       useReaderStore.getState().removeProgress(user.id);
       removeReadingHistoryCache(qc, user.id);
@@ -322,7 +327,7 @@ const Profile = () => {
 
   const { data: followedManga = [] } = useFollows();
   const { data: bookmarkedManga = [] } = useBookmarks();
-  const { data: historyItems = [] } = useHistory();
+  const { history: historyItems, owner: libraryOwner, publicHistory } = usePersonalHistory();
   const { data: profileStatsPayload } = useQuery({
     queryKey: ['users', 'stats', 'profile', user?.id || 'anonymous'],
     queryFn: userApi.getStats,
@@ -395,11 +400,11 @@ const Profile = () => {
 
     followedManga.forEach(addTitle);
     bookmarkedManga.forEach(addTitle);
-    historyItems.forEach(addTitle);
+    publicHistory?.forEach(addTitle);
     profileComments.forEach(addTitle);
 
     return titleBySlug;
-  }, [bookmarkedManga, followedManga, historyItems, profileComments]);
+  }, [bookmarkedManga, followedManga, publicHistory, profileComments]);
   const profileListCount = useMemo(() => {
     return [
       followedManga.length,
@@ -620,7 +625,7 @@ const Profile = () => {
                     userId={user.id || user.username}
                     followedManga={followedManga}
                     bookmarkedManga={bookmarkedManga}
-                    historyItems={historyItems}
+                    historyItems={publicHistory || []}
                     comments={profileComments}
                     mangaTitleBySlug={profileMangaTitleBySlug}
                     ratedManga={ratedManga}
@@ -753,7 +758,7 @@ const OverviewTab = ({ user, stats, followedManga, historyItems }: { user: any; 
           <h3 className="text-sm font-bold mb-3 flex items-center gap-2"><Clock className="w-4 h-4 text-primary" /> Đọc gần đây</h3>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
             {historyItems.slice(0, 4).map((item: any) => (
-              <Link key={item.manga_slug} to={getSavedMangaDetailPath(item)} className="flex items-center gap-3 p-3 rounded-xl bg-card border border-border/50 hover:border-primary/30 transition-all group">
+              <Link key={item.manga_slug} to={historyLink(item)} className="flex items-center gap-3 p-3 rounded-xl bg-card border border-border/50 hover:border-primary/30 transition-all group">
                 <OptimizedImage src={item.manga_thumb || ''} fallbackSrc={item.manga_thumb_fallback || undefined} alt="" className="w-12 h-16 rounded-lg object-cover border border-border/50" />
                 <div className="flex-1 min-w-0">
                   <p className="text-sm font-bold line-clamp-1 group-hover:text-primary transition-colors">{item.manga_title}</p>
@@ -895,7 +900,7 @@ const BookmarksTab = ({ manga, onRemove, sort, setSort }: { manga: any[]; onRemo
 
 /* === HISTORY TAB === */
 const HISTORY_LIMIT = 6;
-const HistoryTab = ({ items, onRemove, onClear, sort, setSort }: { items: any[]; onRemove: (id: string) => void; onClear: () => void; sort: string; setSort: (s: any) => void }) => {
+const HistoryTab = ({ items, onRemove, onClear, sort, setSort }: { items: any[]; onRemove: (id: string, privateBook?: string) => Promise<void>; onClear: () => Promise<void>; sort: string; setSort: (s: any) => void }) => {
   const [showAll, setShowAll] = useState(false);
   if (items.length === 0) return <EmptyState icon={<BookOpen className="w-10 h-10 text-muted-foreground/30" />} text="Chưa có lịch sử đọc" sub="Bắt đầu đọc truyện để xem lịch sử!" />;
 
@@ -921,7 +926,7 @@ const HistoryTab = ({ items, onRemove, onClear, sort, setSort }: { items: any[];
             </button>
           ))}
         </div>
-        <button onClick={() => { onClear(); toast.success('Đã xoá lịch sử'); }}
+        <button onClick={() => { void onClear().catch(() => toast.error('Không thể xoá lịch sử.')); }}
           className="px-3 py-1.5 rounded-lg text-xs font-bold text-destructive/70 hover:text-destructive hover:bg-destructive/5 transition-all flex items-center gap-1">
           <Trash2 className="w-3 h-3" /> Xoá tất cả
         </button>
@@ -932,7 +937,7 @@ const HistoryTab = ({ items, onRemove, onClear, sort, setSort }: { items: any[];
             <div className="flex items-center gap-4 p-4 rounded-xl bg-card border border-border/50 hover:border-primary/30 transition-all group">
               <OptimizedImage src={item.manga_thumb || ''} fallbackSrc={item.manga_thumb_fallback || undefined} alt="" className="w-14 h-20 object-cover rounded-lg border border-border/50 shrink-0" />
               <div className="flex-1 min-w-0">
-                <Link to={getSavedMangaDetailPath(item)} className="block">
+                <Link to={historyLink(item)} className="block">
                   <h3 className="text-sm font-bold line-clamp-1 group-hover:text-primary transition-colors">{item.manga_title}</h3>
                 </Link>
                 <p className="text-xs text-muted-foreground mt-1">{item.chapter_name || 'Chương ?'}</p>
@@ -945,10 +950,10 @@ const HistoryTab = ({ items, onRemove, onClear, sort, setSort }: { items: any[];
                 <p className="text-[10px] text-muted-foreground mt-1">{timeAgoVi(item.last_read_at || item.created_at || '')}</p>
               </div>
               <div className="flex gap-1 shrink-0">
-                <Link to={getSavedMangaDetailPath(item)} className="px-3 py-1.5 rounded-lg bg-primary text-primary-foreground text-xs font-bold opacity-0 group-hover:opacity-100 transition-opacity">
+                <Link to={historyLink(item)} className="px-3 py-1.5 rounded-lg bg-primary text-primary-foreground text-xs font-bold opacity-0 group-hover:opacity-100 transition-opacity">
                   Tiếp tục
                 </Link>
-                <button onClick={() => { onRemove(item.manga_slug); toast.success('Đã xoá'); }}
+                <button onClick={() => { void onRemove(item.manga_slug, item.privateBook).then(() => toast.success('Đã xoá'), () => toast.error('Không thể xoá lịch sử.')); }}
                   className="p-1.5 rounded-lg hover:bg-destructive/10 hover:text-destructive transition-colors opacity-0 group-hover:opacity-100">
                   <Trash2 className="w-3.5 h-3.5" />
                 </button>

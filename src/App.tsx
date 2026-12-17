@@ -4,7 +4,7 @@ import { Toaster as Sonner } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import SiteAccessGate from '@/components/SiteAccessGate';
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { BrowserRouter, Link, Navigate, Routes, Route, useLocation, useNavigate } from "react-router-dom";
+import { BrowserRouter, Link, Navigate, Routes, Route, useLocation, useNavigate, useParams } from "react-router-dom";
 import { useEffect, Suspense, useState } from "react";
 import { AnimatePresence } from "framer-motion";
 import { BookOpen, Clock3, Home, Loader2, Lock, LogIn, RefreshCw, Settings } from "lucide-react";
@@ -51,6 +51,7 @@ const AboutPage = lazyPage(() => import("./pages/AboutPage"));
 const FaqPage = lazyPage(() => import("./pages/FaqPage"));
 const BannedPage = lazyPage(() => import("./pages/BannedPage"));
 const ForbiddenPage = lazyPage(() => import("./pages/ForbiddenPage"));
+const LibraryPage = lazyPage(() => import("./pages/LibraryPage"));
 const NotFound = lazyPage(() => import("./pages/NotFound"));
 const LegalPage = lazyPage(() => import("./pages/LegalPage"));
 
@@ -588,9 +589,21 @@ const isAuthRequiredPath = (pathname: string) => {
   return AUTH_REQUIRED_PATHS.some((path) => pathname === path || pathname.startsWith(`${path}/`));
 };
 
+function MangaRoute({ chapter = false }: { chapter?: boolean }) {
+  const { id } = useParams();
+  if (id?.startsWith('dcn--')) {
+    return <ProtectedRoute allowedRoles={['admin']}><LibraryPage chapterRoute={chapter} /></ProtectedRoute>;
+  }
+  return chapter ? <ChapterReader /> : <MangaDetail />;
+}
+
 const AppContent = () => {
   const location = useLocation();
   const user = useUserStore(s => s.user);
+  useEffect(() => {
+    if (user?.role !== 'admin') queryClient.removeQueries({ predicate: query =>
+      query.queryKey[0] === 'private-library' || query.queryKey[0] === 'private-browse' });
+  }, [user?.id, user?.role]);
   const [maintenance, setMaintenance] = useState<MaintenanceState | null>(null);
   const [maintenanceChecked, setMaintenanceChecked] = useState(false);
   const lockedByBan = hasBanLock();
@@ -602,6 +615,7 @@ const AppContent = () => {
     const path = location.pathname;
     const page = path === '/' ? Index
       : path === '/manga' ? BrowseManga
+        : /^\/(manga|chapter)\/dcn--/.test(path) ? LibraryPage
         : path.startsWith('/manga/') ? MangaDetail
           : path.startsWith('/chapter/') ? ChapterReader
             : path === '/search' ? SearchPage
@@ -706,10 +720,11 @@ const AppContent = () => {
             <AnimatePresence mode="wait">
               <Routes location={location} key={location.pathname}>
                 <Route path="/" element={<Index />} />
+                <Route path="/library/:book/:token?" element={<ProtectedRoute allowedRoles={['admin']}><LibraryPage /></ProtectedRoute>} />
                 <Route path="/manga" element={<BrowseManga />} />
                 <Route path="/manga/:source/:id" element={<MangaDetail />} />
-                <Route path="/manga/:id" element={<MangaDetail />} />
-                <Route path="/chapter/:id" element={<ChapterReader />} />
+                <Route path="/manga/:id" element={<MangaRoute />} />
+                <Route path="/chapter/:id" element={<MangaRoute chapter />} />
                 <Route path="/search" element={<SearchPage />} />
                 <Route path="/profile" element={<ProtectedRoute><Profile /></ProtectedRoute>} />
                 <Route path="/profile/:userId" element={<PublicProfilePage />} />

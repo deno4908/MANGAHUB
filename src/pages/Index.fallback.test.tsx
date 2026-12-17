@@ -8,8 +8,10 @@ import Index from './Index';
 import HeroSlider from '@/components/manga/HeroSlider';
 import { adaptListData } from '@/lib/adapters';
 
+const access = vi.hoisted(() => ({ admin: false }));
 vi.mock('@/store/userStore', () => ({ useUserStore: (select: (state: unknown) => unknown) =>
-  select({ isLoggedIn: false, user: null, isRestoringSession: false }) }));
+  select({ isLoggedIn: access.admin, hasCheckedSession: true,
+    user: access.admin ? { id: 'admin', role: 'admin' } : null, isRestoringSession: false }) }));
 vi.mock('@/hooks/useCardMetadata', () => ({ useCardMetadata: (item: unknown) => item,
   useCanonicalMangaRecords: (items: unknown) => items }));
 vi.mock('@/hooks/useCardChapter', () => ({ useCardChapter: (item: unknown) => item }));
@@ -57,7 +59,61 @@ beforeEach(() => {
   vi.spyOn(mangaApi, 'getMangaDexLatestChapters').mockResolvedValue({ items: {} });
   vi.spyOn(announcementApi, 'getActive').mockResolvedValue({ announcements: [] });
 });
-afterEach(() => { cleanup(); client.clear(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+afterEach(() => { access.admin = false; cleanup(); client.clear(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+it('merges dated private updates into the existing latest section only for admins', async () => {
+  access.admin = true;
+  useSettingsStore.setState(state => ({ settings: { ...state.settings,
+    privacy: { ...state.settings.privacy, showMatureContent: true } } }));
+  const privateItem = { source: 'damconuong', id: 'dcn-sample', slug: 'dcn-sample', name: 'Private sample',
+    latest: 'Chap 8', updatedAt: new Date().toISOString(), cover_url: '/cover.jpg' };
+  vi.spyOn(mangaApi, 'libraryPreview').mockResolvedValue(page([privateItem,
+    { ...privateItem, id: 'dcn-undated', name: 'Undated', updatedAt: null }]));
+  vi.spyOn(mangaApi, 'getMixedBrowse').mockResolvedValue(page([]));
+  show();
+  const latest = within(section('Mới cập nhật'));
+  expect((await latest.findByText('Private sample')).closest('a')).toHaveAttribute('href', '/manga/dcn--sample');
+  expect(screen.getByRole('heading', { name: 'Private sample', level: 2 })).toBeInTheDocument();
+  expect(screen.getByRole('link', { name: 'Chi tiết' })).toHaveAttribute('href', '/manga/dcn--sample');
+  expect(latest.queryByText('Undated')).toBeNull();
+  expect(screen.queryByRole('heading', { name: 'Dâm Cô Nương' })).toBeNull();
+  expect(JSON.stringify(vi.mocked(ratingApi.getBatchRatings).mock.calls)).not.toContain('dcn-sample');
+});
+
+it('uses dated releases for the banner and only viewed titles from the site ranking for popular', async () => {
+  access.admin = true;
+  useSettingsStore.setState(state => ({ settings: { ...state.settings,
+    privacy: { ...state.settings.privacy, showMatureContent: true } } }));
+  const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+  const book = (id: string, groups: string[], minutes: number) => ({
+    source: 'damconuong', id, slug: id, name: id, groups, latest: 'Oneshot',
+    updatedAt: ago(minutes), cover_url: '/cover.jpg', tagsResolved: true,
+  });
+  vi.spyOn(mangaApi, 'libraryPreview').mockResolvedValue(page([
+    book('dcn-hot', ['hot'], 1), book('dcn-house', ['house'], 2),
+    book('dcn-both', ['hot', 'latest'], 3), book('dcn-recent', ['latest'], 7),
+  ]));
+  vi.spyOn(mangaApi, 'getMixedBrowse').mockResolvedValue(page([]));
+  vi.mocked(mangaApi.getHomepage).mockResolvedValue({ latest: page([{ ...qq, updatedAt: ago(5) }]), ongoing: page([]) });
+  vi.mocked(mangaApi.getMangaDexHomeBanner).mockResolvedValue(page([mdx]));
+  vi.mocked(mangaApi.getTrending).mockResolvedValue({ trending: [
+    { slug: 'unviewed-2345', title: 'No views', thumb: qq.thumb_url, views: 0 },
+    { slug: mdxId, title: mdx.name, thumb: mdx.thumb_url, views: 100 },
+  ] });
+  show();
+  const titles = ['dcn-both', qq.name, 'dcn-recent', mdx.name];
+  await waitFor(() => expect(within(section('Mới cập nhật')).getAllByRole('heading', { level: 3 })
+    .map(node => node.textContent)).toEqual(titles));
+  expect(screen.getByRole('heading', { level: 2, name: titles[0] })).toBeInTheDocument();
+  const slides = document.querySelectorAll('button.h-1.rounded-full');
+  expect(slides).toHaveLength(titles.length);
+  slides.forEach((button, i) => {
+    fireEvent.click(button);
+    expect(screen.getByRole('heading', { level: 2, name: titles[i] })).toBeInTheDocument();
+  });
+  expect(within(section('Phổ biến nhất')).getAllByRole('heading', { level: 3 })
+    .map(node => node.textContent)).toEqual([mdx.name]);
+});
+
 function show() {
   return render(<QueryClientProvider client={client}><MemoryRouter><Index /></MemoryRouter></QueryClientProvider>);
 }
@@ -234,6 +290,7 @@ it('orders recent sections by chapter time across sources, without promoting pin
       .map(heading => heading.textContent)).toEqual(['QQ vừa xong', 'MangaDex mới', 'QQ sau đó', mdx.name]));
   }
   const newestCard = within(section('Mới cập nhật')).getAllByRole('heading', { level: 3 })[0].closest('a')!;
+  expect(screen.getByRole('heading', { level: 2, name: newestQQ.name })).toBeInTheDocument();
   expect(within(newestCard).getByText('Chương 91 - Vừa xong')).toBeInTheDocument();
   const columns = section('Mới cập nhật').querySelector('.grid-cols-1.md\\:grid-cols-2')!;
   expect(columns.children).toHaveLength(2); // Preserve the existing two-column UI.

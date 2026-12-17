@@ -9,12 +9,14 @@ export function allowBrowsePrefetch() {
     && !connection?.saveData && !['slow-2g', '2g'].includes(connection?.effectiveType || '');
 }
 
-export function useMixedBrowsePrefetch(enabled: boolean, filters: MixedBrowseFilters, mature: boolean, pages: number[]) {
+export function useMixedBrowsePrefetch(enabled: boolean, filters: MixedBrowseFilters, mature: boolean, pages: number[], owner = '', onlyLibrary = false) {
   const client = useQueryClient();
   const filterKey = JSON.stringify(filters);
+  const cacheKey = owner ? JSON.stringify([owner, onlyLibrary, filters]) : filterKey;
+  const namespace = owner ? 'private-browse' : 'manga';
   const pagesKey = pages.join(',');
   useEffect(() => {
-    if (!enabled || !pagesKey || !allowBrowsePrefetch()) return;
+    if (!enabled || !pagesKey || (owner && filters.search) || !allowBrowsePrefetch()) return;
     let stopped = false;
     let timer: ReturnType<typeof setTimeout>;
     let idle = 0;
@@ -26,10 +28,17 @@ export function useMixedBrowsePrefetch(enabled: boolean, filters: MixedBrowseFil
       cancelIdleCallback?: (id: number) => void };
     const next = () => {
       if (stopped || !allowBrowsePrefetch() || !numbers.length) return;
-      if (client.isFetching() > 0) { timer = setTimeout(schedule, 1500); return; }
+      // A streamed card batch or directory count can run for several seconds.
+      // These optional reads should not starve the public ranking prefetch.
+      const busy = client.isFetching({ predicate: query => {
+        const [scope, user, kind] = query.queryKey;
+        return !(owner && scope === 'private-library' && user === owner &&
+          (kind === 'card' || kind === 'count' || kind === 'updates' || kind === 'preview'));
+      } });
+      if (busy > 0) { timer = setTimeout(schedule, 1500); return; }
       const page = numbers.shift()!;
       owned.add(page);
-      void client.prefetchQuery({ ...mixedBrowseOptions(client, JSON.parse(filterKey), mature, page), retry: false })
+      void client.prefetchQuery({ ...mixedBrowseOptions(client, JSON.parse(filterKey), mature, page, owner, onlyLibrary), retry: false })
         .finally(() => { if (!stopped && numbers.length) timer = setTimeout(schedule, 1500); });
     };
     const schedule = () => {
@@ -40,11 +49,11 @@ export function useMixedBrowsePrefetch(enabled: boolean, filters: MixedBrowseFil
       });
       else next();
     };
-    timer = setTimeout(schedule, 3500);
+    timer = setTimeout(schedule, owner && !onlyLibrary && filters.sort === 'popular' ? 1200 : 3500);
     const hidden = () => {
       if (document.visibilityState !== 'visible') {
-        void client.cancelQueries({ predicate: query => query.queryKey[0] === 'manga' && query.queryKey[1] === 'mixed-browse-v1'
-          && query.queryKey[2] === filterKey && query.queryKey[3] === mature && owned.has(Number(query.queryKey[4]))
+        void client.cancelQueries({ predicate: query => query.queryKey[0] === namespace && query.queryKey[1] === 'mixed-browse-v1'
+          && query.queryKey[2] === cacheKey && query.queryKey[3] === mature && owned.has(Number(query.queryKey[4]))
           && query.getObserversCount() === 0 });
       }
     };
@@ -52,9 +61,9 @@ export function useMixedBrowsePrefetch(enabled: boolean, filters: MixedBrowseFil
     return () => {
       stopped = true; clearTimeout(timer); idleWindow.cancelIdleCallback?.(idle);
       document.removeEventListener('visibilitychange', hidden);
-      void client.cancelQueries({ predicate: query => query.queryKey[0] === 'manga' && query.queryKey[1] === 'mixed-browse-v1'
-        && query.queryKey[2] === filterKey && query.queryKey[3] === mature && owned.has(Number(query.queryKey[4]))
+      void client.cancelQueries({ predicate: query => query.queryKey[0] === namespace && query.queryKey[1] === 'mixed-browse-v1'
+        && query.queryKey[2] === cacheKey && query.queryKey[3] === mature && owned.has(Number(query.queryKey[4]))
         && query.getObserversCount() === 0 });
     };
-  }, [client, enabled, filterKey, mature, pagesKey]);
+  }, [client, enabled, filterKey, mature, pagesKey, namespace, cacheKey, owner, onlyLibrary]);
 }

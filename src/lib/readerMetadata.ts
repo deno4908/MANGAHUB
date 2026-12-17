@@ -1,6 +1,25 @@
 import { normalizeMangaDexId } from './mangaLinks';
+import type { Notification } from '@/types/manga';
 
 const READER_META_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+
+/** The MangaDex pages response only contains image URLs. Carry the parent
+ * comic and release number from either notification entry point. */
+export function notificationReaderState(notification?: Notification) {
+  if (!notification?.chapterId || notification.chapterId.startsWith('dcn--')) return undefined;
+  const slug = notification.mangaId?.trim();
+  const mangaId = parseQQChapter(notification.chapterId)?.slug || normalizeMangaDexId(slug) || slug;
+  if (!mangaId) return undefined;
+  if (notification.type !== 'new_chapter') return { mangaId, mangaSlug: mangaId };
+  const title = notification.title?.match(/^Chương mới\s*:\s*(.+)$/i)?.[1]?.trim();
+  const label = notification.message?.match(/^\s*(?:chương|chap(?:ter)?|ch\.?)\s*(.+?)\s+đã được cập nhật!?$/i)?.[1];
+  const number = label?.match(/^(?:chap(?:ter)?\s*)?(\d+(?:[.,]\d+)?)(?:\s|$)/i)?.[1];
+  return {
+    mangaId, mangaSlug: mangaId, mangaTitle: title, chapterNumber: parseChapterNumber(number),
+    chapterTitle: number ? undefined : label,
+    fromNotification: true, chapterSourceFilter: '__all_sources__',
+  };
+}
 
 /** QQ URLs carry stable comic identity even after navigation state/cache expire. */
 export function parseQQChapter(value?: string | null) {
@@ -97,7 +116,7 @@ function isUsableReaderMeta(meta: PersistedChapterMeta): boolean {
   return chapterCount > 1 || (!!slug && !isInvalidMangaSlug(slug)) || (!!mangaId && !isInvalidMangaSlug(mangaId));
 }
 
-export function readReaderMetaFromStorage(chapterIds: Array<string | undefined | null>): PersistedChapterMeta {
+export function readReaderMetaFromStorage(chapterIds: Array<string | undefined | null>, parentId?: string): PersistedChapterMeta {
   if (typeof window === 'undefined') return {};
   const normalizedIds = Array.from(
     new Set(chapterIds.map((chapterId) => String(chapterId || '').trim()).filter(Boolean)),
@@ -106,8 +125,10 @@ export function readReaderMetaFromStorage(chapterIds: Array<string | undefined |
   const stores = readerStores();
   const candidates: PersistedChapterMeta[] = [];
   const comic = normalizedIds.map(parseQQChapter).find(Boolean)?.slug;
+  const mangaDex = normalizeMangaDexId(parentId);
   const accept = (parsed: PersistedChapterMeta) => {
     if (!isUsableReaderMeta(parsed)) return;
+    if (mangaDex && normalizeMangaDexId(parsed.mangaId || parsed.mangaSlug) !== mangaDex) return;
     if (comic && parsed.mangaSlug !== comic && parsed.mangaId !== comic &&
         !parsed.chapters?.some(chapter => parseQQChapter(chapter.id)?.slug === comic)) return;
     candidates.push(parsed);
@@ -146,9 +167,11 @@ export function readReaderMetaFromStorage(chapterIds: Array<string | undefined |
     }
   }
 
-  // Native QQ links need no per-chapter index (including a cold deep link).
-  if (comic) for (const store of stores) {
-    try { accept(parseStoredReaderMeta(store.getItem(readerMangaMetaKey(comic)), store, readerMangaMetaKey(comic))); }
+  // Newly published chapters may not yet have an index entry on this device.
+  const parents = comic ? [comic] : mangaDex ? [mangaDex, 'mdx-' + mangaDex] : [];
+  for (const parent of parents) for (const store of stores) {
+    const metaKey = readerMangaMetaKey(parent);
+    try { accept(parseStoredReaderMeta(store.getItem(metaKey), store, metaKey)); }
     catch { /* Storage may be unavailable in private browsing. */ }
   }
   candidates.sort((a, b) => (b.chapters?.length || 0) - (a.chapters?.length || 0) || (b.savedAt || 0) - (a.savedAt || 0));

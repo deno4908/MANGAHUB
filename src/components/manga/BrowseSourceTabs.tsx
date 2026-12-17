@@ -1,4 +1,6 @@
-export type BrowseSource = 'all' | 'truyenqq' | 'mangadex';
+import { useLibraryOwner } from '@/hooks/usePrivateLibrary';
+
+export type BrowseSource = 'all' | 'truyenqq' | 'mangadex' | 'damconuong';
 
 const sources: Array<{ value: BrowseSource; label: string }> = [
   { value: 'all', label: 'Tất cả truyện' },
@@ -10,9 +12,11 @@ export default function BrowseSourceTabs({ active, onChange }: {
   active: BrowseSource;
   onChange: (source: BrowseSource) => void;
 }) {
+  const owner = useLibraryOwner();
+  const visible = owner ? [...sources, { value: 'damconuong' as const, label: 'Dâm Cô Nương' }] : sources;
   return (
     <div className="mb-6 flex flex-wrap items-center gap-2" aria-label="Nguồn truyện">
-      {sources.map(source => (
+      {visible.map(source => (
         <button key={source.value} type="button"
           aria-pressed={active === source.value}
           onClick={() => { if (active !== source.value) onChange(source.value); }}

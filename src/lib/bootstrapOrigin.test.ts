@@ -39,6 +39,15 @@ it('binds the update stream to the actual access response host and leaves mutati
   expect(batchReadUrl(url, 'POST', headers.Authorization)).toBe(url);
 });
 
+it.each(['preview', 'genres', 'preferences', 'browse?show_mature=true', 'detail/sample', 'chapter/dcn-ch-abc'])(
+  'only routes authenticated private library reads on standby for %s', path => {
+    const url = 'https://api.mangahub.art/api/admin/library/' + path;
+    expect(bootstrapOriginRoute(url, { headers })?.backup).toBe(url.replace('api.', 'standby.'));
+    expect(bootstrapOriginRoute(url, {})).toBeNull();
+    expect(bootstrapOriginRoute(url, { headers, method: 'POST' })).toBeNull();
+    expect(bootstrapOriginRoute(url.replace('library', 'users'), { headers })).toBeNull();
+  });
+
 it.each([access, me])('reuses standby for %s with one request and retains the server grant and token', async url => {
   const send = vi.fn().mockResolvedValue(reply()); vi.stubGlobal('fetch', send);
   const response = await fetchWithTimeout(url, { headers }, 10000);

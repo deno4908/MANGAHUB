@@ -6,6 +6,7 @@ import { mangaApi } from '@/lib/api';
 import { warmCovers } from '@/lib/coverCache';
 import { searchPageOptions } from '@/lib/searchQuery';
 import { useSettingsStore } from '@/store/settingsStore';
+import { useUserStore } from '@/store/userStore';
 import SearchPage from './SearchPage';
 
 vi.mock('@/hooks/useApi', async original => ({ ...await original<any>(),
@@ -170,4 +171,24 @@ it('never publishes old prefetch results after access loss clears the query cach
   await act(async () => { finish(payload(2)); });
   expect(client.getQueryCache().getAll()).toHaveLength(0);
   expect(warmCovers).not.toHaveBeenCalled();
+});
+
+
+it('puts private matches into the shared search grid only for confirmed admins', async () => {
+  const session = useUserStore.getState();
+  try {
+    useUserStore.setState({ user: {id:'admin', role:'admin'} as any, isLoggedIn:true, hasCheckedSession:true, isRestoringSession:false });
+    useSettingsStore.setState(s => ({ settings:{ ...s.settings, privacy:{ ...s.settings.privacy, showMatureContent:true } } }));
+    const search = vi.spyOn(mangaApi, 'librarySearch').mockResolvedValue({data:{
+      items:[{source:'damconuong', id:'dcn-one', slug:'dcn-one', name:'One private title'}],
+      params:{pagination:{totalItems:1, totalItemsPerPage:6, currentPage:1}},
+    }});
+    show();
+    const first = await screen.findByText('Book page 1 row 0');
+    const privateTitle = await screen.findByText('One private title');
+    expect(first.parentElement).toBe(privateTitle.parentElement);
+    expect(search).toHaveBeenCalledTimes(1);
+    act(() => useUserStore.setState(session));
+    expect(screen.queryByText('One private title')).toBeNull();
+  } finally { useUserStore.setState(session); }
 });

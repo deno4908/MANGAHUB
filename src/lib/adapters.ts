@@ -1,6 +1,7 @@
 /**
  * Adapters — transform OTruyenAPI responses into frontend types.
  */
+import { parseChapterNumber } from "@/lib/readerMetadata";
 import type { Manga, Chapter } from "@/types/manga";
 import { normalizeMangaDexId, toOTruyenRouteId } from "@/lib/mangaLinks";
 
@@ -397,6 +398,22 @@ function mapStatus(status: string): Manga["status"] {
 
 /** Adapt a single OTruyen manga item (from list/home) → frontend Manga */
 export function adaptMangaItem(item: any): Manga {
+  // Never run private cards through public QQ identity, cover or chapter resolvers.
+  if (item.source === 'damconuong') {
+    const genres = item.category?.map((row: { name: string }) => row.name) || [];
+    const authors = Array.isArray(item.author) ? item.author.filter(Boolean) : [];
+    const credit = item.uploader ? [item.uploader + (item.translator ? ' (dịch)' : ' (đăng tải)')] : [];
+    return {
+      id: item.id, slug: item.slug, source: 'damconuong', libraryGroups: item.groups, title: item.name, cover: item.cover_url,
+      libraryCardTags: item.cardTags, libraryTagsResolved: item.tagsResolved,
+      description: item.content || '', author: ['DCN', ...(authors.length ? authors : credit)].join(', '), artist: '', status: item.status || 'ongoing', type: 'manga',
+      genres, tags: item.category?.map((row: {name: string; slug?: string}) => row.slug || row.name) || [],
+      rating: Number(item.rating_average || 0), ratingCount: Number(item.rating_count || 0), follows: 0,
+      views: Number(item.views || 0), year: 0, isMature: true,
+      lastUpdated: item.updatedAt || '', chapters: item.latest ? [{ id: item.latestToken || item.id, mangaId: item.id,
+        translationSource: 'damconuong', title: item.latest, number: parseChapterNumber(item.latest) ?? -1, pages: [], uploadDate: item.updatedAt || '', scanlationGroup: '' }] : [],
+    };
+  }
   const slug = item.slug || "";
   const isMangaDexSource = item.source === "mangadex";
   const isUserUpload = Boolean(item.is_user_upload);
@@ -521,7 +538,7 @@ export function adaptMangaItem(item: any): Manga {
         number: lastChNum,
         title: `Chương ${lastChapterRaw}`,
         pages: [],
-        uploadDate: item.updatedAt || item.local_last_published_at || new Date().toISOString(),
+        uploadDate: pickChapterTime(undefined, item) || pickFirstValidTimestamp(item.updatedAt),
         scanlationGroup: "",
       });
     } else {
@@ -532,7 +549,7 @@ export function adaptMangaItem(item: any): Manga {
         number: -1, // sentinel: no known chapter
         title: 'MangaDex',
         pages: [],
-        uploadDate: item.updatedAt || item.local_last_published_at || new Date().toISOString(),
+        uploadDate: pickChapterTime(undefined, item) || pickFirstValidTimestamp(item.updatedAt),
         scanlationGroup: "",
       });
     }
@@ -567,7 +584,7 @@ export function adaptMangaItem(item: any): Manga {
       item.local_last_published_at,
       item.updatedAt,
       item.createdAt,
-    ) || new Date().toISOString();
+    );
 
   return {
     id: sourceId || slug,

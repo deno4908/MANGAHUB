@@ -12,6 +12,7 @@ interface ChapterListProps {
   defaultSortAsc?: boolean;
   readerChapters?: Chapter[];
   readerChapterSourceFilter?: string;
+  onNavigateChapter?: (ch: Chapter) => void;
   onOpenChapter?: (id: string) => void;
 }
 
@@ -48,6 +49,7 @@ const ChapterList = ({
   defaultSortAsc = true,
   readerChapters,
   readerChapterSourceFilter,
+  onNavigateChapter,
   onOpenChapter,
 }: ChapterListProps) => {
   const [sortAsc, setSortAsc] = useState(defaultSortAsc);
@@ -67,6 +69,7 @@ const ChapterList = ({
   }, [chapters.length, mangaId]);
 
   const handleChapterClick = (ch: Chapter) => {
+    if (onNavigateChapter) return onNavigateChapter(ch);
     onOpenChapter?.(ch.id);
     navigate(`/chapter/${ch.id}`, {
       state: {
@@ -122,23 +125,23 @@ const ChapterList = ({
               onClick={() => handleChapterClick(ch)}
               className="w-full flex items-center justify-between px-4 py-3 rounded-xl hover:bg-secondary/80 transition-all group border border-transparent hover:border-border/50 text-left"
             >
-              <div className="flex items-center gap-3">
+              <div className="flex min-w-0 items-center gap-3">
                 <BookOpen className="w-4 h-4 text-muted-foreground group-hover:text-primary transition-colors" />
                 <div>
                   <span className="text-sm font-semibold group-hover:text-primary transition-colors">
-                    Chương {ch.number}
+                    {ch.number < 0 ? ch.title : `Chương ${ch.number}`}
                   </span>
-                  {ch.title !== `Chapter ${ch.number}` && ch.title !== `Chương ${ch.number}` && (
+                  {ch.number >= 0 && ch.title !== `Chapter ${ch.number}` && ch.title !== `Chương ${ch.number}` && (
                     <span className="text-xs text-muted-foreground ml-2">- {ch.title}</span>
                   )}
                 </div>
               </div>
               <div className="flex items-center gap-3 text-xs text-muted-foreground">
-                {credit && <span className="hidden sm:inline max-w-[220px] truncate">{credit}</span>}
-                <div className="flex items-center gap-1">
+                {credit && <span title={credit} className="hidden sm:inline max-w-[220px] truncate" >{credit}</span>}
+                {(!onNavigateChapter || ch.uploadDate) && <div className="flex items-center gap-1 whitespace-nowrap">
                   <Clock className="w-3 h-3" />
                   <span>{timeAgoVi(ch.uploadDate, ch.id)}</span>
-                </div>
+                </div>}
               </div>
             </button>
           </motion.div>

@@ -121,9 +121,18 @@ class CatalogStore:
         finally:
             db.close()
 
-    @staticmethod
-    def _card(source, item):
-        if source not in {"truyenqq", "mangadex"} or not item.get("id") or not item.get("title"):
+    sources = frozenset({"truyenqq", "mangadex"})
+    page_scope = ""
+    required_sources = sources
+    page_rows = """SELECT c.payload,coalesce(s.views,0) AS views,
+        coalesce(s.average,0) AS average,coalesce(s.count,0) AS count
+        FROM selected p JOIN cards c ON c.card_key=p.card_key
+        LEFT JOIN statistics s ON s.source=c.source AND s.id=c.id
+        WHERE p.token=? AND p.position>=? AND p.position<? ORDER BY p.position"""
+
+    @classmethod
+    def _card(cls, source, item):
+        if source not in cls.sources or not item.get("id") or not item.get("title"):
             raise ValueError("A catalog card needs a verified source, identity and title")
         return (source, item["id"], item["title"], slug(item["title"] + " " + " ".join(item.get("search_titles", []))),
             float(item.get("updated") or 0), item.get("status") or "ongoing",
@@ -230,6 +239,9 @@ class CatalogStore:
                   max(0, float(row.get("average") or 0)), max(0, int(row.get("count") or 0))) for row in rows])
             db.execute("INSERT OR REPLACE INTO metadata VALUES('statistics:version',?)", (str(version),))
 
+    def page_connection(self):
+        return self.connection()
+
     def page(self, *, page=1, limit=24, sort="popular", genres=(), status="", year=None,
              min_rating=0, mature=False, keyword="", hidden=(), snapshot=""):
         if sort not in _ORDERS:
@@ -237,12 +249,15 @@ class CatalogStore:
         limit = max(1, min(24, int(limit)))
         groups = [sorted({slug(alias) for alias in group if slug(alias)}) for group in genres]
         options = [sort, groups, status, year, min_rating, mature, slug(keyword), sorted(set(hidden))]
+        if self.page_scope:
+            options.append(self.page_scope)
         key = hashlib.sha256(json.dumps(options, ensure_ascii=False).encode()).hexdigest()
         now = time.time()
-        with self.connection() as db:
-            ready = {row["key"] for row in db.execute("SELECT key FROM metadata WHERE key IN ('truyenqq:version','mangadex:version')")}
-            if len(ready) != 2:
-                raise CatalogPreparing("Both source catalogs must be prepared")
+        with self.page_connection() as db:
+            ready = {row["key"] for row in db.execute("SELECT key FROM metadata")}
+            required = {s + ":version" for s in self.required_sources}
+            if not required <= ready:
+                raise CatalogPreparing("Source catalogs must be prepared")
             db.execute("DELETE FROM selections WHERE expires<=?", (now,))
             versions = dict(db.execute("SELECT key,value FROM metadata WHERE key IN ('catalog:revision','statistics:version')"))
             revision = versions.get('catalog:revision', '')
@@ -272,24 +287,19 @@ class CatalogStore:
                     conditions.append("EXISTS(SELECT 1 FROM tags g WHERE g.card_key=c.card_key AND g.tag IN (SELECT value FROM json_each(?)))")
                     args.append(json.dumps(group))
                 where = " WHERE " + " AND ".join(conditions) if conditions else ""
-                query = "SELECT c.source,c.id FROM cards c LEFT JOIN statistics s ON s.source=c.source AND s.id=c.id" + where
-                total = db.execute("SELECT count(*) FROM (" + query + ")", args).fetchone()[0]
                 token = uuid4().hex
                 db.execute("INSERT INTO selections(token,filter_key,created,expires,total,revision) VALUES(?,?,?,?,?,?)",
-                    (token, key, now, now + 900, total, revision))
-                db.execute("INSERT INTO selected SELECT ?,row_number() OVER (ORDER BY " + _ORDERS[sort] +
+                    (token, key, now, now + 900, 0, revision))
+                total = db.execute("INSERT INTO selected SELECT ?,row_number() OVER (ORDER BY " + _ORDERS[sort] +
                     ")-1,c.card_key FROM cards c LEFT JOIN statistics s ON s.source=c.source AND s.id=c.id" + where,
-                    [token, *args])
+                    [token, *args]).rowcount
+                db.execute("UPDATE selections SET total=? WHERE token=?", (total, token))
                 db.execute("DELETE FROM selections WHERE token NOT IN(SELECT token FROM selections ORDER BY created DESC LIMIT 8)")
                 selected = {"token": token, "total": total}
             total, token = selected["total"], selected["token"]
             pages = max(1, math.ceil(total / limit))
             current = min(max(1, int(page)), pages)
-            rows = db.execute("""SELECT c.payload,coalesce(s.views,0) AS views,
-                coalesce(s.average,0) AS average,coalesce(s.count,0) AS count
-                FROM selected p JOIN cards c ON c.card_key=p.card_key
-                LEFT JOIN statistics s ON s.source=c.source AND s.id=c.id
-                WHERE p.token=? AND p.position>=? AND p.position<? ORDER BY p.position""",
+            rows = db.execute(self.page_rows,
                 (token, (current - 1) * limit, current * limit)).fetchall()
             items = [{**json.loads(row["payload"]), "views": row["views"],
                 "rating_average": row["average"], "rating_count": row["count"]} for row in rows]

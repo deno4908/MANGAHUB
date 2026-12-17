@@ -1,0 +1,366 @@
+"""Admin-only library. No public catalog writeback, relay or response cache."""
+import asyncio
+import logging
+import os
+import sqlite3
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import JSONResponse, StreamingResponse
+import httpx
+
+from fastapi_app.dependencies import get_supabase_public
+from fastapi_app.services import mixed_browse, dcn_live, library_comments
+from fastapi_app.services.private_library import BOOK, TOKEN, image_url, library, library_path
+from fastapi_app.services.mixed_catalog_store import CatalogPreparing
+
+async def require_library_admin(request: Request):
+    # The API middleware already verified the bearer and fetched a live profile
+    # for this exact request. Never reuse a ticket or a previous request's user.
+    user = getattr(request.state, "api_user", None)
+    if not user or getattr(request.state, "access_ticket", None):
+        raise HTTPException(401)
+    if user.get("role") != "admin":
+        raise HTTPException(403)
+
+
+router = APIRouter(dependencies=[Depends(require_library_admin)])
+logger = logging.getLogger(__name__)
+
+
+def private(data):
+    return JSONResponse(data, headers={"Cache-Control": "private, no-store", "CDN-Cache-Control": "no-store",
+                                      "Vary": "Authorization, Cookie"})
+
+
+async def private_cards(result):
+    try:
+        result = await asyncio.to_thread(library_comments.attach_counts, result)
+    except (OSError, sqlite3.Error):
+        logger.warning("Private card statistics unavailable")
+    return private(result)
+
+
+@router.get("/preview")
+async def preview(keyword: str = Query("", max_length=200)):
+    rows = (await dcn_live.preview(keyword.strip()) if dcn_live.enabled()
+            else await asyncio.to_thread(lambda: library().preview(keyword.strip())))
+    return await private_cards({"data": {"items": rows}})
+
+
+@router.get("/search")
+async def search(keyword: str = Query(..., min_length=1, max_length=200), page: int = Query(1, ge=1)):
+    if not dcn_live.enabled():
+        rows = await asyncio.to_thread(lambda: library().preview(keyword)) if page == 1 else []
+        total = len(rows)
+    else:
+        keys = await dcn_live.search_keys(keyword.strip())
+        total = len(keys)
+        rows = await dcn_live.metadata(keys[(page - 1) * 6:page * 6])
+    return await private_cards({"data": {"items": rows, "params": {"pagination": {
+        "totalItems": total, "totalItemsPerPage": 6, "currentPage": page}}}})
+
+
+@router.post("/metadata")
+async def metadata(books: list[str], stream: bool = False):
+    if len(books) > (12 if stream else 6) or any(not BOOK.fullmatch(book) for book in books):
+        raise HTTPException(422)
+    books = list(dict.fromkeys(books))
+    if stream and dcn_live.enabled():
+        import json
+
+        async def lines():
+            async for row in dcn_live.card_updates(books):
+                yield json.dumps(row, ensure_ascii=False) + "\n"
+
+        return StreamingResponse(lines(), media_type="application/x-ndjson", headers={
+            "Cache-Control": "private, no-store, no-transform", "CDN-Cache-Control": "no-store",
+            "Vary": "Authorization, Cookie", "X-Accel-Buffering": "no"})
+    return private(await dcn_live.metadata(books) if dcn_live.enabled() else [])
+
+
+@router.get("/count")
+async def count():
+    if not dcn_live.enabled():
+        raise HTTPException(404)
+    return private({"count": await dcn_live.catalog_count()})
+
+
+@router.get("/genres")
+async def genres():
+    if dcn_live.enabled():
+        return private(await dcn_live.get_genres())
+    def offline():
+        with library().connection() as db:
+            return [{"slug": r[0], "name": r[0]} for r in db.execute("SELECT DISTINCT tag FROM tags ORDER BY tag")]
+    return private(await asyncio.to_thread(offline))
+
+
+@router.get("/browse")
+async def browse(
+    page: int = Query(1, ge=1), limit: int = Query(24, ge=1, le=24),
+    scope: str = Query("all", pattern="^(all|damconuong)$"),
+    sort: str = Query("popular", pattern="^(latest|popular|rating|alphabetical)$"),
+    genre_slugs: str = Query("", max_length=2000), status: str = Query("", pattern="^(|ongoing|completed|hiatus|cancelled)$"),
+    keyword: str = Query("", max_length=200), year: int | None = Query(None, ge=1000, le=3000),
+    min_rating: float = Query(0, ge=0, le=5), show_mature: bool = False, feed_snapshot: str = Query("", max_length=64),
+    defer_count: bool = False, db=Depends(get_supabase_public),
+):
+    from fastapi_app.routers.manga import _get_hidden_slugs
+    if not show_mature:
+        raise HTTPException(403)
+    options = dict(page=page, limit=limit, sort=sort, genres=[g for g in genre_slugs.split(",") if g.strip()],
+                   status=status, keyword=keyword, year=year, min_rating=min_rating, mature=True, snapshot=feed_snapshot)
+    try:
+        if dcn_live.enabled():
+            if scope == "damconuong":
+                return await private_cards(await dcn_live.browse(options, defer=defer_count))
+            hidden = await _get_hidden_slugs(db)
+            catalog = dcn_live.Combined(options, defer=defer_count)
+            result = await mixed_browse.page(db=db, hidden=hidden, catalog=catalog, **options)
+            if catalog.pending is not None:
+                result["data"]["public_count"] = catalog.pending
+            return await private_cards(result)
+        if scope == "all":
+            hidden = await _get_hidden_slugs(db)
+            if not library_path().is_file():
+                return private(await mixed_browse.page(db=db, hidden=hidden, **options))
+            public = await asyncio.to_thread(mixed_browse.store)
+            catalog = await asyncio.to_thread(library, public.path)
+            return private(await mixed_browse.page(db=db, hidden=hidden, catalog=catalog, **options))
+        options["genres"] = mixed_browse.genre_groups(options["genres"])
+        result = await asyncio.to_thread(lambda: library().page(**options))
+        return private({"data": {"items": [card["raw"] for card in result["items"]], "feed_snapshot": result["snapshot"],
+            "params": {"pagination": {"totalItems": result["total"], "totalItemsPerPage": result["limit"],
+                "currentPage": result["page"], "totalPages": result["pages"]}}}})
+    except (OSError, sqlite3.Error, CatalogPreparing, RuntimeError) as exc:
+        logger.warning("Private library unavailable (%s)", type(exc).__name__)
+        raise HTTPException(503, detail="Library unavailable") from None
+
+
+async def _local_item(path):
+    # Optional operator-run lab. No remote URLs, redirects or user credentials.
+    port = os.getenv("PRIVATE_LAB_PORT", "")
+    if not port.isdecimal() or not 1024 <= int(port) <= 65535:
+        return {}
+    try:
+        async with httpx.AsyncClient(trust_env=False, timeout=5) as client:
+            response = await client.get(f"http://127.0.0.1:{port}/api/manga/{path}")
+            response.raise_for_status()
+            return response.json()["data"]["item"]
+    except (httpx.HTTPError, ValueError, TypeError, KeyError):
+        return {}
+
+
+@router.get("/detail/{book}")
+async def detail(book: str, request: Request):
+    item = await _book_detail(book)
+    try:
+        stats = await asyncio.to_thread(library_comments.activity, request.state.api_user["id"], book)
+    except (OSError, sqlite3.Error):
+        logger.warning("Private book statistics unavailable")
+        stats = {}
+    return private({**item, **stats})
+
+
+async def _book_detail(book: str):
+    if not BOOK.fullmatch(book):
+        raise HTTPException(404)
+    if dcn_live.enabled():
+        return await dcn_live.detail(book)
+    item = await asyncio.to_thread(lambda: library().detail(book))
+    if not item:
+        raise HTTPException(404)
+    live = await _local_item("detail/dcn-" + book)
+    if live.get("slug") == item["slug"]:
+        chapters = []
+        for group in live.get("chapters", []):
+            for row in group.get("server_data", []):
+                token = row.get("chapter_api_data", "").rsplit("/", 1)[-1]
+                if TOKEN.fullmatch(token):
+                    chapters.append({"token": token, "available": True, "name": row.get("chapter_title") or row.get("chapter_name")})
+        if chapters:
+            item["chapters"] = chapters
+        item["content"] = live.get("content") or item["content"]
+    return item
+
+
+@router.get("/chapter/{token}")
+async def chapter(token: str):
+    if not TOKEN.fullmatch(token):
+        raise HTTPException(404)
+    if dcn_live.enabled():
+        if not token.startswith("dcn-p-"):
+            raise HTTPException(404)
+        return private(await dcn_live.chapter(token))
+    pages = await asyncio.to_thread(lambda: library().pages(token))
+    if not pages and token.startswith("dcn-p-"):
+        live = await _local_item("chapter/" + token)
+        pages = [image_url(row.get("image_file")) for row in live.get("chapter_image", [])]
+    if not pages or not all(pages):
+        raise HTTPException(404)
+    return private({"pages": pages})
+
+
+@router.post("/rating/{book}")
+def rate(request: Request, book: str, data: library_comments.Rating):
+    return private(library_comments.activity(request.state.api_user["id"], book, data))
+
+
+@router.post("/view/{book}")
+def view(request: Request, book: str, data: library_comments.ReadView):
+    return private(library_comments.activity(request.state.api_user["id"], book, data))
+
+
+@router.get("/history")
+def history(request: Request, book: str = ""):
+    return private(library_comments.history(request.state.api_user["id"], book))
+
+
+@router.post("/history")
+def edit_history(request: Request, data: library_comments.Progress):
+    return private(library_comments.save_progress(request.state.api_user["id"], data))
+
+
+@router.delete("/history")
+def remove_history(request: Request, book: str = Query(...)):
+    return private(library_comments.remove_history(request.state.api_user["id"], book))
+
+
+@router.get("/comments/{book}")
+def comments(request: Request, book: str, chapter_id: str = "", page: int = Query(1, ge=1, le=100000)):
+    return private(library_comments.list_comments(request.state.api_user["id"], book, chapter_id, page))
+
+
+@router.post("/comments/{book}")
+def manage_comment(request: Request, book: str, data: library_comments.CommentAction):
+    return private(library_comments.comment_action(request.state.api_user, book, data))
+
+
+# Only explicit account choices are persistent. No harvested catalog or chapter data.
+def _preferences(user_id, action=None, *, results=None, alert=None):
+    import hashlib
+    import json
+    import tempfile
+    from contextlib import contextmanager
+    from fastapi_app.services.private_library import BOOK
+
+    folder = library_path().parent / "preferences"
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path = folder / (hashlib.sha256(user_id.encode()).hexdigest() + ".json")
+
+    @contextmanager
+    def lock():
+        with path.with_suffix(".lock").open("a") as handle:
+            if os.name == "posix":
+                import fcntl
+                fcntl.flock(handle, fcntl.LOCK_EX)
+            yield
+
+    with lock():
+        data = json.loads(path.read_text(encoding="utf8")) if path.exists() else {"follow": [], "bookmark": []}
+        if action:
+            kind = action.get("kind")
+            book = action.get("book")
+            if kind not in ("follow", "bookmark") or not isinstance(book, str) or not BOOK.fullmatch(book):
+                raise HTTPException(422)
+            rows = [row for row in data[kind] if row["book"] != book]
+            if action.get("active") is True:
+                rows.insert(0, {"book": book, "title": str(action.get("title") or book)[:500],
+                                "cover": image_url(str(action.get("cover") or "")[:2048])})
+            elif action.get("active") is not False:
+                raise HTTPException(422)
+            if kind == "follow" and action["active"]:
+                head = action.get("head")
+                if isinstance(head, str) and TOKEN.fullmatch(head):
+                    rows[0]["head"] = head
+            data[kind] = rows
+        if results:
+            _apply_updates(data, results)
+        if alert:
+            remaining = []
+            for row in data.get("alerts", []):
+                if alert["id"] in ("*", row["id"]):
+                    if alert["op"] == "delete":
+                        continue
+                    row["read"] = True
+                remaining.append(row)
+            data["alerts"] = remaining
+        if action or results or alert:
+            with tempfile.NamedTemporaryFile("w", dir=folder, delete=False) as tmp:
+                json.dump(data, tmp)
+            os.replace(tmp.name, path)
+        return data
+
+
+def _apply_updates(data, results):
+    from datetime import datetime, timezone
+    import hashlib
+    alerts = data.setdefault("alerts", [])
+    for choice in data["follow"]:
+        book = choice["book"]
+        if book not in results:
+            continue
+        previous, chapters, checked = results[book]
+        if choice.get("head") != previous or choice.get("checked", 0) >= checked:
+            continue  # Concurrent follow change or a newer poll already committed.
+        choice["checked"] = checked
+        if not chapters:
+            continue
+        choice["head"] = chapters[0]["token"]
+        if not previous:
+            continue
+        index = next((i for i, ch in enumerate(chapters) if ch["token"] == previous), None)
+        if index is None:
+            continue  # Replaced/removed chapters are not a reliable new release.
+        for ch in reversed(chapters[:min(index, 50)]):
+            key = "dcn:" + hashlib.sha256(ch["token"].encode()).hexdigest()
+            if not any(a["id"] == key for a in alerts):
+                alerts.insert(0, dict(id=key, type="new_chapter", title=choice["title"],
+                    message=ch["name"][:250], read=False, createdAt=datetime.now(timezone.utc).isoformat(),
+                    chapterId="dcn--" + book + "." + ch["token"]))
+    del alerts[50:]
+
+
+@router.get("/updates")
+async def updates(request: Request):
+    import time
+    uid = request.state.api_user["id"]
+    data = await asyncio.to_thread(_preferences, uid)
+    if dcn_live.enabled():
+        now = time.time()
+        due = sorted((row for row in data["follow"] if now - row.get("checked", 0) >= 180),
+                     key=lambda x: x.get("checked", 0))[:3]
+
+        async def check(row):
+            try:
+                chapters = (await dcn_live.detail(row["book"]))["chapters"]
+            except HTTPException:
+                chapters = []
+            return row["book"], (row.get("head"), chapters, now)
+
+        if due:
+            results = dict(await asyncio.gather(*(check(row) for row in due)))
+            data = await asyncio.to_thread(_preferences, uid, results=results)
+    return private(data.get("alerts", []))
+
+
+@router.post("/updates")
+async def change_alerts(request: Request, action: dict):
+    if action.get("op") not in ("read", "delete") or not isinstance(action.get("id"), str):
+        raise HTTPException(422)
+    data = await asyncio.to_thread(_preferences, request.state.api_user["id"], alert=action)
+    return private(data.get("alerts", []))
+
+
+def _choices(data):
+    return {key: data[key] for key in ("follow", "bookmark")}
+
+
+@router.get("/preferences")
+async def preferences(request: Request):
+    return private(_choices(await asyncio.to_thread(_preferences, request.state.api_user["id"])))
+
+
+@router.post("/preferences")
+async def save_preferences(request: Request, action: dict):
+    return private(_choices(await asyncio.to_thread(_preferences, request.state.api_user["id"], action)))

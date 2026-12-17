@@ -1,0 +1,335 @@
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { Suspense } from 'react';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import * as api from '@/lib/api';
+import { useReaderStore } from '@/store/readerStore';
+import HistoryPage from './HistoryPage';
+import { mangaApi } from '@/lib/api';
+import { useUserStore } from '@/store/userStore';
+import { useSettingsStore } from '@/store/settingsStore';
+import { mixedBrowseOptions, mixedFilters } from '@/lib/mixedBrowse';
+import { adaptMangaItem } from '@/lib/adapters';
+import MangaGrid from '@/components/manga/MangaGrid';
+import BrowseSourceTabs from '@/components/manga/BrowseSourceTabs';
+import LibraryPage from './LibraryPage';
+import { useLibraryNotifications } from '@/hooks/usePrivateLibrary';
+import type { User } from '@/types/manga';
+
+const detailFixture = {
+  name: 'Test book', content: 'Sample description', status: 'ongoing', cover_url: '/cover.jpg',
+  chapters: [
+    { token: 'dcn-ch-2', name: 'Chap 2', available: false, path: 'chap-2' },
+    { token: 'dcn-ch-1', name: 'Chapter 1', available: true },
+  ],
+};
+function Location() { return <output>{useLocation().pathname}</output>; }
+function openLibrary(path: string) {
+  render(<QueryClientProvider client={client}><MemoryRouter initialEntries={[path]}>
+    <Location />
+    <Suspense fallback={null}>
+      <Routes>
+        <Route path="/library/:book/:token?" element={<LibraryPage />} />
+        <Route path="/manga/:id" element={<LibraryPage />} />
+        <Route path="/chapter/:id" element={<LibraryPage chapterRoute />} />
+        <Route path="/manga" element={<p>Browse</p>} />
+      </Routes>
+    </Suspense>
+  </MemoryRouter></QueryClientProvider>);
+}
+it('redirects legacy URLs to the shared detail and reader without sending titles to public APIs', async () => {
+  viewer('admin');
+  const detail = vi.spyOn(mangaApi, 'libraryDetail').mockResolvedValue(detailFixture);
+  const chapter = vi.spyOn(mangaApi, 'libraryChapter').mockResolvedValue({ pages: ['/page.jpg'] });
+  const publicChapter = vi.spyOn(mangaApi, 'getChapter');
+  const publicDetail = vi.spyOn(mangaApi, 'getDetail');
+  const view = vi.spyOn(mangaApi, 'startViewSession');
+  const prefs = { follow: [], bookmark: [] };
+  vi.spyOn(mangaApi, 'libraryPreferences').mockResolvedValue(prefs);
+  const save = vi.spyOn(mangaApi, 'setLibraryPreference').mockImplementation(async c => ({
+    ...prefs, [c.kind]: [c],
+  }));
+  vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+  openLibrary('/library/test');
+  expect(await screen.findByRole('heading', { level: 1, name: 'Test book' })).toHaveClass('font-comic');
+  expect(screen.getByText('/manga/dcn--test')).toBeInTheDocument();
+  expect(screen.getByRole('link', { name: 'Đọc ngay' })).toHaveAttribute('href', '/chapter/dcn--test.dcn-ch-1');
+  expect(screen.queryByText(/tại nguồn/)).toBeNull();
+  fireEvent.click(screen.getByText('Theo dõi'));
+  expect(await screen.findByText('Đang theo dõi')).toBeInTheDocument();
+  fireEvent.click(screen.getByText('Lưu truyện'));
+  expect(await screen.findByText('Đã lưu')).toBeInTheDocument();
+  expect(save).toHaveBeenCalledTimes(2);
+  fireEvent.click(screen.getByText('Chương 1'));
+  expect(await screen.findByText('/chapter/dcn--test.dcn-ch-1')).toBeInTheDocument();
+  expect(await screen.findByAltText('Trang 1', {}, { timeout: 4000 })).toHaveAttribute('src', '/page.jpg');
+  expect(screen.getAllByText(/^Ch\. 1/).length).toBeGreaterThan(0);
+  expect(detail).toHaveBeenCalledTimes(1);
+  expect(chapter).toHaveBeenCalledTimes(1);
+  expect(publicDetail).not.toHaveBeenCalled();
+  expect(publicChapter).not.toHaveBeenCalled();
+  expect(view).not.toHaveBeenCalled();
+  act(() => viewer('reader'));
+  expect(screen.queryByText('Test book')).toBeNull();
+});
+
+let client: QueryClient;
+const initialReader = useReaderStore.getState();
+const initialUser = useUserStore.getState();
+const initialSettings = useSettingsStore.getState();
+const item = { id: 'dcn-test', slug: 'dcn-test', source: 'damconuong', name: 'Test book' };
+function viewer(role: User['role']) {
+  useUserStore.setState({ user: { role, id: role } as User, isLoggedIn: true, hasCheckedSession: true, isRestoringSession: false });
+}
+beforeEach(() => {
+  client = new QueryClient();
+  vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+  vi.spyOn(mangaApi, 'libraryHistory').mockResolvedValue([]);
+  vi.spyOn(mangaApi, 'saveLibraryProgress').mockImplementation(async row => ({ ...row, synced:true }));
+  const comments = api.libraryCommentApi('test');
+  vi.spyOn(api, 'libraryCommentApi').mockReturnValue({ ...comments,
+    getByManga: vi.fn().mockResolvedValue({ comments: [], has_more: false }) });
+  const settings = initialSettings.settings;
+  useSettingsStore.setState({ settings: { ...settings, privacy: { ...settings.privacy, showMatureContent: true } } });
+});
+afterEach(() => {
+  cleanup(); client.clear(); vi.restoreAllMocks();
+  useReaderStore.setState(initialReader);
+  useUserStore.setState(initialUser); useSettingsStore.setState(initialSettings);
+});
+
+it('shows private cards only to confirmed admins without public QQ metadata queries', () => {
+  viewer('admin');
+  const lookup = vi.spyOn(mangaApi, 'getCardMetadata');
+  render(<QueryClientProvider client={client}><MemoryRouter>
+    <BrowseSourceTabs active="all" onChange={() => {}} />
+    <MangaGrid manga={[adaptMangaItem(item)]} />
+  </MemoryRouter></QueryClientProvider>);
+  expect(screen.getByText('Dâm Cô Nương')).toBeInTheDocument();
+  expect(screen.getByText('Test book').closest('a')).toHaveAttribute('href', '/manga/dcn--test');
+  const link = screen.getByText('Test book').closest('a')!;
+  expect(link.querySelector('.ed-card')).not.toBeNull();
+  const prefetch = vi.spyOn(mangaApi, 'libraryDetail').mockResolvedValue(detailFixture);
+  const publicLookup = vi.spyOn(mangaApi, 'getDetail');
+  fireEvent.focus(link);
+  expect(prefetch).toHaveBeenCalledTimes(1);
+  expect(publicLookup).not.toHaveBeenCalled();
+  expect(lookup).not.toHaveBeenCalled();
+  act(() => viewer('moderator'));
+  expect(screen.queryByText('Test book')).toBeNull();
+  expect(screen.queryByText('Dâm Cô Nương')).toBeNull();
+});
+
+it('does not request private data on a direct reader URL with a reader account', () => {
+  viewer('reader');
+  const detail = vi.spyOn(mangaApi, 'libraryDetail');
+  const chapter = vi.spyOn(mangaApi, 'libraryChapter');
+  render(<QueryClientProvider client={client}><MemoryRouter initialEntries={['/library/test/abc']}>
+    <Routes><Route path="/library/:book/:token" element={<LibraryPage />} /><Route path="/manga" element={<p>Browse</p>} /></Routes>
+  </MemoryRouter></QueryClientProvider>);
+  expect(detail).not.toHaveBeenCalled();
+  expect(chapter).not.toHaveBeenCalled();
+});
+
+it('separates public, combined admin and private source pagination snapshots', async () => {
+  const call = vi.spyOn(mangaApi, 'getMixedBrowse').mockImplementation(async opts => ({
+    data: { items: opts.libraryScope ? [item] : [], feed_snapshot: opts.libraryScope || 'public' },
+  }));
+  const options = (page: number, owner = '', only = false) => mixedBrowseOptions(client, mixedFilters(), true, page, owner, only);
+  expect((await client.fetchQuery(options(1, 'admin'))).items).toHaveLength(1);
+  await client.fetchQuery(options(1, 'admin', true));
+  expect((await client.fetchQuery(options(1))).items).toHaveLength(0);
+  await client.fetchQuery(options(2, 'admin'));
+  await client.fetchQuery(options(2));
+  expect(call.mock.calls[3][0].snapshot).toBe('all');
+  expect(call.mock.calls[4][0].snapshot).toBe('public');
+});
+
+it('keeps the publication time on oneshots and identifies the translator separately', () => {
+  const card = adaptMangaItem({ ...item, latest: 'Oneshot', updatedAt: new Date(Date.now()-7200000).toISOString(),
+    uploader: 'Team', translator: true, category: [{name: 'Art'}, {name: 'Comedy'}] });
+  expect(card.author).toBe('DCN, Team (dịch)');
+  expect(adaptMangaItem({ ...item, author: ['Author'], uploader: 'Team' }).author).toBe('DCN, Author');
+  viewer('admin');
+  render(<QueryClientProvider client={client}><MemoryRouter>
+    <MangaGrid manga={[card]} />
+  </MemoryRouter></QueryClientProvider>);
+  expect(screen.getByText('Oneshot - 2 giờ trước')).toBeInTheDocument();
+  expect(screen.getByText('Comedy')).toBeInTheDocument();
+});
+
+it('shows only the shared loader until the complete detail and chapter list arrive', async () => {
+  viewer('admin');
+  client.setQueryData(['private-library', 'admin', 'card', 'test'], adaptMangaItem(item));
+  vi.spyOn(mangaApi, 'libraryPreferences').mockResolvedValue({follow: [], bookmark: []});
+  let finish!: () => void;
+  vi.spyOn(mangaApi, 'libraryDetail').mockImplementation(async () => {
+    await new Promise<void>(resolve => { finish = resolve; });
+    return { ...detailFixture, author: ['Author'],
+    chapters: [{name:'[Chap 1] Test', token:'dcn-ch-1', available:true,
+      uploadDate:new Date(Date.now()-7200000).toISOString()}] };
+  });
+  openLibrary('/manga/dcn--test');
+  expect(screen.getByRole('status', {name:'Đang tải chi tiết truyện'})).toBeInTheDocument();
+  expect(screen.queryByRole('heading', {level:1})).toBeNull();
+  expect(screen.queryByText('Theo dõi')).toBeNull();
+  expect(document.querySelector('.animate-pulse')).toBeNull();
+  await act(async () => finish());
+  expect(await screen.findByText('DCN, Author')).toBeInTheDocument();
+  expect(screen.queryByRole('status', {name:'Đang tải chi tiết truyện'})).toBeNull();
+  expect(screen.getByRole('heading', {level:1})).toHaveTextContent('Test book');
+  expect(screen.getByText('2 giờ trước')).toBeInTheDocument();
+  expect(screen.getByText('- Test')).toBeInTheDocument();
+});
+
+it('batches visible card tags and leaves public lookups untouched', async () => {
+  viewer('admin');
+  let finish!: () => void;
+  const batch = vi.spyOn(mangaApi, 'libraryMetadata').mockImplementation(async (books, signal, emit) => {
+    const rows = books.map(book => ({
+      id:'dcn-'+book, name:book, cover_url:'', category:[{name:'Adventure'}, {name:'Art'}],
+    }));
+    emit?.(rows[0]);
+    await new Promise<void>(resolve => { finish = resolve; });
+    return rows;
+  });
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(private notify: (entries: {isIntersecting: boolean}[]) => void) {}
+    observe() { this.notify([{ isIntersecting: true }]); }
+    unobserve() {}
+    disconnect() {}
+  });
+  try {
+    render(<QueryClientProvider client={client}><MemoryRouter>
+      <MangaGrid manga={[adaptMangaItem(item), adaptMangaItem({...item, id:'dcn-another', slug:'dcn-another', name:'Other'}),
+        adaptMangaItem({...item, id:'dcn-tag', slug:'dcn-tag', name:'Tag only', cardTags:['Studio'], tagsResolved:true})]} />
+    </MemoryRouter></QueryClientProvider>);
+    expect(screen.getByText('Studio')).toBeInTheDocument();
+    expect(await screen.findByText('Adventure')).toBeInTheDocument();
+    expect(batch.mock.calls[0][0]).toHaveLength(2);
+    await act(async () => finish());
+    await waitFor(() => expect(screen.getAllByText('Adventure')).toHaveLength(2));
+    expect(batch).toHaveBeenCalledTimes(1);
+  } finally { vi.unstubAllGlobals(); }
+});
+
+it('isolates private chapter alerts and their read receipts', async () => {
+  const updates = vi.spyOn(mangaApi, 'libraryUpdates').mockResolvedValue([{
+    type:'new_chapter', id:'dcn:demo', title:'Private alert', message:'Sample', read:false,
+    createdAt:new Date().toISOString(), chapterId:'dcn--test.dcn-p-demo',
+  }]);
+  const edit = vi.spyOn(mangaApi, 'editLibraryUpdates').mockResolvedValue([]);
+  function Bell() {
+    const state = useLibraryNotifications();
+    return <>{state.notifications.map(n =>
+      <button key={n.id} onClick={() => state.markNotificationRead(n.id)}>{n.title}</button>)}</>;
+  }
+  viewer('reader');
+  render(<QueryClientProvider client={client}><Bell /></QueryClientProvider>);
+  expect(updates).not.toHaveBeenCalled();
+  act(() => viewer('admin'));
+  fireEvent.click(await screen.findByText('Private alert'));
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 15)); });
+  expect(edit.mock.calls[0][0]).toEqual({ id:'dcn:demo', op:'read' });
+  expect(useUserStore.getState().notifications.some(n => n.id === 'dcn:demo')).toBe(false);
+  act(() => viewer('reader'));
+  expect(screen.queryByText('Private alert')).toBeNull();
+});
+
+
+const progress = { manga_slug: 'dcn-test', manga_title: 'Test book', chapter_id: 'dcn-ch-1',
+  chapter_name: 'Chương 1', page: 1, progress: 67, read_at: '2026-01-01T01:00:00Z' };
+
+it('refreshes a fresh but incomplete DCN list before treating a new notification as missing', async () => {
+  viewer('admin');
+  client.setQueryData(['private-library','admin','detail','test'], detailFixture);
+  const newChapter = { token:'dcn-p-new', name:'Chapter 3', available:true };
+  let finish!: () => void;
+  const detail = vi.spyOn(mangaApi, 'libraryDetail').mockImplementation(async () => {
+    await new Promise<void>(resolve => { finish = resolve; });
+    return { ...detailFixture, chapters:[newChapter, ...detailFixture.chapters] };
+  });
+  const chapter = vi.spyOn(mangaApi, 'libraryChapter').mockResolvedValue({pages:['/page.jpg']});
+  openLibrary('/chapter/dcn--test.dcn-p-new');
+  expect(screen.getByText('Đang tải chương...')).toBeInTheDocument();
+  expect(screen.queryByRole('alert')).toBeNull();
+  await act(async () => finish());
+  expect(await screen.findByRole('button', { name:'Chương trước' })).toBeInTheDocument();
+  expect(screen.getAllByText(/^Ch\. 3/).length).toBeGreaterThan(0);
+  expect(detail).toHaveBeenCalledTimes(1);
+  expect(chapter).toHaveBeenCalledTimes(1);
+});
+
+it('resumes a DCN page and flushes a private checkpoint on pagehide', async () => {
+  viewer('admin');
+  useReaderStore.setState({ mode:'horizontal', currentPage:0 });
+  vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+  vi.spyOn(mangaApi, 'libraryDetail').mockResolvedValue(detailFixture);
+  vi.spyOn(mangaApi, 'libraryChapter').mockResolvedValue({ pages: ['/1.jpg','/2.jpg','/3.jpg'] });
+  vi.mocked(mangaApi.libraryHistory).mockResolvedValue([progress]);
+  const publicSave = vi.spyOn(initialReader, 'saveProgress');
+  openLibrary('/chapter/dcn--test.dcn-ch-1');
+  await waitFor(() => expect(useReaderStore.getState().currentPage).toBe(1));
+  act(() => useReaderStore.getState().setCurrentPage(2));
+  act(() => window.dispatchEvent(new Event('pagehide')));
+  expect(mangaApi.saveLibraryProgress).toHaveBeenCalledWith(expect.objectContaining({
+    manga_slug:'dcn-test', chapter_id:'dcn-ch-1', page:2, progress:100, manga_title:'Test book',
+  }), true);
+  expect(publicSave).not.toHaveBeenCalled();
+  expect(useReaderStore.getState().readingProgress.admin?.['dcn-test']).toBeUndefined();
+});
+
+it('keeps the vertical page and offset when Back detaches the reader', async () => {
+  viewer('admin');
+  useReaderStore.setState({ mode:'vertical' });
+  vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+  vi.spyOn(mangaApi, 'libraryDetail').mockResolvedValue(detailFixture);
+  vi.spyOn(mangaApi, 'libraryChapter').mockResolvedValue({ pages: ['/1.jpg','/2.jpg','/3.jpg'] });
+  openLibrary('/chapter/dcn--test.dcn-ch-1');
+  await waitFor(() => expect(document.querySelectorAll('[data-reader-page]')).toHaveLength(3));
+  document.querySelectorAll('[data-reader-page]').forEach((node, i) => {
+    const top = (i-1)*1000-320;
+    vi.spyOn(node, 'getBoundingClientRect').mockReturnValue({ top, bottom:top+1000, height:1000 } as DOMRect);
+  });
+  fireEvent.scroll(window);
+  cleanup();
+  expect(mangaApi.saveLibraryProgress).toHaveBeenLastCalledWith(expect.objectContaining({
+    manga_slug:'dcn-test', chapter_id:'dcn-ch-1', page:1, pageOffset:0.32,
+  }), true);
+});
+
+it('links history and the detail action to the last DCN chapter and hides it on role loss', async () => {
+  viewer('admin');
+  vi.mocked(mangaApi.libraryHistory).mockResolvedValue([progress]);
+  vi.spyOn(api.historyApi, 'getAll').mockResolvedValue({history:[]});
+  vi.spyOn(mangaApi, 'libraryPreferences').mockResolvedValue({follow:[], bookmark:[]});
+  vi.spyOn(mangaApi, 'libraryDetail').mockResolvedValue(detailFixture);
+  openLibrary('/manga/dcn--test');
+  const path = '/chapter/dcn--test.dcn-ch-1';
+  expect(await screen.findByRole('link', { name:'Đọc tiếp' })).toHaveAttribute('href',path);
+  cleanup();
+  render(<QueryClientProvider client={client}><MemoryRouter><HistoryPage /></MemoryRouter></QueryClientProvider>);
+  expect((await screen.findByText('Test book')).closest('a')).toHaveAttribute('href',path);
+  act(() => viewer('reader'));
+  expect(screen.queryByText('Test book')).toBeNull();
+});
+
+it('uses the common reader failure and retry controls when DCN returns no pages', async () => {
+  viewer('admin');
+  vi.spyOn(mangaApi, 'libraryDetail').mockResolvedValue(detailFixture);
+  const url = 'https://damconuong.cafe/truyen/test/chap-2';
+  const chapter = vi.spyOn(mangaApi, 'libraryChapter')
+    .mockRejectedValueOnce(Object.assign(new Error('Unavailable'), { status:503 }))
+    .mockResolvedValueOnce({ pages:[], availability:'source_reader', source_url:url })
+    .mockResolvedValue({ pages: ['/recovered.jpg'] });
+  openLibrary('/chapter/dcn--test.dcn-ch-2');
+  expect(await screen.findByRole('alert', {}, { timeout:3000 })).toHaveTextContent('Chưa tải được chương');
+  expect(screen.getByRole('link')).toHaveAttribute('href','/');
+  expect(screen.queryByText(/trình đọc của nguồn|Mở chương trên DCN/)).not.toBeInTheDocument();
+  expect(chapter).toHaveBeenCalledTimes(2);
+  expect(mangaApi.saveLibraryProgress).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', {name: 'Thử tải lại chương'}));
+  expect(await screen.findByAltText('Trang 1')).toHaveAttribute('src','/recovered.jpg');
+  expect(chapter).toHaveBeenCalledTimes(3);
+});

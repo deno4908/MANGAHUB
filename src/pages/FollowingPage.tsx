@@ -1,3 +1,4 @@
+import { libraryPath, useLibraryList } from '@/hooks/usePrivateLibrary';
 import { useFollows, useToggleFollow } from '@/hooks/useApi';
 import { Link } from 'react-router-dom';
 import { motion } from 'framer-motion';
@@ -6,10 +7,13 @@ import OptimizedImage from '@/components/ui/OptimizedImage';
 import { getSavedMangaDetailPath, resolveSavedMangaCover } from '@/lib/savedManga';
 
 const FollowingPage = () => {
-  const { data: follows = [], isLoading } = useFollows();
+  const { data: publicRows = [], isLoading } = useFollows();
   const toggleFollow = useToggleFollow();
 
-  if (isLoading) {
+  const library = useLibraryList('follow');
+  const follows = [...library.items, ...publicRows];
+
+  if (isLoading || (!follows.length && library.loading)) {
     return (
       <div className="container mx-auto px-4 py-20 flex justify-center">
         <Loader2 className="w-8 h-8 animate-spin text-primary" />
@@ -35,7 +39,7 @@ const FollowingPage = () => {
       ) : (
         <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3 md:gap-4">
           {follows.map((f: any, i: number) => {
-            const cover = resolveSavedMangaCover(f.manga_source_slug || f.manga_slug, f.manga_thumb, f.manga_thumb_fallback, 256);
+            const cover = f.privateBook ? { primary: f.manga_thumb, fallback: undefined } : resolveSavedMangaCover(f.manga_source_slug || f.manga_slug, f.manga_thumb, f.manga_thumb_fallback, 256);
             return (
               <motion.div
                 key={f.manga_slug}
@@ -44,7 +48,7 @@ const FollowingPage = () => {
                 transition={{ delay: Math.min(i, 3) * 0.05 }}
                 className="group relative"
               >
-                <Link to={getSavedMangaDetailPath(f)} className="block">
+                <Link to={f.privateBook ? libraryPath(f.manga_slug) : getSavedMangaDetailPath(f)} className="block">
                   <div className="aspect-[3/4] rounded-lg overflow-hidden bg-muted">
                     <OptimizedImage
                       src={cover.primary}
@@ -57,7 +61,7 @@ const FollowingPage = () => {
                   <p className="text-sm font-semibold mt-1.5 line-clamp-2">{f.manga_title}</p>
                 </Link>
                 <button
-                  onClick={() => toggleFollow.mutate({ slug: f.manga_slug, title: f.manga_title, thumb: f.manga_thumb, isFollowing: true })}
+                  onClick={() => f.privateBook ? library.remove(f.privateBook) : toggleFollow.mutate({ slug: f.manga_slug, title: f.manga_title, thumb: f.manga_thumb, isFollowing: true })}
                   className="absolute top-1.5 right-1.5 p-1.5 rounded-full bg-background/80 backdrop-blur-sm opacity-0 group-hover:opacity-100 transition-opacity hover:bg-destructive/20"
                 >
                   <X className="w-3.5 h-3.5 text-muted-foreground hover:text-destructive" />

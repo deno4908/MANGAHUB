@@ -6,27 +6,20 @@ import { useUserStore } from '@/store/userStore';
 import { useSettingsStore } from '@/store/settingsStore';
 import { ratingApi, uploadApi } from '@/lib/api';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import ChapterList from '@/components/manga/ChapterList';
 import RatingStars from '@/components/manga/RatingStars';
 import CommentSection from '@/components/manga/CommentSection';
-import TagBadge from '@/components/manga/TagBadge';
+import MangaDetailLayout, { MangaDetailLoader } from '@/components/manga/MangaDetailLayout';
 import { isMatureManga } from '@/lib/contentFilter';
 import { motion } from 'framer-motion';
-import { Heart, Bookmark, Eye, Users, Calendar, BookOpen, UsersRound, Loader2, EyeOff, ShieldAlert, ArrowLeft, AlertTriangle, StickyNote, Languages } from 'lucide-react';
-import OptimizedImage from '@/components/ui/OptimizedImage';
+import LibraryActions from '@/components/manga/LibraryActions';
+import { BookOpen, UsersRound, Loader2, EyeOff, ShieldAlert, ArrowLeft, AlertTriangle, Languages } from 'lucide-react';
 import { canCacheCover } from '@/lib/coverCache';
 import { getMangaDexImageFallback } from '@/lib/mangaDexImages';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import type { ChapterTranslationSource, Manga } from '@/types/manga';
 import { getMangaDetailPath, resolveMangaRoute } from '@/lib/mangaLinks';
-
-const statusVi: Record<string, string> = {
-  ongoing: 'Đang ra',
-  completed: 'Hoàn thành',
-  hiatus: 'Sắp ra mắt',
-  cancelled: 'Đã huỷ',
-};
 
 function decodeHtmlEntities(value: string): string {
   if (typeof window === 'undefined') return value;
@@ -267,8 +260,6 @@ function toReaderChapterSourceFilter(translationSource: TranslationSourceFilter,
 const MangaDetail = () => {
   // Keep first payload lean so detail page renders quickly, then load the full list in background.
   const MANGADEX_FAST_CHAPTER_LIMIT = 100;
-  const [isDescExpanded, setIsDescExpanded] = useState(false);
-  const [canToggleDescription, setCanToggleDescription] = useState(false);
   const [showMatureGateDialog, setShowMatureGateDialog] = useState(false);
   const [matureAccessGranted, setMatureAccessGranted] = useState(false);
   const [mangaDexLanguage, setMangaDexLanguage] = useState('vi');
@@ -340,7 +331,6 @@ const MangaDetail = () => {
   const { data: isFollowed = false } = useIsFollowing(detailReadySlug, canUseUserMangaState);
   const toggleBookmark = useToggleBookmark();
   const toggleFollow = useToggleFollow();
-  const descriptionRef = useRef<HTMLParagraphElement | null>(null);
 
   const { data: ratingData } = useQuery({
     queryKey: ['rating', detailReadySlug],
@@ -489,10 +479,6 @@ const MangaDetail = () => {
   }, [manga, location.pathname, location.state, navigate]);
 
   useEffect(() => {
-    setIsDescExpanded(false);
-  }, [normalizedSlug, description]);
-
-  useEffect(() => {
     // Do not persist bypass across reloads: show warning again every page refresh
     // when mature content is disabled.
     setMatureAccessGranted(false);
@@ -512,38 +498,6 @@ const MangaDetail = () => {
     setShowMatureGateDialog(false);
     navigate('/manga', { replace: true });
   };
-
-  useEffect(() => {
-    const measure = () => {
-      const el = descriptionRef.current;
-      if (!el) {
-        setCanToggleDescription(false);
-        return;
-      }
-      const width = el.clientWidth;
-      if (!width) {
-        setCanToggleDescription(false);
-        return;
-      }
-      const clone = el.cloneNode(true) as HTMLParagraphElement;
-      clone.className = 'text-sm text-muted-foreground leading-relaxed line-clamp-4 md:line-clamp-5';
-      clone.style.position = 'absolute';
-      clone.style.visibility = 'hidden';
-      clone.style.pointerEvents = 'none';
-      clone.style.width = `${width}px`;
-      clone.style.left = '-99999px';
-      clone.style.top = '0';
-      clone.style.height = 'auto';
-      window.document.body.appendChild(clone);
-      const needsToggle = clone.scrollHeight - clone.clientHeight > 1;
-      window.document.body.removeChild(clone);
-      setCanToggleDescription(needsToggle);
-    };
-
-    measure();
-    window.addEventListener('resize', measure);
-    return () => window.removeEventListener('resize', measure);
-  }, [description]);
 
   const mergedChapters = useMemo(() => {
     const base = (manga?.chapters || []).map((chapter) => (
@@ -701,11 +655,7 @@ const MangaDetail = () => {
   }, [mangaDexGroupId, mangaDexGroupOptions]);
 
   if (isLoading) {
-    return (
-      <div className="container mx-auto px-4 py-20 text-center">
-        <Loader2 className="w-8 h-8 animate-spin text-primary mx-auto" />
-      </div>
-    );
+    return <MangaDetailLoader />;
   }
 
   if (error) {
@@ -825,154 +775,67 @@ const MangaDetail = () => {
   const detailCoverFallback = isMangaDex ? getMangaDexImageFallback(detailCover) || manga.cover : manga.cover;
 
   return (
-    <div className="min-h-screen -mt-16 pt-0">
-      {/* Banner */}
-      <div className="relative h-64 md:h-80 overflow-hidden">
-        <OptimizedImage src={detailCover} fallbackSrc={detailCoverFallback} alt="" className="w-full h-full object-cover blur-xl scale-110 opacity-30" priority />
-        <div className="absolute inset-0 bg-gradient-to-b from-background/50 to-background" />
-        <div className="absolute inset-0 comic-dots" />
-      </div>
-
-      <div className="container mx-auto px-4 -mt-48 md:-mt-56 relative z-10">
-        <motion.div
-          initial={{ opacity: 0, y: 20 }}
-          animate={{ opacity: 1, y: 0 }}
-          className="flex flex-col md:flex-row gap-6"
-        >
-          {/* Cover */}
-          <motion.div
-            initial={{ rotate: -2 }}
-            animate={{ rotate: 1 }}
-            className="w-48 md:w-56 shrink-0 mx-auto md:mx-0"
-          >
-            <OptimizedImage src={detailCover} fallbackSrc={detailCoverFallback} alt={manga.title} className="w-full aspect-[3/4] object-cover rounded-xl comic-border-accent" priority />
-          </motion.div>
-
-          {/* Info */}
-          <div className="flex-1 min-w-0">
-            <h1 className="text-2xl md:text-3xl font-comic tracking-wide mb-1">{manga.title}</h1>
-            {manga.altTitle && <p className="text-sm text-muted-foreground mb-3 italic">{manga.altTitle}</p>}
-
-            <RatingStars
-              rating={realRating}
-              count={realRatingCount}
-              size="md"
-              mangaSlug={detailReadySlug}
-              interactive={isLoggedIn}
-              userScore={myRatingData?.score}
-              onRated={() => {
-                qc.invalidateQueries({ queryKey: ['rating', detailReadySlug] });
-                qc.invalidateQueries({ queryKey: ['rating', 'me', detailReadySlug] });
-                qc.invalidateQueries({ queryKey: ['rating', 'batch'] });
-                qc.invalidateQueries({ queryKey: ['manga', 'list'] });
-                qc.invalidateQueries({ queryKey: ['manga', 'homepage'] });
+    <>
+      <MangaDetailLayout
+        manga={manga}
+        detailCover={detailCover}
+        detailCoverFallback={detailCoverFallback}
+        description={description}
+        adminNote={adminNote}
+        rating={
+          <RatingStars
+            rating={realRating}
+            count={realRatingCount}
+            size="md"
+            mangaSlug={detailReadySlug}
+            interactive={isLoggedIn}
+            userScore={myRatingData?.score}
+            onRated={() => {
+              qc.invalidateQueries({ queryKey: ['rating', detailReadySlug] });
+              qc.invalidateQueries({ queryKey: ['rating', 'me', detailReadySlug] });
+              qc.invalidateQueries({ queryKey: ['rating', 'batch'] });
+              qc.invalidateQueries({ queryKey: ['manga', 'list'] });
+              qc.invalidateQueries({ queryKey: ['manga', 'homepage'] });
+            }}
+          />
+        }
+        actions={<>
+          {!fetchedManga && fastDetailQuery.isFetching && (
+            <button disabled className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-primary/60 text-primary-foreground text-sm font-bold">
+              <Loader2 className="w-4 h-4 animate-spin" /> Đang tải chương
+            </button>
+          )}
+          {savedChapterUnavailable && (
+            <p className="text-sm text-muted-foreground">Chương đã lưu chưa có trong danh sách hiện tại. Bạn có thể chọn chương bên dưới.</p>
+          )}
+          {startChapter && !savedChapterUnavailable && (
+            <Link
+              to={`/chapter/${startChapter.id}`}
+              onClick={event => {
+                if (!event.defaultPrevented && event.button === 0 && !event.metaKey &&
+                    !event.ctrlKey && !event.altKey && !event.shiftKey) startChapterLoad(startChapter.id);
               }}
-            />
-
-            <div className="flex flex-wrap items-center gap-4 mt-3 text-sm text-muted-foreground">
-              <span className="flex items-center gap-1 font-medium"><Users className="w-4 h-4 text-primary" /> {manga.author}</span>
-              <span className="flex items-center gap-1"><Eye className="w-4 h-4" /> {manga.views.toLocaleString()} lượt xem</span>
-              <span className="flex items-center gap-1"><Calendar className="w-4 h-4" /> {manga.year}</span>
-              <span className={`px-2.5 py-0.5 rounded-lg text-xs font-bold uppercase comic-shadow ${
-                manga.status === 'ongoing' ? 'bg-manga-green/20 text-manga-green border border-manga-green/30' :
-                manga.status === 'completed' ? 'bg-primary/20 text-primary border border-primary/30' :
-                'bg-manga-orange/20 text-manga-orange border border-manga-orange/30'
-              }`}>{statusVi[manga.status] || manga.status}</span>
-            </div>
-
-            <motion.div
-              layout
-              transition={{ layout: { duration: 0.28, ease: 'easeInOut' } }}
-              className="mt-4 max-w-2xl overflow-hidden"
+              state={{
+                mangaSlug: detailReadySlug,
+                mangaId: manga.id,
+                mangaTitle: manga.title,
+                mangaThumb: manga.cover,
+                chapterNumber: startChapter.number,
+                chapterTitle: startChapter.title,
+                chapters: mergedChapters.map(toReaderChapterState),
+                chapterSourceFilter: readerChapterSourceFilter,
+                resume: resumeChapter ? latestHistory : undefined,
+                resumeViewer: user?.id,
+              }}
+              className="px-5 py-2.5 rounded-xl bg-manga-red text-white font-bold text-sm hover:bg-manga-red/90 transition-colors shadow-lg flex items-center gap-2"
             >
-              <motion.p
-                ref={descriptionRef}
-                layout
-                transition={{ layout: { duration: 0.28, ease: 'easeInOut' } }}
-                className={`text-sm text-muted-foreground leading-relaxed ${!isDescExpanded && canToggleDescription ? 'line-clamp-4 md:line-clamp-5' : ''}`}
-              >
-                {description || '—'}
-              </motion.p>
-              {canToggleDescription && (
-                <button
-                  type="button"
-                  onClick={() => setIsDescExpanded((v) => !v)}
-                  className="mt-1 text-xs font-bold text-primary hover:underline"
-                >
-                  {isDescExpanded ? 'Thu gọn' : 'Hiển thêm'}
-                </button>
-              )}
-            </motion.div>
-
-            {adminNote && (
-              <div className="mt-4 max-w-2xl rounded-xl border border-primary/30 bg-primary/10 p-3">
-                <div className="flex items-center gap-2 mb-1.5">
-                  <StickyNote className="w-4 h-4 text-primary" />
-                  <p className="text-xs font-bold uppercase tracking-wide text-primary">Ghi chú từ Admin</p>
-                </div>
-                <p className="text-sm text-foreground/90 whitespace-pre-line leading-relaxed">{adminNote}</p>
-              </div>
-            )}
-
-            <div className="flex flex-wrap gap-1.5 mt-4">
-              {manga.genres.map((g, i) => <TagBadge key={g} tag={g} onClick={() => navigate(`/manga?genre=${encodeURIComponent(manga.tags[i] || g)}`)} />)}
-            </div>
-
-            <div className="flex flex-wrap gap-3 mt-6">
-              {!fetchedManga && fastDetailQuery.isFetching && (
-                <button disabled className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-primary/60 text-primary-foreground text-sm font-bold">
-                  <Loader2 className="w-4 h-4 animate-spin" /> Đang tải chương
-                </button>
-              )}
-              {savedChapterUnavailable && (
-                <p className="text-sm text-muted-foreground">Chương đã lưu chưa có trong danh sách hiện tại. Bạn có thể chọn chương bên dưới.</p>
-              )}
-              {startChapter && !savedChapterUnavailable && (
-                <Link
-                  to={`/chapter/${startChapter.id}`}
-                  onClick={event => {
-                    if (!event.defaultPrevented && event.button === 0 && !event.metaKey &&
-                        !event.ctrlKey && !event.altKey && !event.shiftKey) startChapterLoad(startChapter.id);
-                  }}
-                  state={{
-                    mangaSlug: detailReadySlug,
-                    mangaId: manga.id,
-                    mangaTitle: manga.title,
-                    mangaThumb: manga.cover,
-                    chapterNumber: startChapter.number,
-                    chapterTitle: startChapter.title,
-                    chapters: mergedChapters.map(toReaderChapterState),
-                    chapterSourceFilter: readerChapterSourceFilter,
-                    resume: resumeChapter ? latestHistory : undefined,
-                    resumeViewer: user?.id,
-                  }}
-                  className="px-5 py-2.5 rounded-xl bg-manga-red text-white font-bold text-sm hover:bg-manga-red/90 transition-colors shadow-lg flex items-center gap-2"
-                >
-                  <BookOpen className="w-4 h-4" /> {resumeChapter ? 'Đọc tiếp' : 'Đọc ngay'}
-                </Link>
-              )}
-              <button
-                onClick={handleToggleFollow}
-                className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-bold transition-all border-2 comic-shadow ${
-                  isFollowed ? 'bg-manga-red/20 border-manga-red/50 text-manga-red' : 'bg-secondary border-border text-muted-foreground hover:text-foreground hover:border-primary/30'
-                }`}
-              >
-                <Heart className={`w-4 h-4 ${isFollowed ? 'fill-current' : ''}`} />
-                {isFollowed ? 'Đang theo dõi' : 'Theo dõi'}
-              </button>
-              <button
-                onClick={handleToggleBookmark}
-                className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-bold transition-all border-2 comic-shadow ${
-                  isBookmarked ? 'bg-manga-yellow/20 border-manga-yellow/50 text-manga-yellow' : 'bg-secondary border-border text-muted-foreground hover:text-foreground hover:border-primary/30'
-                }`}
-              >
-                <Bookmark className={`w-4 h-4 ${isBookmarked ? 'fill-current' : ''}`} />
-                {isBookmarked ? 'Đã lưu' : 'Lưu truyện'}
-              </button>
-            </div>
-          </div>
-        </motion.div>
-
+              <BookOpen className="w-4 h-4" /> {resumeChapter ? 'Đọc tiếp' : 'Đọc ngay'}
+            </Link>
+          )}
+          <LibraryActions isFollowed={isFollowed} isBookmarked={isBookmarked}
+            handleToggleFollow={handleToggleFollow} handleToggleBookmark={handleToggleBookmark} />
+        </>}
+      >
         {/* Chapters */}
         <div className="mt-12 bg-card rounded-xl comic-border p-6">
           {isLoadingFullMangaDex && (
@@ -1107,7 +970,7 @@ const MangaDetail = () => {
         <div className="mt-8 bg-card rounded-xl comic-border p-6">
           <CommentSection mangaSlug={detailReadySlug} chapterMap={chapterMap} />
         </div>
-      </div>
+      </MangaDetailLayout>
 
       {showMatureGateDialog && (
         <div className="fixed inset-0 z-[90] bg-black flex items-center justify-center p-4">
@@ -1158,7 +1021,7 @@ const MangaDetail = () => {
           </motion.div>
         </div>
       )}
-    </div>
+    </>
   );
 };
 

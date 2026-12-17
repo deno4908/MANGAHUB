@@ -1,3 +1,4 @@
+import { libraryPath, useLibraryList } from '@/hooks/usePrivateLibrary';
 import { useBookmarks, useToggleBookmark } from '@/hooks/useApi';
 import { Link } from 'react-router-dom';
 import { motion } from 'framer-motion';
@@ -6,10 +7,13 @@ import OptimizedImage from '@/components/ui/OptimizedImage';
 import { getSavedMangaDetailPath, resolveSavedMangaCover } from '@/lib/savedManga';
 
 const BookmarksPage = () => {
-  const { data: bookmarks = [], isLoading } = useBookmarks();
+  const { data: publicRows = [], isLoading } = useBookmarks();
   const toggleBookmark = useToggleBookmark();
 
-  if (isLoading) {
+  const library = useLibraryList('bookmark');
+  const bookmarks = [...library.items, ...publicRows];
+
+  if (isLoading || (!bookmarks.length && library.loading)) {
     return (
       <div className="container mx-auto px-4 py-20 flex justify-center">
         <Loader2 className="w-8 h-8 animate-spin text-primary" />
@@ -35,7 +39,7 @@ const BookmarksPage = () => {
       ) : (
         <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3 md:gap-4">
           {bookmarks.map((bm: any, i: number) => {
-            const cover = resolveSavedMangaCover(bm.manga_source_slug || bm.manga_slug, bm.manga_thumb, bm.manga_thumb_fallback, 256);
+            const cover = bm.privateBook ? { primary: bm.manga_thumb, fallback: undefined } : resolveSavedMangaCover(bm.manga_source_slug || bm.manga_slug, bm.manga_thumb, bm.manga_thumb_fallback, 256);
             return (
             <motion.div
               key={bm.manga_slug}
@@ -44,7 +48,7 @@ const BookmarksPage = () => {
               transition={{ delay: Math.min(i, 3) * 0.05 }}
               className="group relative"
             >
-              <Link to={getSavedMangaDetailPath(bm)} className="block">
+              <Link to={bm.privateBook ? libraryPath(bm.manga_slug) : getSavedMangaDetailPath(bm)} className="block">
                 <div className="aspect-[3/4] rounded-lg overflow-hidden bg-muted">
                   <OptimizedImage
                     src={cover.primary}
@@ -57,7 +61,7 @@ const BookmarksPage = () => {
                 <p className="text-sm font-semibold mt-1.5 line-clamp-2">{bm.manga_title}</p>
               </Link>
               <button
-                onClick={() => toggleBookmark.mutate({ slug: bm.manga_slug, title: bm.manga_title, thumb: bm.manga_thumb, isBookmarked: true })}
+                onClick={() => bm.privateBook ? library.remove(bm.privateBook) : toggleBookmark.mutate({ slug: bm.manga_slug, title: bm.manga_title, thumb: bm.manga_thumb, isBookmarked: true })}
                 className="absolute top-1.5 right-1.5 p-1.5 rounded-full bg-background/80 backdrop-blur-sm opacity-0 group-hover:opacity-100 transition-opacity hover:bg-destructive/20"
               >
                 <X className="w-3.5 h-3.5 text-muted-foreground hover:text-destructive" />

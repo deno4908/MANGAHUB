@@ -4,6 +4,20 @@ import { fetchWithTimeout } from './http';
 
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
 
+it('streams library metadata before the final title arrives', async () => {
+  vi.stubGlobal('window', { location: {origin: 'https://app.example'} });
+  let writer!: ReadableStreamDefaultController<Uint8Array>;
+  const bytes = new TextEncoder().encode('{"id":"first"}\n');
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(new ReadableStream<Uint8Array>({
+    start(controller) { writer = controller; writer.enqueue(bytes); },
+  }), { headers: { 'Content-Type': 'application/x-ndjson' } })));
+  const response = await fetchWithTimeout('https://app.example/api/admin/library/metadata?stream=true', { method: 'POST' });
+  const reader = response.body!.getReader();
+  expect((await reader.read()).value).toEqual(bytes);
+  writer.close();
+  expect((await reader.read()).done).toBe(true);
+});
+
 it('keeps the timeout active after headers while the body is stalled', async () => {
   vi.useFakeTimers();
   vi.stubGlobal('fetch', vi.fn(async (_url, options) => new Response(new ReadableStream({

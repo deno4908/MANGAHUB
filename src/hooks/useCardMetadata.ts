@@ -53,7 +53,7 @@ export function useCanonicalMangaRecords<T extends MangaRecord>(records: T[] | u
     const id = savedMangaLookupId(record);
     const title = record.manga_title || record.title || record.name;
     const cover = record.manga_thumb || record.cover || record.cover_url || record.thumb;
-    return record.source !== 'uploaded' && !record.is_user_upload && /^[a-z0-9]+(?:-+[a-z0-9]+)*$/.test(id)
+    return record.source !== 'damconuong' && record.source !== 'uploaded' && !record.is_user_upload && /^[a-z0-9]+(?:-+[a-z0-9]+)*$/.test(id)
       && (refreshMetadata || isLegacyQQIdentifier(id) || needsCanonicalTitle(id, title) || (fillMissingCovers && needsSavedCover(cover)));
   }).map(savedMangaLookupId))] : [], [records, enabled, fillMissingCovers, refreshMetadata]);
   const savedTitles = useMemo(() => new Map((refreshMetadata ? records || [] : []).map(record => [
@@ -74,7 +74,7 @@ export function useCanonicalMangaRecords<T extends MangaRecord>(records: T[] | u
       // Resolve them in the background while native QQ/MDX/uploaded saves stay visible.
       if (enabled && hideUnmatchedLegacy && isLegacySavedManga(record)
           && !byId.get(savedMangaLookupId(record))) return false;
-      if (retainUnavailable || record.source === 'uploaded' || record.is_user_upload) return true;
+      if (record.source === 'damconuong' || retainUnavailable || record.source === 'uploaded' || record.is_user_upload) return true;
       const id = recordId(record);
       const mustMatch = requireQQMatch && enabled &&
         (isLegacyQQIdentifier(id) || (refreshMetadata && !normalizeMangaDexId(id)));
@@ -83,7 +83,7 @@ export function useCanonicalMangaRecords<T extends MangaRecord>(records: T[] | u
     }).map(record => {
       const id = recordId(record);
       const item = byId.get(savedMangaLookupId(record));
-      if (!item || record.source === 'uploaded' || record.is_user_upload) return record;
+      if (!item || record.source === 'damconuong' || record.source === 'uploaded' || record.is_user_upload) return record;
       if (requireQQMatch && 'cover' in record && 'chapters' in record) {
         return applyCardMetadata(record as unknown as Manga, {
           ...item, title: needsCanonicalTitle(id, record.title) ? item.title : record.title,
