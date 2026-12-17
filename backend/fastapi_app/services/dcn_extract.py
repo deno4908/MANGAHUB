@@ -389,6 +389,7 @@ def parse(html, url, *, latest=False, genre_directory=None):
 
     # Extract card-level updated labels on real listing pages (.manga-vertical)
     card_updated = {}
+    card_labels = {}
     groups = {}
     if kind == "listing":
         for group, card in ((key, node) for key, part in [("latest", root), *extra_sections.items()]
@@ -404,6 +405,18 @@ def parse(html, url, *, latest=False, genre_directory=None):
                 continue
             slug = p[1]
             groups.setdefault(slug, set()).add(group)
+            # Only attributes of this card belong to the book. The navigation
+            # and the genre directory elsewhere on the page are unrelated.
+            for link in card.find_all("a", href=re.compile(r"/(?:the-loai|tag)/")):
+                href = link["href"].removeprefix(ORIGIN)
+                if not re.fullmatch(r"/(?:the-loai|tag)/[^/?#]+/?", href):
+                    continue
+                text = label(link)
+                if text and len(text) <= 80:
+                    field = "genres" if href.startswith("/the-loai/") else "card_tags"
+                    values = card_labels.setdefault(slug, {}).setdefault(field, [])
+                    if text not in values:
+                        values.append(text)
             # The relative updated time span sits next to h4 inside the card footer
             time_node = card.select_one(".p-3 span.whitespace-nowrap, .p-3 .text-gray-400 span")
             if time_node:
@@ -460,6 +473,7 @@ def parse(html, url, *, latest=False, genre_directory=None):
         for book in books.values():
             if not book["title"]:
                 continue
+            book.update(card_labels.get(book["slug"], {}))
             if not book.get("updated_label"):
                 book.pop("updated_label", None)
             items.append(book)

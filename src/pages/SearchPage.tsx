@@ -2,6 +2,7 @@ import { useState, useMemo, useEffect, useCallback, useRef } from "react";
 import { useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLibraryOwner } from '@/hooks/usePrivateLibrary';
+import { librarySearchOptions } from '@/lib/librarySearch';
 import { searchPageOptions } from '@/lib/searchQuery';
 import { warmCovers } from '@/lib/coverCache';
 import { resolveSavedMangaCover } from '@/lib/savedManga';
@@ -92,10 +93,8 @@ const SearchPage = () => {
   const includeLibrary = Boolean(owner && trimmedDebouncedQuery && !selectedGenres.length);
   const publicLimit = includeLibrary ? 18 : 24;
   const privateSearch = useQuery({
-    queryKey: ['private-library', owner, 'search', trimmedDebouncedQuery, page],
+    ...librarySearchOptions(owner, trimmedDebouncedQuery, page),
     enabled: includeLibrary,
-    queryFn: async ({ signal }) => adaptListData(await mangaApi.librarySearch(trimmedDebouncedQuery, page, signal)),
-    staleTime: 60_000, retry: false,
   });
   const privateResults = includeLibrary ? privateSearch.data : undefined;
   const serverSearchPage = page;

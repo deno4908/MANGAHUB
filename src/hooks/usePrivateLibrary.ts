@@ -1,4 +1,5 @@
 import { toast } from 'sonner';
+import { useEffect } from 'react';
 import { useMutation, useQueryClient, useQuery } from '@tanstack/react-query';
 import { useUserStore } from '@/store/userStore';
 import { useSettingsStore } from '@/store/settingsStore';
@@ -109,6 +110,18 @@ export function applyLibraryStats(client: QueryClient, owner: string, book: stri
 
 export function useLibraryPreview(keyword = '', enabled = true) {
   const owner = useLibraryOwner();
+  useEffect(() => {
+    // Only warm the private cover connection during an authorized Home load.
+    // No image or identifying book URL is sent in this hint.
+    if (!owner || !enabled || keyword || document.hidden) return;
+    const connection = (navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
+    if (connection?.saveData || connection?.effectiveType?.includes('2g')) return;
+    const link = document.createElement('link');
+    link.rel = 'preconnect';
+    link.href = 'https://zs.wtcdn.xyz';
+    document.head.append(link);
+    return () => link.remove();
+  }, [owner, enabled, keyword]);
   const result = useQuery<Manga[]>({
     queryKey: ['private-library', owner, 'preview', keyword],
     queryFn: async ({ signal }) => {

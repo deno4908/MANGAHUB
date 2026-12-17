@@ -15,6 +15,7 @@ from fastapi_app.services.mixed_catalog_store import CatalogStore
 def data(tmp_path, monkeypatch):
     path = tmp_path / "private.db"
     monkeypatch.setenv("PRIVATE_LIBRARY_PATH", str(path))
+    monkeypatch.setenv("PRIVATE_LIBRARY_DIRECT", "0")
     monkeypatch.delenv("PRIVATE_LAB_PORT", raising=False)
     src = tmp_path / "snapshot.db"
     with sqlite3.connect(src) as db:
@@ -29,6 +30,9 @@ def data(tmp_path, monkeypatch):
             INSERT INTO chapter_pages VALUES('dcn-ch-abc','https://zs.wtcdn.xyz/','["test.jpg"]');
         """)
     assert build_index(src, path) == 1
+    # Detail always uses the live service. Supply the same local fixture
+    # instead of contacting a real site for a fictitious title.
+    monkeypatch.setattr(api.dcn_live, "detail", AsyncMock(side_effect=lambda book: Library(path).detail(book)))
     return path
 
 

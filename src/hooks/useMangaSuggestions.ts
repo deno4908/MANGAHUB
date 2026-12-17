@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
+import type { QueryClient } from '@tanstack/react-query';
+import { librarySearchOptions } from '@/lib/librarySearch';
 import { mangaApi } from '@/lib/api';
 import { adaptMangaItem } from '@/lib/adapters';
 import { isMatureManga } from '@/lib/contentFilter';
@@ -10,9 +12,9 @@ const keyOf = (text: string) => text.trim().toLocaleLowerCase();
 const publicSources = ['uploaded', 'truyenqq', 'mangadex'] as const;
 
 export function useMangaSuggestions(keyword: string, options: {
-  enabled?: boolean; showMature?: boolean; viewerKey?: string; library?: boolean;
+  enabled?: boolean; showMature?: boolean; viewerKey?: string; library?: boolean; client?: QueryClient;
 } = {}) {
-  const { enabled = true, showMature = false, viewerKey = 'guest' } = options;
+  const { enabled = true, showMature = false, viewerKey = 'guest', client } = options;
   const library = Boolean(options.library && showMature);
   const [state, setState] = useState<State>(empty);
   const cache = useRef(new Map<string, { items: Manga[]; expires: number }>());
@@ -51,12 +53,29 @@ export function useMangaSuggestions(keyword: string, options: {
       for (const { source, index } of missing) {
         void (async () => {
           try {
-            const payload = source === 'damconuong'
-              ? await mangaApi.libraryPreview(query, controller.signal)
-              : await mangaApi.searchSuggestions(query, source, { showMature, signal: controller.signal });
+            let items: Manga[];
+            if (source === 'damconuong' && client) {
+              const lookup = librarySearchOptions(viewerKey, query, 1);
+              const cancelUnused = () => {
+                // Allow the destination route to subscribe before cancelling a suggestion.
+                window.setTimeout(() => {
+                  void client.cancelQueries({ queryKey: lookup.queryKey, exact: true, type: 'inactive' });
+                }, 100);
+              };
+              controller.signal.addEventListener('abort', cancelUnused, { once: true });
+              try {
+                items = (await client.fetchQuery(lookup)).items;
+              } finally {
+                controller.signal.removeEventListener('abort', cancelUnused);
+              }
+            } else {
+              const payload = source === 'damconuong'
+                ? await mangaApi.libraryPreview(query, controller.signal)
+                : await mangaApi.searchSuggestions(query, source, { showMature, signal: controller.signal });
+              items = (payload?.data?.items || []).map(adaptMangaItem);
+            }
             if (!live) return;
-            results[index] = (payload?.data?.items || []).map(adaptMangaItem)
-              .filter((item: Manga) => showMature || !isMatureManga(item));
+            results[index] = items.filter(item => showMature || !isMatureManga(item));
             // Cache sources separately: a failed MDX request must not force a
             // successful QQ search to run again when reopening the same query.
             cache.current.set(`${query}:${source}`, { items: results[index], expires: Date.now() + 60_000 });
@@ -67,7 +86,7 @@ export function useMangaSuggestions(keyword: string, options: {
       }
     }, 120);
     return () => { live = false; window.clearTimeout(timer); controller.abort(); };
-  }, [query, enabled, showMature, viewerKey, library]);
+  }, [query, enabled, showMature, viewerKey, library, client]);
 
   return owner.current.library === library && owner.current.viewerKey === viewerKey ? state : empty;
 }

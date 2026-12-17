@@ -9,7 +9,7 @@ export function allowBrowsePrefetch() {
     && !connection?.saveData && !['slow-2g', '2g'].includes(connection?.effectiveType || '');
 }
 
-export function useMixedBrowsePrefetch(enabled: boolean, filters: MixedBrowseFilters, mature: boolean, pages: number[], owner = '', onlyLibrary = false) {
+export function useMixedBrowsePrefetch(enabled: boolean, filters: MixedBrowseFilters, mature: boolean, pages: number[], owner = '', onlyLibrary = false, fromHome = false) {
   const client = useQueryClient();
   const filterKey = JSON.stringify(filters);
   const cacheKey = owner ? JSON.stringify([owner, onlyLibrary, filters]) : filterKey;
@@ -35,8 +35,11 @@ export function useMixedBrowsePrefetch(enabled: boolean, filters: MixedBrowseFil
         return !(owner && scope === 'private-library' && user === owner &&
           (kind === 'card' || kind === 'count' || kind === 'updates' || kind === 'preview'));
       } });
-      if (busy > 0) { timer = setTimeout(schedule, 1500); return; }
+      if (busy > 0) { timer = setTimeout(schedule, fromHome && numbers[0] === 1 ? 400 : 1500); return; }
       const page = numbers.shift()!;
+      if (fromHome && page === 1) {
+        void import('@/pages/MixedBrowseManga').catch(() => {});
+      }
       owned.add(page);
       void client.prefetchQuery({ ...mixedBrowseOptions(client, JSON.parse(filterKey), mature, page, owner, onlyLibrary), retry: false })
         .finally(() => { if (!stopped && numbers.length) timer = setTimeout(schedule, 1500); });
@@ -49,7 +52,7 @@ export function useMixedBrowsePrefetch(enabled: boolean, filters: MixedBrowseFil
       });
       else next();
     };
-    timer = setTimeout(schedule, owner && !onlyLibrary && filters.sort === 'popular' ? 1200 : 3500);
+    timer = setTimeout(schedule, fromHome ? 350 : owner && !onlyLibrary && filters.sort === 'popular' ? 1200 : 3500);
     const hidden = () => {
       if (document.visibilityState !== 'visible') {
         void client.cancelQueries({ predicate: query => query.queryKey[0] === namespace && query.queryKey[1] === 'mixed-browse-v1'
@@ -65,5 +68,5 @@ export function useMixedBrowsePrefetch(enabled: boolean, filters: MixedBrowseFil
         && query.queryKey[2] === cacheKey && query.queryKey[3] === mature && owned.has(Number(query.queryKey[4]))
         && query.getObserversCount() === 0 });
     };
-  }, [client, enabled, filterKey, mature, pagesKey, namespace, cacheKey, owner, onlyLibrary]);
+  }, [client, enabled, filterKey, mature, pagesKey, namespace, cacheKey, owner, onlyLibrary, fromHome]);
 }

@@ -2,10 +2,15 @@ import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mangaApi } from '@/lib/api';
 import { useMangaSuggestions } from './useMangaSuggestions';
+import { QueryClient } from '@tanstack/react-query';
+import { librarySearchOptions } from '@/lib/librarySearch';
 
 const requests = vi.hoisted(() => ({ qq: vi.fn(), mdx: vi.fn() }));
-vi.mock('@/lib/api', () => ({ mangaApi: { searchSuggestions: vi.fn() } }));
-vi.mock('@/lib/adapters', () => ({ adaptMangaItem: (item: any) => ({ ...item, id: item.slug }) }));
+vi.mock('@/lib/api', () => ({ mangaApi: { searchSuggestions: vi.fn(), librarySearch: vi.fn() } }));
+vi.mock('@/lib/adapters', () => ({
+  adaptMangaItem: (item: any) => ({ ...item, id: item.slug }),
+  adaptListData: (response: any) => response.data,
+}));
 vi.mock('@/lib/contentFilter', () => ({ isMatureManga: (item: any) => item.mature === true }));
 const page = (...items: any[]) => ({ data: { items } });
 const qq = (slug = 'qq-123') => ({ slug, source: 'truyenqq' });
@@ -23,6 +28,22 @@ describe('independent source suggestions', () => {
       source === 'uploaded' ? Promise.resolve(page()) : (source === 'truyenqq' ? requests.qq : requests.mdx)(q, options));
   });
   afterEach(() => { cleanup(); vi.useRealTimers(); });
+
+  it('reuses the first private page for search, scoped to the same viewer and page', async () => {
+    const client = new QueryClient();
+    const resultPage = { items: [{ id: 'dcn-test', source: 'damconuong' }], totalItems: 24 };
+    vi.mocked(mangaApi.librarySearch).mockResolvedValue({ data: resultPage });
+    const { result } = renderHook(() => useMangaSuggestions('Test', {
+      client, library: true, showMature: true, viewerKey: 'admin',
+    }));
+    await debounce();
+    expect(result.current.items).toEqual(resultPage.items);
+    expect(await client.fetchQuery(librarySearchOptions('admin', 'Test', 1))).toEqual(resultPage);
+    expect(mangaApi.librarySearch).toHaveBeenCalledTimes(1);
+    expect(client.getQueryData(librarySearchOptions('admin', 'Test', 2).queryKey)).toBeUndefined();
+    expect(client.getQueryData(librarySearchOptions('other', 'Test', 1).queryKey)).toBeUndefined();
+    client.clear();
+  });
 
   it('shows MangaDex while QQ is pending, then shows results from both sources', async () => {
     const slow = pending();

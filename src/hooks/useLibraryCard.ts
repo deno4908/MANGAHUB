@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
-import { mangaApi, type LibraryMetadata } from '@/lib/api';
+import { skipToken, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
+import { mangaApi, type LibraryDetail, type LibraryMetadata } from '@/lib/api';
 import { adaptMangaItem } from '@/lib/adapters';
 import type { Manga } from '@/types/manga';
 
@@ -56,27 +56,34 @@ export function useLibraryCard(owner: string, manga: Manga) {
   const client = useQueryClient();
   const ref = useRef<HTMLDivElement>(null);
   const [near, setNear] = useState(false);
-  useEffect(() => {
-    if (!owner || !ref.current) return;
-    if (!window.IntersectionObserver) { setNear(true); return; }
-    const observer = new IntersectionObserver(entries => {
-      setNear(entries.some(e => e.isIntersecting));
-    }, { rootMargin: '180px' });
-    observer.observe(ref.current);
-    return () => observer.disconnect();
-  }, [owner]);
   const book = manga.id.slice(4);
   const needsTags = !manga.libraryTagsResolved && manga.genres.length < 2;
+  const detail = owner && needsTags
+    ? client.getQueryState<LibraryDetail>(['private-library', owner, 'detail', book]) : undefined;
+  const known = detail?.data && !detail.isInvalidated && Date.now() - detail.dataUpdatedAt < 180_000
+    ? detail.data : undefined;
   const { data } = useQuery({
     queryKey: ['private-library', owner, 'card', book],
     enabled: Boolean(owner && book && near && needsTags),
     queryFn: ({ signal }) => enqueue(client, owner, book, signal),
+    initialData: () => known && adaptMangaItem({ ...known, source: 'damconuong', id: manga.id, slug: manga.id }),
+    initialDataUpdatedAt: detail?.dataUpdatedAt,
     staleTime: query => query.state.data ? 60 * 60_000 : 30_000,
     gcTime: 20 * 60_000, retry: false,
   });
+  const observe = Boolean(owner && book && needsTags && !data);
+  useEffect(() => {
+    if (!observe || !ref.current) return;
+    if (!window.IntersectionObserver) { setNear(true); return; }
+    const observer = new IntersectionObserver(entries => {
+      setNear(entries.some(e => e.isIntersecting));
+    }, { rootMargin: '320px 0px' });
+    observer.observe(ref.current);
+    return () => observer.disconnect();
+  }, [observe, owner, book]);
   const { data: stats } = useQuery<import('@/lib/api').LibraryStats>({
     queryKey: ['private-library', owner, 'stats', book],
-    enabled:false, gcTime:180_000,
+    queryFn: skipToken, gcTime:180_000,
   });
   const card = data && needsTags
     ? { ...manga, libraryCardTags: data.libraryCardTags, genres: data.genres.length ? data.genres : manga.genres,

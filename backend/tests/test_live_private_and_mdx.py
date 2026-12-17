@@ -207,6 +207,55 @@ def test_private_alerts_baseline_dedup_read_delete(tmp_path, monkeypatch):
     assert "alerts" not in _preferences("b")
     assert not (tmp_path / "no.db").exists()
 
+def test_listing_returns_card_tags_without_detail_request(monkeypatch):
+    parser = live.parser()
+    monkeypatch.setattr(live, "_cache", {})
+    monkeypatch.setattr(live, "_summaries", {})
+    listing = parser.parse("""
+        <main><a href="/the-loai/unrelated">Menu</a>
+        <div class="manga-vertical"><a href="/truyen/first">First</a>
+        <a href="/the-loai/action">Action</a><a href="/the-loai/action">Action</a>
+        <a href="/tag/studio">Studio</a></div>
+        <div class="manga-vertical"><a href="/truyen/second">Second</a></div></main>
+    """, parser.ORIGIN + "/danh-sach")
+    a, b = (live.card(row, 0) for row in listing["items"])
+    assert [x["name"] for x in a["category"]] == ["Action"]
+    assert a["cardTags"] == ["Studio"]
+    assert not b["category"] and not b["cardTags"]
+    assert not a["tagsResolved"]  # A listing may omit other detail tags.
+
+
+def test_metadata_reuses_free_slots_while_keeping_order(monkeypatch):
+    async def run():
+        release = asyncio.Event()
+        active = 0
+
+        async def lookup(book):
+            nonlocal active
+            active += 1
+            assert active <= 4
+            if book == 0:
+                await release.wait()
+            if book == 5:
+                release.set()
+            active -= 1
+            return {"id": book}
+
+        monkeypatch.setattr(live, "_summary", lookup)
+        rows = await asyncio.wait_for(live.metadata(list(range(6))), timeout=1)
+        assert [row["id"] for row in rows] == list(range(6))
+    asyncio.run(run())
+
+
+def test_keyword_preview_avoids_reloading_home_with_ready_index(monkeypatch):
+    monkeypatch.setattr(live, "_index", ("title",))
+    monkeypatch.setattr(live, "_index_until", float("inf"))
+    monkeypatch.setattr(live, "_cache", {})
+    monkeypatch.setattr(live, "load", AsyncMock(side_effect=AssertionError("Unexpected Home lookup")))
+    monkeypatch.setattr(live, "_summary", AsyncMock(return_value={"id": "title"}))
+    assert asyncio.run(live.preview("title")) == [{"id": "title"}]
+
+
 def test_three_home_feeds_dedup_by_book_not_title():
     parser = live.parser()
     def section(title, books):
@@ -363,7 +412,10 @@ def test_private_chapter_source_reader_and_public_links_are_distinct(monkeypatch
     protected = parser.parse('<div data-cipher-path="x" data-cipher-decoder="y"></div>', url)
     monkeypatch.setattr(live, "_active_origin", "")
     monkeypatch.setattr(live, "load", AsyncMock(return_value=protected))
-    assert asyncio.run(live.chapter(token)) == {"availability":"source_reader", "pages":[], "source_url":url}
+    assert asyncio.run(live.chapter(token)) == {
+        "availability": "source_reader", "pages": [], "source_url": url,
+        "reader": "py2", "reason": "missing cipher path",
+    }
     page = "https://zs.wtcdn.xyz/one.jpg"
     direct = parser.parse(f'<div id="reader"><img src="{page}"></div>', url)
     monkeypatch.setattr(live, "load", AsyncMock(return_value=direct))
@@ -383,6 +435,7 @@ def test_mixed_reader_does_not_return_partial_pages(monkeypatch, position):
     monkeypatch.setattr(live, "load", AsyncMock(return_value=result))
     assert asyncio.run(live.chapter(live.token(url))) == {
         "availability": "source_reader", "pages": [], "source_url": url,
+        "reader": "py2", "reason": "missing cipher path",
     }
 
 

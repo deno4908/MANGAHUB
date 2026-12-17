@@ -183,6 +183,20 @@ it('shows only the shared loader until the complete detail and chapter list arri
   expect(screen.getByText('- Test')).toBeInTheDocument();
 });
 
+it('shows known genres immediately from the same admin detail without another request', async () => {
+  viewer('admin');
+  const batch = vi.spyOn(mangaApi, 'libraryMetadata').mockResolvedValue([]);
+  client.setQueryData(['private-library', 'admin', 'detail', 'test'], {
+    ...detailFixture, category: [{ name: 'Adventure' }, { name: 'Art' }],
+  });
+  render(<QueryClientProvider client={client}><MemoryRouter>
+    <MangaGrid manga={[adaptMangaItem(item)]} />
+  </MemoryRouter></QueryClientProvider>);
+  expect(screen.getByText('Adventure')).toBeInTheDocument();
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 30)); });
+  expect(batch).not.toHaveBeenCalled();
+});
+
 it('batches visible card tags and leaves public lookups untouched', async () => {
   viewer('admin');
   let finish!: () => void;

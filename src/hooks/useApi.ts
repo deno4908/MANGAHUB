@@ -259,12 +259,14 @@ export function useHomepageCombined(maxChapters = 120, showMature = false) {
         try {
           // Index already hydrates aggregate/personal ratings in one deferred batch.
           const payload = await mangaApi.getHomepage({ attachRatings: false, lightweight: true, includeOngoing: false, timeoutMs: 20_000, signal: sourceSignal });
-          const visible = [...adaptListData(payload.latest || {}).items, ...adaptListData(payload.ongoing || {}).items]
+          const latest = adaptListData(payload.latest || {});
+          const ongoing = adaptListData(payload.ongoing || {});
+          const visible = [...latest.items, ...ongoing.items]
             .some(item => item.source !== 'mangadex' && !normalizeMangaDexId(item.id)
               && (showMature || !isMatureManga(item)));
           if (visible) {
-            warmHomepageCovers(adaptListData(payload.latest || {}).items, sourceSignal, showMature);
-            return payload;
+            warmHomepageCovers(latest.items, sourceSignal, showMature);
+            return { latest, ongoing, meta: payload.meta };
           }
         } catch (error) {
           if (sourceSignal.aborted || !canRecoverHomepage(error)) throw error;
@@ -283,9 +285,10 @@ export function useHomepageCombined(maxChapters = 120, showMature = false) {
         needsMangaDex ? readHomepageSource(sourceSignal => mangaApi.getMangaDexHomeBanner({ limit: 24,
           showMature, filterHidden: true, attachRatings: false, lightweight: true, timeoutMs: 12_000, signal: sourceSignal }), sources.signal)
           .then(value => {
-            if (!adaptListData(value).items.length) throw new Error('MangaDex home data unavailable');
-            warmHomepageCovers(adaptListData(value).items, sources.signal, showMature);
-            return value;
+            const list = adaptListData(value);
+            if (!list.items.length) throw new Error('MangaDex home data unavailable');
+            warmHomepageCovers(list.items, sources.signal, showMature);
+            return { list, data: value.data };
           }) : Promise.resolve(undefined),
       ]).finally(() => {
         signal.removeEventListener('abort', cancel);
@@ -302,15 +305,15 @@ export function useHomepageCombined(maxChapters = 120, showMature = false) {
       const mdxData = results[1].status === 'fulfilled' ? results[1].value : undefined;
       const failedQQSections: string[] = Array.isArray(qqData?.meta?.unavailable_sections)
         ? [...qqData.meta.unavailable_sections] : [];
-      const qqLatest = qqData ? adaptListData(qqData.latest || {}) : previous?.latest || adaptListData({});
-      const qqOngoing = qqData ? adaptListData(qqData.ongoing || {}) : previous?.ongoing || adaptListData({});
+      const qqLatest = qqData?.latest ?? previous?.latest ?? adaptListData({});
+      const qqOngoing = qqData?.ongoing ?? previous?.ongoing ?? adaptListData({});
       if (qqData && !qqLatest.items.length && !failedQQSections.includes('latest')) failedQQSections.push('latest');
       if (qqData && !qqOngoing.items.length && !qqData.meta?.omitted_sections?.includes('ongoing')
         && !failedQQSections.includes('ongoing')) failedQQSections.push('ongoing');
       const unavailableSources = (['truyenqq', 'mangadex'] as const)
         .filter((_, index) => results[index].status === 'rejected' || (index === 0 && failedQQSections.length > 0)
           || (index === 1 && mdxData?.data?.source_unavailable === true));
-      const mangadex = mdxData ? adaptListData(mdxData) : previous?.mangadex || adaptListData({});
+      const mangadex = mdxData?.list ?? previous?.mangadex ?? adaptListData({});
       const hasCompleteLatest = results.every(result => result.status === 'fulfilled')
         && mdxData?.data?.source_unavailable !== true
         && !failedQQSections.includes('latest') && qqLatest.items.length > 0 && mangadex.items.length > 0;
@@ -341,10 +344,9 @@ export function useHomepageCombined(maxChapters = 120, showMature = false) {
     },
     refetchIntervalInBackground: false,
   });
-  return {
-    ...homeQuery,
-    data: homeQuery.data ? { ...homeQuery.data, featured: featuredQuery.data } : undefined,
-  };
+  const data = useMemo(() => homeQuery.data ? { ...homeQuery.data, featured: featuredQuery.data } : undefined,
+    [homeQuery.data, featuredQuery.data]);
+  return { ...homeQuery, data };
 }
 
 export function useMangaDexViCatalog(

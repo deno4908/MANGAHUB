@@ -1,4 +1,4 @@
-import { lazy } from 'react';
+import { lazy, useEffect, useMemo } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, Navigate, useNavigate, useParams } from 'react-router-dom';
 import { BookOpen } from 'lucide-react';
@@ -15,7 +15,8 @@ import CommentSection from '@/components/manga/CommentSection';
 import { useSettingsStore } from '@/store/settingsStore';
 import type { Chapter } from '@/types/manga';
 
-const ChapterReader = lazy(() => import('./ChapterReader'));
+const loadReader = () => import('./ChapterReader');
+const ChapterReader = lazy(loadReader);
 const retryTemporary = (count: number, error: Error) =>
   count < 1 && [0, 408, 500, 502, 503, 504].includes((error as Error & { status?: number }).status || 0);
 
@@ -55,6 +56,15 @@ function LibraryContent({ owner, book, token }: { owner: string; book: string; t
     staleTime: query => query.state.data?.pages.length ? 600_000 : 0, retry: retryTemporary, retryDelay: 600,
   });
   const data = detail.data;
+  // Load the shared reader bundle alongside the two existing API calls.
+  useEffect(() => {
+    if (token) void loadReader().catch(() => {});
+  }, [token]);
+  const pages = useMemo(() => chapter.data?.pages.map(page => page.startsWith('/api/')
+    ? (window.location.origin === 'https://standby.mangahub.art'
+      ? window.location.origin + page
+      : (import.meta.env.VITE_API_URL || 'http://localhost:8000') + page)
+    : page), [chapter.data?.pages]);
   const id = 'dcn-' + book;
   const detailPath = libraryPath(id);
   const prefs = useLibraryPreferences(!token);
@@ -90,14 +100,9 @@ function LibraryContent({ owner, book, token }: { owner: string; book: string; t
     if (!listed && detail.isError) return <ChapterLoadState retry={() => void detail.refetch()} />;
     const missing = !listed || (chapter.error as { status?: number } | null)?.status === 404;
     if (!missing && !chapter.data?.pages.length && chapter.isFetching) return <ChapterLoadState loading />;
-    if (missing || !chapter.data?.pages.length) {
+    if (missing || !pages?.length) {
       return <ChapterLoadState missing={missing} retry={() => void chapter.refetch()} />;
     }
-    const pages = chapter.data.pages.map(page => page.startsWith('/api/')
-      ? (window.location.origin === 'https://standby.mangahub.art'
-        ? window.location.origin + page
-        : (import.meta.env.VITE_API_URL || 'http://localhost:8000') + page)
-      : page);
     return <ChapterReader library={{ token, book, cover: data.cover_url, title: data.name, pages,
       history: { owner, data: latest, isPending: history.isPending, isError: history.isError },
       chapters: chapters.map(ch => ({ ...ch, translationSource: 'damconuong', translationSourceLabel: 'Dâm Cô Nương' })),

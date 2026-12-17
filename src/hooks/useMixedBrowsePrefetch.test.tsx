@@ -38,6 +38,14 @@ it('opens DCN from a fresh complete Home window without mixing users, widgets or
   expect(mangaApi.getMixedBrowse).toHaveBeenCalledTimes(4);
 });
 
+it('warms the first All page during the first idle window after Home is ready', async () => {
+  renderHook(() => useMixedBrowsePrefetch(true, mixedFilters(), false, [1, 2], '', false, true), { wrapper });
+  await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+  expect(mangaApi.getMixedBrowse).toHaveBeenCalledTimes(1);
+  await client.fetchQuery(mixedBrowseOptions(client, mixedFilters(), false, 1));
+  expect(mangaApi.getMixedBrowse).toHaveBeenCalledTimes(1);
+});
+
 it('allows the all tab ranking to warm while private tags are streaming', async () => {
   void client.fetchQuery({ queryKey: ['private-library', 'owner', 'card', 'test'], queryFn: () => new Promise(() => {}) });
   renderHook(() => useMixedBrowsePrefetch(true, mixedFilters(), true, [1], 'owner'), { wrapper });

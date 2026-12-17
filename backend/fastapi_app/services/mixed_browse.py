@@ -298,10 +298,27 @@ async def page(*, db, hidden, catalog=None, **options):
     visible_mdx = [card['id'] for card in result['items'] if card.get('raw', {}).get('relationships') is not None]
     # Reuse the current thumbnail references so warm mixed cards take exactly
     # the existing image path. No additional metadata/source request is made.
-    cover_refs = await asyncio.to_thread(mdx.cache.get_many,
-        [f'mangadex:cover-url:v2:{mid}{suffix}' for mid in visible_mdx for suffix in ('', ':stale')]) if visible_mdx else {}
-    items, hints = [], {}
-    for card in result['items']:
+    # These caches use independent keys. Overlap their I/O without fetching
+    # any extra covers or changing the ordering selected by the catalog.
+    hints = {}
+    prepared = {
+        index: qq._item(card['raw'], card.get('observed'), cover_hints=hints)
+        for index, card in enumerate(result['items'])
+        if card.get('raw', {}).get('relationships') is None
+        and not (card.get('source') == 'damconuong' and catalog is not None)
+    }
+    keys = [f'mangadex:cover-url:v2:{mid}{suffix}' for mid in visible_mdx for suffix in ('', ':stale')]
+    if keys and hints:
+        cover_refs, _ = await asyncio.gather(
+            asyncio.to_thread(mdx.cache.get_many, keys),
+            asyncio.to_thread(qq._store_cover_hints, hints),
+        )
+    else:
+        cover_refs = await asyncio.to_thread(mdx.cache.get_many, keys) if keys else {}
+        if hints:
+            await asyncio.to_thread(qq._store_cover_hints, hints)
+    items = []
+    for index, card in enumerate(result['items']):
         if card.get('source') == 'damconuong' and catalog is not None:
             item = card['raw']
         elif card.get('raw', {}).get('relationships') is not None:
@@ -320,12 +337,10 @@ async def page(*, db, hidden, catalog=None, **options):
                 'chapter_title': chapter.get('title') or '', 'publish_at': stamp, 'translated_language': 'vi'}]
             item['year'] = attrs.get('year')
         else:
-            item = qq._item(card['raw'], card.get('observed'), cover_hints=hints)
+            item = prepared[index]
         item.update(views=card['views'], local_view_count=card['views'], view_count=card['views'],
             rating_average=card['rating_average'], rating_count=card['rating_count'])
         items.append(item)
-    if hints:
-        await asyncio.to_thread(qq._store_cover_hints, hints)
     return {'data': {'items': items, 'feed_snapshot': result['snapshot'],
         'params': {'pagination': {'totalItems': result['total'], 'totalItemsPerPage': result['limit'],
             'currentPage': result['page'], 'totalPages': result['pages']}}}}

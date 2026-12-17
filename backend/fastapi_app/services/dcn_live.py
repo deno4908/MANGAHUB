@@ -300,11 +300,20 @@ def token(url):
     return "dcn-p-" + base64.urlsafe_b64encode(path.encode()).decode().rstrip("=")
 
 
+_genre_source = None
+_genre_slugs = {}
+
+
 def _tags(row):
+    global _genre_source, _genre_slugs
     if not row.get("genres"):
         return []
-    mapping = {slug(v): k for k, v in _directory.items()}
-    return [{"name": g, "slug": mapping.get(slug(g), slug(g))} for g in row.get("genres", [])]
+    # A directory refresh replaces the entire mapping.
+    if _genre_source is not _directory:
+        _genre_slugs = {slug(v): k for k, v in _directory.items()}
+        _genre_source = _directory
+    return [{"name": g, "slug": _genre_slugs.get(key, key)}
+            for g in row["genres"] for key in (slug(g),)]
 
 
 def _live_image(url):
@@ -329,12 +338,12 @@ def card(row, observed, genre=""):
         summary = {}
     return dict(source="damconuong", groups=row.get("groups", []), id=key, slug=key, name=row["title"], is_mature=True,
                 cover_url=_live_image(row.get("cover_url")), status=summary.get("status", "ongoing"),
-                cardTags=known.get("card_tags", summary.get("cardTags", [])),
+                cardTags=known.get("card_tags", summary.get("cardTags", row.get("card_tags", []))),
                 tagsResolved=bool(known or summary),
                 uploader=known.get("uploader") or summary.get("uploader", ""),
                 translator=known.get("translator", summary.get("translator", False)),
                 author=known.get("authors") or summary.get("author", []),
-                category=summary.get("category") or _tags(known) or ([{"name": _directory[genre], "slug": genre}] if genre else []),
+                category=summary.get("category") or _tags(known) or _tags(row) or ([{"name": _directory[genre], "slug": genre}] if genre else []),
                 updatedAt=timestamp(row.get("updated_label", ""), observed),
                 latest=chapter.get("name", ""), latestToken=token(chapter["url"]) if chapter else "")
 
@@ -839,17 +848,21 @@ async def _summary(book, *, tags_only=False):
 
 
 async def metadata(books):
-    result = []
-    for i in range(0, len(books), 4):
-        rows = await asyncio.gather(*(_summary(k) for k in books[i:i+4]))
-        result.extend(row for row in rows if row)
-    return result
+    # Keep the same concurrency cap but immediately reuse each free slot.
+    # A slow first lookup must not hold up results five and six.
+    slots = asyncio.Semaphore(4)
+
+    async def lookup(book):
+        async with slots:
+            return await _summary(book)
+
+    rows = await asyncio.gather(*(lookup(book) for book in books))
+    return [row for row in rows if row]
 
 
 async def card_updates(books):
-    # Keep at most two tag reads outstanding. Navigating into the reader
-    # should not wait behind an entire grid of lookups.
-    slots = asyncio.Semaphore(2)
+    # Leave one of the four source slots free for foreground navigation.
+    slots = asyncio.Semaphore(3)
 
     async def lookup(book):
         async with slots:
@@ -874,12 +887,10 @@ async def card_updates(books):
 
 
 async def preview(keyword):
-    if keyword and _index and "/" in _cache:
-        return await metadata((await search_keys(keyword))[:6])
-    data = await load("/")
     if keyword:
         keys = await search_keys(keyword)
         return await metadata(keys[:6])
+    data = await load("/")
     return [card(row, data["observed"]) for row in data["items"] + data.get("extras", [])]
 
 

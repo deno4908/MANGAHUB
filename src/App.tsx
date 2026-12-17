@@ -22,7 +22,8 @@ import RouteScroll from './components/RouteScroll';
 
 // ─── Lazy-loaded pages (code-split per route) ───
 const Index = lazyPage(() => import("./pages/Index"));
-const BrowseManga = lazyPage(() => import("./pages/BrowseManga"));
+const SingleSourceBrowse = lazyPage(() => import("./pages/BrowseManga"));
+const MixedBrowse = lazyPage(() => import("./pages/MixedBrowseManga"));
 const MangaDetail = lazyPage(() => import("./pages/MangaDetail"));
 const ChapterReader = lazyPage(() => import("./pages/ChapterReader"));
 const SearchPage = lazyPage(() => import("./pages/SearchPage"));
@@ -600,6 +601,8 @@ function MangaRoute({ chapter = false }: { chapter?: boolean }) {
 const AppContent = () => {
   const location = useLocation();
   const user = useUserStore(s => s.user);
+  const browseSource = location.pathname === '/manga' ? new URLSearchParams(location.search).get('source') : null;
+  const BrowseManga = browseSource === 'truyenqq' || browseSource === 'mangadex' ? SingleSourceBrowse : MixedBrowse;
   useEffect(() => {
     if (user?.role !== 'admin') queryClient.removeQueries({ predicate: query =>
       query.queryKey[0] === 'private-library' || query.queryKey[0] === 'private-browse' });
@@ -623,7 +626,7 @@ const AppContent = () => {
                 : path === '/history' ? HistoryPage
                   : path === '/bookmarks' ? BookmarksPage : undefined;
     void page?.preload().catch(() => { /* React.lazy can retry on navigation. */ });
-  }, [location.pathname]);
+  }, [location.pathname, BrowseManga]);
 
   useEffect(() => {
     let cancelled = false;

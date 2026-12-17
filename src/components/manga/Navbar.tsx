@@ -1,4 +1,5 @@
 import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { useQueryClient } from '@tanstack/react-query';
 import { useState, useRef, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Search, Menu, X, User, Home, Compass, History, Bell, Shuffle, Settings, LogOut, LogIn, Bookmark, Trophy, LifeBuoy, Heart, ShieldCheck, Upload, Loader2 } from 'lucide-react';
@@ -45,8 +46,9 @@ const Navbar = ({ maintenanceMode = false }: NavbarProps) => {
   const { notifications, markNotificationRead, markAllNotificationsRead } = useLibraryNotifications();
   const showMature = useSettingsStore(s => s.settings.privacy.showMatureContent);
   const libraryOwner = useLibraryOwner();
+  const searchClient = useQueryClient();
   const search = useMangaSuggestions(searchQuery, { enabled: !maintenanceMode && !dismissedSearch,
-    showMature, library: Boolean(libraryOwner), viewerKey: isLoggedIn ? user?.id || 'restoring' : 'guest' });
+    showMature, library: Boolean(libraryOwner), client: searchClient, viewerKey: isLoggedIn ? user?.id || 'restoring' : 'guest' });
   const suggestions = search.items.filter(m => m.source !== 'damconuong' || libraryOwner);
   const showSuggestions = suggestions.length > 0 || search.loading || search.settled;
   const searchMessage = search.loading ? 'Đang tìm truyện…'

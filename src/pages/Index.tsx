@@ -1013,7 +1013,7 @@ const Index = () => {
   const isHomepageCoreReady = !isInitialMergedLoading || hasHomepageLoadFailed;
   const libraryOwner = useLibraryOwner();
   const libraryUpdates = useLibraryPreview();
-  useMixedBrowsePrefetch(Boolean(data) && !isHomepageFetching && !hasHomepageLoadFailed, mixedFilters(), showMatureContent, [1, 2], libraryOwner);
+  useMixedBrowsePrefetch(Boolean(data) && !isHomepageFetching && !hasHomepageLoadFailed, mixedFilters(), showMatureContent, [1, 2], libraryOwner, false, true);
   const homeBannerData = data?.mangadex;
   const isHomeBannerError = (data?.unavailableSources.includes('mangadex') && !homeBannerData?.items.length)
     || (hasHomepageLoadFailed && !data);
