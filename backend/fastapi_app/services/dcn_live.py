@@ -16,6 +16,8 @@ import subprocess
 import tempfile
 import time
 from urllib.parse import quote, unquote, urlsplit
+
+from fastapi_app.services.dcn_cipher import decrypt_pages, page_token, seed_for
 from urllib.robotparser import RobotFileParser
 
 import httpx
@@ -468,6 +470,25 @@ process.stdout.write(JSON.stringify(urls));
         shutil.rmtree(folder, ignore_errors=True)
 
 
+async def _unlock_python(origin, path, cipher_path, module_id):
+    seed = seed_for(module_id)
+    if not seed or "/" not in cipher_path:
+        return None
+    slug, chapter = cipher_path.split("/", 1)
+    arg = "/mangas/" + quote(slug, safe="") + "/chapters/" + quote(chapter, safe="") + "/pages?_=" + page_token(seed, cipher_path)
+    response = await _client.get(origin + "/_c" + arg, headers={
+        "accept": "application/json",
+        "user-agent": _UA,
+        "x-requested-with": "XMLHttpRequest",
+        "referer": origin + path,
+    }, follow_redirects=False)
+    response.raise_for_status()
+    packed = response.json().get("e")
+    if not isinstance(packed, str) or not packed:
+        raise ValueError("empty cipher body")
+    return await asyncio.to_thread(decrypt_pages, seed, cipher_path, packed)
+
+
 async def _unlock_chapter(origin, path, result):
     cipher_path = result.get("cipher_path") or ""
     decoder = result.get("cipher_decoder") or ""
@@ -478,13 +499,20 @@ async def _unlock_chapter(origin, path, result):
             await _bootstrap_session(origin)
         except (httpx.HTTPError, ValueError):
             return None
-    cookie = _cookie_header()
-    if not cookie:
+    if not _cookie_header():
         return None
+    module_id = decoder.rsplit("id=", 1)[-1]
     try:
-        module = await _decoder_bytes(origin, decoder, path)
-        pages = await asyncio.to_thread(_run_opener, module, cipher_path, origin + path, cookie, origin)
-    except (httpx.HTTPError, OSError, RuntimeError, ValueError, json.JSONDecodeError, subprocess.SubprocessError):
+        pages = await _unlock_python(origin, path, cipher_path, module_id)
+    except (httpx.HTTPError, OSError, ValueError, json.JSONDecodeError, KeyError):
+        pages = None
+    if not pages and shutil.which("node"):
+        try:
+            module = await _decoder_bytes(origin, decoder, path)
+            pages = await asyncio.to_thread(_run_opener, module, cipher_path, origin + path, _cookie_header(), origin)
+        except (httpx.HTTPError, OSError, RuntimeError, ValueError, json.JSONDecodeError, subprocess.SubprocessError):
+            pages = None
+    if not pages:
         return None
     clean = [item for item in pages if isinstance(item, dict) and str(item.get("src", "")).startswith("https://")]
     if not clean:
