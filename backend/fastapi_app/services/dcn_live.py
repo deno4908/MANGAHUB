@@ -43,6 +43,7 @@ _active_origin = ""
 _directory = {}
 _slots = asyncio.Semaphore(4)
 _session_until = 0
+_unlock_error = ""
 _fixed = OrderedDict()
 _decoders = {}
 _UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -124,13 +125,18 @@ async def _bootstrap_session(origin):
     global _session_until
     if time.monotonic() < _session_until and _client.cookies.get("XSRF-TOKEN") and _client.cookies.get("dam_co_nuong_session"):
         return
-    headers = {"user-agent": _UA, "accept-language": "vi;q=0.5", "accept": "text/html,*/*;q=0.8"}
-    home = await _client.get(origin + "/", headers=headers, follow_redirects=False)
+    headers = {
+        "user-agent": _UA, "accept-language": "vi;q=0.5",
+        "accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+        "sec-fetch-dest": "document", "sec-fetch-mode": "navigate", "sec-fetch-site": "none",
+        "upgrade-insecure-requests": "1",
+    }
+    home = await _client.get(origin + "/", headers=headers, follow_redirects=True, timeout=20)
     home.raise_for_status()
     token = await _client.get(origin + "/csrf-token", headers={
         "user-agent": _UA, "accept": "application/json", "referer": origin + "/",
-        "x-requested-with": "XMLHttpRequest",
-    }, follow_redirects=False)
+        "sec-fetch-dest": "empty", "sec-fetch-mode": "cors", "sec-fetch-site": "same-origin",
+    }, follow_redirects=False, timeout=20)
     token.raise_for_status()
     if not (_client.cookies.get("XSRF-TOKEN") and _client.cookies.get("dam_co_nuong_session")):
         raise ValueError("missing session")
@@ -371,7 +377,18 @@ async def chapter(value):
     path = chapter_path(value)
     row = await load(path)
     if row.get("source_reader"):
-        return {"pages": [], "availability": "source_reader", "source_url": (_active_origin or parser().ORIGIN) + path}
+        unlocked = await _unlock_chapter(_active_origin or parser().ORIGIN, path, row)
+        if unlocked:
+            row = unlocked
+            _cache[path] = (time.monotonic() + 600, unlocked)
+        else:
+            return {
+                "pages": [],
+                "availability": "source_reader",
+                "reader": "py2",
+                "reason": _unlock_error or "unlock failed",
+                "source_url": (_active_origin or parser().ORIGIN) + path,
+            }
     keys = row.get("scrambles") or []
     pages = []
     for index, url in enumerate(row["pages"]):
@@ -489,31 +506,41 @@ async def _unlock_python(origin, path, cipher_path, module_id):
     return await asyncio.to_thread(decrypt_pages, seed, cipher_path, packed)
 
 
+def _fail(reason):
+    global _unlock_error
+    _unlock_error = reason
+    return None
+
+
 async def _unlock_chapter(origin, path, result):
+    global _unlock_error
+    _unlock_error = ""
     cipher_path = result.get("cipher_path") or ""
     decoder = result.get("cipher_decoder") or ""
     if not cipher_path or not decoder:
-        return None
+        return _fail("missing cipher path")
     if not _cookie_header():
         try:
             await _bootstrap_session(origin)
-        except (httpx.HTTPError, ValueError):
-            return None
+        except (httpx.HTTPError, ValueError) as exc:
+            return _fail("session " + type(exc).__name__)
     if not _cookie_header():
-        return None
+        return _fail("missing session cookie")
     module_id = decoder.rsplit("id=", 1)[-1]
     try:
         pages = await _unlock_python(origin, path, cipher_path, module_id)
-    except (httpx.HTTPError, OSError, ValueError, json.JSONDecodeError, KeyError):
+    except (httpx.HTTPError, OSError, ValueError, json.JSONDecodeError, KeyError) as exc:
+        _unlock_error = "python " + type(exc).__name__
         pages = None
     if not pages and shutil.which("node"):
         try:
             module = await _decoder_bytes(origin, decoder, path)
             pages = await asyncio.to_thread(_run_opener, module, cipher_path, origin + path, _cookie_header(), origin)
-        except (httpx.HTTPError, OSError, RuntimeError, ValueError, json.JSONDecodeError, subprocess.SubprocessError):
+        except (httpx.HTTPError, OSError, RuntimeError, ValueError, json.JSONDecodeError, subprocess.SubprocessError) as exc:
+            _unlock_error = (_unlock_error + "; " if _unlock_error else "") + "node " + type(exc).__name__
             pages = None
     if not pages:
-        return None
+        return _fail(_unlock_error or "no pages")
     clean = [item for item in pages if isinstance(item, dict) and str(item.get("src", "")).startswith("https://")]
     if not clean:
         return None
