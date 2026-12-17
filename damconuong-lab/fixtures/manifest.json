@@ -1,0 +1,5 @@
+[
+  {"path": "/", "file": "latest.html", "latest": true},
+  {"path": "/truyen/demo-1", "file": "detail.html"},
+  {"path": "/truyen/demo-1/chuong-2", "file": "chapter.html"}
+]

@@ -165,37 +165,17 @@ async def detail(book: str, request: Request):
 async def _book_detail(book: str):
     if not BOOK.fullmatch(book):
         raise HTTPException(404)
-    if dcn_live.enabled():
-        return await dcn_live.detail(book)
-    item = await asyncio.to_thread(lambda: library().detail(book))
-    if not item:
-        raise HTTPException(404)
-    live = await _local_item("detail/dcn-" + book)
-    if live.get("slug") == item["slug"]:
-        chapters = []
-        for group in live.get("chapters", []):
-            for row in group.get("server_data", []):
-                token = row.get("chapter_api_data", "").rsplit("/", 1)[-1]
-                if TOKEN.fullmatch(token):
-                    chapters.append({"token": token, "available": True, "name": row.get("chapter_title") or row.get("chapter_name")})
-        if chapters:
-            item["chapters"] = chapters
-        item["content"] = live.get("content") or item["content"]
-    return item
+    # DCN books are read from the source, not the SQLite snapshot.
+    return await dcn_live.detail(book)
 
 
 @router.get("/chapter/{token}")
 async def chapter(token: str):
     if not TOKEN.fullmatch(token):
         raise HTTPException(404)
-    if dcn_live.enabled():
-        if not token.startswith("dcn-p-"):
-            raise HTTPException(404)
+    if token.startswith("dcn-p-"):
         return private(await dcn_live.chapter(token))
     pages = await asyncio.to_thread(lambda: library().pages(token))
-    if not pages and token.startswith("dcn-p-"):
-        live = await _local_item("chapter/" + token)
-        pages = [image_url(row.get("image_file")) for row in live.get("chapter_image", [])]
     if not pages or not all(pages):
         raise HTTPException(404)
     return private({"pages": pages})

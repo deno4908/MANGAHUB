@@ -57,7 +57,8 @@ _CHAPTER_HEADERS = {
 
 
 def enabled():
-    return os.getenv("PRIVATE_LIBRARY_DIRECT") == "1"
+    """DCN is crawled and shown live. SQLite is not the catalog unless explicitly disabled."""
+    return os.getenv("PRIVATE_LIBRARY_DIRECT", "1") != "0"
 
 
 def parser():
