@@ -8,6 +8,67 @@ from fastapi_app.services.mixed_catalog_store import CatalogStore
 ID = '11111111-1111-4111-8111-111111111111'
 
 
+def test_cached_selection_reads_during_an_uncommitted_source_write(tmp_path):
+    target = CatalogStore(tmp_path / 'catalog.sqlite3')
+    target.replace_source('truyenqq', [{'id': 'story', 'title': 'Story', 'aliases': ['legacy']}], 'qq')
+    target.replace_source('mangadex', [{'id': ID, 'title': 'Other'}], 'mdx')
+    first = target.page()
+    with target.connection() as writer:
+        writer.execute('BEGIN IMMEDIATE')
+        writer.execute('DELETE FROM selections')
+        assert target.page() == first
+        assert target.page(snapshot=first['snapshot']) == first
+    rebuilt = target.page()
+    assert rebuilt['snapshot'] != first['snapshot']
+    assert ('truyenqq', 'story', ['legacy']) in target.identities()
+    target.observe('truyenqq', [{'id': 'story', 'title': 'Story', 'aliases': ['updated']}])
+    assert ('truyenqq', 'story', ['updated']) in target.identities()
+    current = target.page()
+    with target.connection() as db:
+        db.execute('UPDATE selections SET expires=0')
+    assert target.page()['snapshot'] != current['snapshot']
+
+
+def test_all_waits_for_initial_sync_but_not_a_slow_rebuild(monkeypatch, tmp_path):
+    import threading
+    target = CatalogStore(tmp_path / 'catalog.sqlite3')
+    target.replace_source('truyenqq', [{'id': 'one', 'title': 'One', 'raw': {}}], 'qq')
+    monkeypatch.setattr(browse, 'store', lambda: target)
+    cold = Mock()
+    monkeypatch.setattr(browse, 'sync_mangadex', cold)
+    assert not browse._prepare_page(True)[1]
+    cold.assert_called_once()
+    target.replace_source('mangadex', [{'id': ID, 'title': 'Other', 'raw': {}}], 'mdx')
+    target.replace_statistics([], 'empty')
+    started, release = threading.Event(), threading.Event()
+
+    def slow():
+        started.set()
+        release.wait(3)
+
+    sync = Mock(side_effect=slow)
+    monkeypatch.setattr(browse, 'sync_mangadex', sync)
+    monkeypatch.setattr(browse, '_next_sync', 0)
+    monkeypatch.setattr(browse, '_next_stats', float('inf'))
+    monkeypatch.setattr(browse, '_refresh_qq_on_demand', lambda: None)
+    monkeypatch.setattr(qq, '_item', lambda raw, observed, cover_hints: {})
+
+    async def run():
+        try:
+            result = await asyncio.wait_for(browse.page(db=None, hidden={}, sort='popular'), 1)
+            assert len(result['data']['items']) == 2
+            assert await asyncio.to_thread(started.wait, 1)
+            await asyncio.wait_for(browse.page(db=None, hidden={}, sort='popular'), 1)
+            sync.assert_called_once()
+        finally:
+            release.set()
+            await asyncio.gather(*browse._sync_jobs.values())
+
+    asyncio.run(run())
+    assert not browse._prepare_page(False)[1]
+    assert sync.call_count == 2
+
+
 def test_shared_statistics_merge_verified_old_aliases_and_deduplicate_ratings_per_user(monkeypatch, tmp_path):
     target = CatalogStore(tmp_path / 'public.sqlite3')
     target.replace_source('truyenqq', [{'id': 'new-123', 'title': 'Title', 'aliases': ['old-name']}], 'qq')

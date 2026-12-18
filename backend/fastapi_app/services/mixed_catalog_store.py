@@ -100,6 +100,11 @@ class CatalogStore:
                     [(_sort_title(row['title']), row['card_key']) for row in db.execute('SELECT card_key,title FROM cards')])
             db.execute('DROP INDEX IF EXISTS card_title')
             db.execute('CREATE INDEX IF NOT EXISTS card_natural_title ON cards(sort_title)')
+            # Keep the small identity projection in sync with each card. Scanning
+            # it avoids parsing every chapter/cover payload on a revision change.
+            if not self.page_scope:
+                db.execute("""CREATE INDEX IF NOT EXISTS card_identities
+                    ON cards(source,id,json_extract(payload,'$.aliases'))""")
 
     @contextmanager
     def connection(self):
@@ -225,8 +230,9 @@ class CatalogStore:
 
     def identities(self):
         with self.connection() as db:
+            index = "" if self.page_scope else " INDEXED BY card_identities"
             return [(row["source"], row["id"], json.loads(row["aliases"] or "[]"))
-                    for row in db.execute("SELECT source,id,json_extract(payload,'$.aliases') AS aliases FROM cards")]
+                    for row in db.execute("SELECT source,id,json_extract(payload,'$.aliases') AS aliases FROM cards" + index)]
 
     def replace_statistics(self, rows, version):
         with self.connection() as db:
@@ -254,20 +260,28 @@ class CatalogStore:
         key = hashlib.sha256(json.dumps(options, ensure_ascii=False).encode()).hexdigest()
         now = time.time()
         with self.page_connection() as db:
-            ready = {row["key"] for row in db.execute("SELECT key FROM metadata")}
-            required = {s + ":version" for s in self.required_sources}
-            if not required <= ready:
-                raise CatalogPreparing("Source catalogs must be prepared")
-            db.execute("DELETE FROM selections WHERE expires<=?", (now,))
-            versions = dict(db.execute("SELECT key,value FROM metadata WHERE key IN ('catalog:revision','statistics:version')"))
-            revision = versions.get('catalog:revision', '')
-            if sort in {'popular', 'rating'} or min_rating:
-                revision += ':' + versions.get('statistics:version', '')
-            selected = db.execute("SELECT * FROM selections WHERE token=? AND filter_key=?", (snapshot, key)).fetchone()
-            if selected is None and not snapshot:
-                selected = db.execute("SELECT * FROM selections WHERE filter_key=? AND revision=? ORDER BY created DESC LIMIT 1",
-                    (key, revision)).fetchone()
+            # WAL readers can use a published selection during a catalog write.
+            # On a miss, release the read snapshot and recheck under the writer
+            # lock in case a concurrent request already built this selection.
+            for begin in ("BEGIN", "BEGIN IMMEDIATE"):
+                db.execute(begin)
+                versions = dict(db.execute("SELECT key,value FROM metadata"))
+                if not all(s + ":version" in versions for s in self.required_sources):
+                    raise CatalogPreparing("Source catalogs must be prepared")
+                revision = versions.get('catalog:revision', '')
+                if sort in {'popular', 'rating'} or min_rating:
+                    revision += ':' + versions.get('statistics:version', '')
+                if snapshot:
+                    selected = db.execute("SELECT * FROM selections WHERE token=? AND filter_key=? AND expires>?",
+                        (snapshot, key, now)).fetchone()
+                else:
+                    selected = db.execute("SELECT * FROM selections WHERE filter_key=? AND revision=? AND expires>? ORDER BY created DESC LIMIT 1",
+                        (key, revision, now)).fetchone()
+                if selected is not None or begin == "BEGIN IMMEDIATE":
+                    break
+                db.rollback()
             if selected is None:
+                db.execute("DELETE FROM selections WHERE expires<=?", (now,))
                 conditions, args = [], []
                 if not mature:
                     conditions.append("c.mature=0")

@@ -203,6 +203,7 @@ def test_expired_cover_is_served_immediately_and_refreshes_once_on_source_failur
     path.write_bytes(b'previously-verified-image')
     old_time = time.time() - 2 * 86400
     os.utime(path, (old_time, old_time))
+    expected_mtime = path.stat().st_mtime_ns
     async def run():
         started, release = asyncio.Event(), asyncio.Event()
         calls = []
@@ -216,7 +217,8 @@ def test_expired_cover_is_served_immediately_and_refreshes_once_on_source_failur
                 routes._serve_image('cover:' + SLUG, request(), unavailable, 86400, stale_ttl=7 * 86400)
                 for _ in range(12)]), .5)
             assert all(result.status_code == 200 and result.headers['X-Cache'] == 'STALE' for result in results)
-            assert all(str(result.path) == str(path) for result in results)
+            # Small cached GETs are served inline by the image pool.
+            assert all(result.body == b'previously-verified-image' for result in results)
             await asyncio.wait_for(started.wait(), .5)
             assert len(calls) == 1
             tasks = list(routes._cover_refresh_jobs.values())
@@ -226,7 +228,7 @@ def test_expired_cover_is_served_immediately_and_refreshes_once_on_source_failur
         response = await routes._serve_image('cover:' + SLUG, request(), unavailable, 86400, stale_ttl=7 * 86400)
         assert response.status_code == 200
         assert len(calls) == 1
-        assert path.stat().st_mtime == old_time  # Do not extend stale freshness after failure.
+        assert path.stat().st_mtime_ns == expected_mtime  # No freshness extension on failure.
     asyncio.run(run())
 
 

@@ -16,7 +16,7 @@ import { getMangaDetailPath, normalizeMangaDexId } from '@/lib/mangaLinks';
 import { chapterQueryOptions, prepareReader } from '@/lib/chapterQuery';
 import { getPreferredMangaDexImageUrl, isMangaDexImageUrl } from '@/lib/mangaDexImages';
 import { incrementMangaViewsInQueryCache, invalidateMangaRealtimeQueries } from '@/lib/querySync';
-import { retainCachedCover, canCacheReaderImage, warmReaderImages } from '@/lib/coverCache';
+import { retainCachedCover, canCacheReaderImage, warmReaderImages, prioritizeReaderImages } from '@/lib/coverCache';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import ReaderImage from '@/components/reader/ReaderImage';
@@ -716,6 +716,8 @@ const ChapterReader = ({ library }: { library?: LibraryReaderData } = {}) => {
       const url = pages[i];
       preloadImageUrl(url, readingPage === 0 || i <= readingPage + (horizontal ? 1 : HIGH_PRIORITY_AHEAD) ? 'high' : 'low');
     }
+    prioritizeReaderImages(pages.slice(start, Math.min(end, start + HIGH_PRIORITY_AHEAD))
+      .map(url => getPreferredMangaDexImageUrl(url)));
   }, [readingPage, store.mode, pages, imageLoadingMode, isPrivate, currentChapterId]);
 
   // ─── Prepare the next chapter only when the reader is near the end ───

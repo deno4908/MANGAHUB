@@ -186,6 +186,20 @@ it('warms the first All page during the first idle window after Home is ready', 
   expect(mangaApi.getMixedBrowse).toHaveBeenCalledTimes(1);
 });
 
+it('warms All once even if card metadata is slow and Home has no long idle window', async () => {
+  void client.fetchQuery({ queryKey: ['manga', 'card-chapter', 'sample'], queryFn: () => new Promise(() => {}) });
+  vi.stubGlobal('requestIdleCallback', (callback: IdleRequestCallback, options?: IdleRequestOptions) =>
+    window.setTimeout(() => callback({ didTimeout: true, timeRemaining: () => 0 }), options?.timeout ?? 5000));
+  try {
+    renderHook(() => useMixedBrowsePrefetch(true, mixedFilters(), true, [1, 2], '', false, true), { wrapper });
+    await act(async () => { await vi.advanceTimersByTimeAsync(1100); });
+    expect(mangaApi.getMixedBrowse).toHaveBeenCalledTimes(1);
+    await client.fetchQuery(mixedBrowseOptions(client, mixedFilters(), true, 1));
+    expect(mangaApi.getMixedBrowse).toHaveBeenCalledTimes(1);
+    expect(client.getQueryData(mixedBrowseOptions(client, mixedFilters(), true, 1).queryKey)).toBeDefined();
+  } finally { vi.unstubAllGlobals(); }
+});
+
 it('keeps the first admin All request across a lazy route transition with Home ratings pending', async () => {
   void client.fetchQuery({ queryKey: ['rating', 'batch', 'home', 'owner'], queryFn: () => new Promise(() => {}) });
   let finish!: () => void;
