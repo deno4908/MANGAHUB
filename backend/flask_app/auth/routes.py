@@ -17,6 +17,7 @@ from threading import Lock
 from concurrent.futures import ThreadPoolExecutor
 from flask import Blueprint, request, jsonify, g, make_response
 from supabase import create_client
+from gotrue.errors import AuthRetryableError
 from config import config
 from flask_app.auth.credentials import (CredentialError, issue_challenge, open_credentials,
     derive_password, legacy_passwords, password_strength_error)
@@ -1412,6 +1413,10 @@ def refresh_token():
                 "error": "Refresh token không hợp lệ",
                 "requires_relogin": True,
             }, 401, clear_refresh=True)
+        if isinstance(e, AuthRetryableError) and str(e.status) in {"0", "500", "502", "503", "504"}:
+            _log_auth_exception("Temporary refresh provider failure", e)
+            return _json({"error": _AUTH_INTERNAL_ERROR_MESSAGE,
+                          "code": "AUTH_PROVIDER_TEMPORARY"}, 503)
         return _auth_internal_error("Token refresh failed", e)
 
 

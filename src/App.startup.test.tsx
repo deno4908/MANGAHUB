@@ -10,7 +10,10 @@ const session = vi.hoisted(() => ({
   loadUser: vi.fn(), logout: vi.fn(), fetchNotifications: vi.fn(),
 }));
 vi.mock('@/store/userStore', () => ({ useUserStore: (select?: (value: typeof session) => unknown) => select ? select(session) : session }));
-vi.mock('@/store/settingsStore', () => ({ useSettingsStore: (select: (value: unknown) => unknown) => select({ loadSettings: vi.fn() }) }));
+vi.mock('@/store/settingsStore', () => {
+  const state = { loadSettings: vi.fn(), settings: { privacy: { showMatureContent: false } } };
+  return { useSettingsStore: (select: (value: typeof state) => unknown) => select(state) };
+});
 vi.mock('@/lib/api', async original => {
   const actual = await original<typeof import('@/lib/api')>();
   return { ...actual, hasBanLock: () => false, systemApi: { getMaintenance: vi.fn() }, siteAccessApi: { getStatus: vi.fn() } };
@@ -36,7 +39,7 @@ beforeEach(() => {
   vi.stubGlobal('scrollTo', vi.fn());
 });
 afterEach(() => { cleanup(); client.clear(); vi.clearAllMocks(); vi.unstubAllGlobals(); });
-const allow = { enabled: true, allowed: true, authenticated: true, message: '', access_expires_at: Date.now() + 600_000 };
+const allow = { enabled: true, allowed: true, authenticated: true, standbyTicket: false, message: '', access_expires_at: Date.now() + 600_000 };
 function start() {
   render(<QueryClientProvider client={client}><MemoryRouter><AppRouter /></MemoryRouter></QueryClientProvider>);
 }

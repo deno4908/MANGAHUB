@@ -146,3 +146,19 @@ def test_refresh_and_reuse_recovery_both_enforce_store_cutover(monkeypatch, reus
     else:
         assert response.json['session']['access_token'] == token
         assert 'refresh_token' not in response.json['session']
+
+
+def test_transient_provider_failure_preserves_session_and_returns_specific_status(monkeypatch):
+    refresh = Mock(side_effect=routes.AuthRetryableError('provider unavailable', 503))
+    monkeypatch.setattr(routes, '_refresh_session_singleflight', refresh)
+    app = Flask(__name__)
+    app.config.update(TESTING=True, RATELIMIT_ENABLED=False)
+    flask_app.limiter.init_app(app)
+    app.register_blueprint(routes.auth_bp, url_prefix='/auth')
+    response = app.test_client().post('/auth/refresh', json={'refresh_token': 'test-only'}, headers={
+        'Origin': config.FRONTEND_URL, 'X-MangaHub-CSRF': '1'})
+    assert response.status_code == 503
+    assert response.json['code'] == 'AUTH_PROVIDER_TEMPORARY'
+    assert 'session' not in response.json and not response.json.get('requires_relogin')
+    assert not response.headers.getlist('Set-Cookie')
+    refresh.assert_called_once()

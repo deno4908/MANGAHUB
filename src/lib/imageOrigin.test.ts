@@ -134,6 +134,22 @@ it('keeps the total image deadline even when bytes continue arriving', async () 
   expect(send).toHaveBeenCalledTimes(1);
 });
 
+it('shares the early recovery slot between visible MangaDex and QQ images', async () => {
+  vi.useFakeTimers();
+  rememberImageOrigin(false);
+  const send = vi.fn().mockImplementationOnce(stalled).mockImplementationOnce(stalled)
+    .mockImplementation(async () => image());
+  vi.stubGlobal('fetch', send);
+  const visible = fetchWithTimeout(url, { priority: 'high' });
+  const background = fetchWithTimeout(page, { priority: 'low' });
+  await vi.advanceTimersByTimeAsync(3_000);
+  expect(await (await visible).text()).toBe('bytes');
+  expect(send.mock.calls.map(call => call[0])).toEqual([url, page, backup]);
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(await (await background).text()).toBe('bytes');
+  expect(send.mock.calls.map(call => call[0])).toEqual([url, page, backup, standbyPage]);
+});
+
 it('tries one early QQ recovery across simultaneous stalls and follows only after success', async () => {
   vi.useFakeTimers();
   rememberImageOrigin(false);

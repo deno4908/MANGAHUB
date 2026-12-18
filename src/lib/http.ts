@@ -24,7 +24,8 @@ function watchConnection(leg: AbortController, image: ReturnType<typeof imageOri
     window.addEventListener?.('pageshow', resume);
   }
   let timer: ReturnType<typeof setTimeout> | undefined;
-  if (image?.qqPage && !connection?.saveData && !connection?.effectiveType?.endsWith('2g')) {
+  if (image && (image.qqPage || priority === 'high') &&
+      !connection?.saveData && !connection?.effectiveType?.endsWith('2g')) {
     const check = () => {
       if (leg.signal.aborted) return;
       if (canSwitchImageEarly(image.preferBackup)) leg.abort();

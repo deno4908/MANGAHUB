@@ -136,15 +136,19 @@ it.each([
     vi.mocked(mangaApi.getChapter).mockReset().mockResolvedValue({ data: { item: { chapter_image: [
       { image_file: `/api/manga/truyenqq/image/${slug}/2/1` }, { image_file: `/api/manga/truyenqq/image/${slug}/2/2` },
     ] } } });
-    chapter.result.data.pages = Array.from({ length: 5 }, (_, n) => `https://images.example/${n}.jpg`);
+    const api = import.meta.env.VITE_API_URL || 'http://localhost:8000';
+    chapter.result.data.pages = Array.from({ length: 5 }, (_, n) => `${api}/api/manga/truyenqq/image/${slug}/1/${n + 1}`);
     open(1);
     await waitFor(() => expect(mangaApi.getDetail).toHaveBeenCalled());
     if (mode === 'horizontal') act(() => useReaderStore.setState({ currentPage: 3 }));
     else fireEvent.click(screen.getByTestId('reader-image-3'));
     await waitFor(() => expect(mangaApi.getChapter).toHaveBeenCalledTimes(1));
     await act(async () => {});
-    const api = import.meta.env.VITE_API_URL || 'http://localhost:8000';
     const next = `${api}/api/manga/truyenqq/image/${slug}/2/1`;
+    if (mode === 'horizontal') {
+      const ahead = chapter.result.data.pages[4];
+      expect(warm.mock.calls.filter(([urls]) => urls.includes(ahead))).toHaveLength(saveData ? 0 : 1);
+    }
     const nextCalls = warm.mock.calls.filter(([urls]) => urls.includes(next));
     expect(nextCalls).toHaveLength(saveData ? 0 : 1);
     if (!saveData) expect(nextCalls[0][0]).toEqual([next]);
