@@ -94,8 +94,9 @@ export function useMixedBrowsePrefetch(enabled: boolean, filters: MixedBrowseFil
         const [scope, user, kind] = query.queryKey;
         // Home already rendered. Its optional rating/announcement batches
         // may still be streaming when the reader opens All.
-        if (fromHome && numbers[0] === 1 && owner &&
+        if (fromHome && numbers[0] === 1 &&
             ((scope === 'rating' && typeof kind === 'string' && kind.startsWith('home')) ||
+              (scope === 'manga' && (user === 'card-chapter' || user === 'card-metadata')) ||
               (scope === 'site-announcements' && user === 'active-home-popup'))) return false;
         return !(owner && scope === 'private-library' && user === owner &&
           (kind === 'card' || kind === 'count' || kind === 'updates' || kind === 'preview'));
@@ -120,7 +121,12 @@ export function useMixedBrowsePrefetch(enabled: boolean, filters: MixedBrowseFil
     };
     const schedule = () => {
       if (stopped || !allowBrowsePrefetch()) return;
-      if (idleWindow.requestIdleCallback) idle = idleWindow.requestIdleCallback(deadline => {
+      // A busy animation or scrolling Home can leave no long idle window.
+      // Only the first All JSON page gets a deadline. Still gate on foreground
+      // reads and network conditions in next().
+      if (fromHome && numbers[0] === 1 && window.requestIdleCallback) {
+        idle = window.requestIdleCallback(() => next(), { timeout: 650 });
+      } else if (idleWindow.requestIdleCallback) idle = idleWindow.requestIdleCallback(deadline => {
         if (deadline.timeRemaining() >= 12) next();
         else timer = setTimeout(schedule, 1500);
       });

@@ -87,6 +87,22 @@ it.each(['default', 'horizontal', 'compact'] as const)('does not fetch a QQ deta
   client.clear();
 });
 
+it('limits speculative detail reads across cards and lets a deliberate tap through', () => {
+  const client = new QueryClient();
+  const request = vi.spyOn(mangaApi, 'getDetail').mockImplementation(() => new Promise(() => {}));
+  const item = { source: 'truyenqq', title: 'Ready', cover: '/no-cover.svg', status: 'ongoing',
+    genres: [], tags: [], chapters: [], rating: 0, views: 0 } as Manga;
+  render(<QueryClientProvider client={client}><MemoryRouter>
+    {[1, 2, 3].map(n => <MangaCard key={n} manga={{ ...item, id: 'ready-' + n }} />)}
+  </MemoryRouter></QueryClientProvider>);
+  const cards = screen.getAllByRole('link');
+  cards.forEach(card => fireEvent.focus(card));
+  expect(request).toHaveBeenCalledTimes(2);
+  fireEvent.mouseDown(cards[2], { button: 0 });
+  expect(request).toHaveBeenCalledTimes(3);
+  client.clear();
+});
+
 it('discards unstarted detail prefetches when the card unmounts during a scroll', async () => {
   vi.useFakeTimers();
   const client = new QueryClient();

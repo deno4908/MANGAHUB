@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { acquireCover, acquireReaderImage, cachedCover, canCacheCover, clearCoverCache, invalidateCover, retainCachedCover, warmCovers, warmReaderImages } from './coverCache';
+import { acquireCover, acquireReaderImage, cachedCover, canCacheCover, clearCoverCache, invalidateCover, prioritizeReaderImages, retainCachedCover, warmCovers, warmReaderImages } from './coverCache';
 const origin = import.meta.env.VITE_API_URL || 'http://localhost:8000';
 const cover = (id: number) => `${origin}/api/manga/truyenqq/cover/book-${id}`;
 const image = () => new Response(new Blob(['bytes'], { type: 'image/jpeg' }), { headers: { 'content-type': 'image/jpeg' } });
@@ -244,6 +244,22 @@ it('allows an in-flight image to transfer from a preload to its reader without r
   expect(await reader.promise).toMatch(/^blob:/);
   expect(fetch).toHaveBeenCalledTimes(1);
   reader.release();
+});
+
+it('moves the next pages ahead of skipped pages without creating downloads', async () => {
+  const finish: Array<() => void> = [];
+  vi.mocked(fetch).mockImplementation(() => new Promise(resolve => { finish.push(() => resolve(image())); }));
+  const pages = Array.from({ length: 9 }, (_, index) => acquireReaderImage(cover(index), index < 7 ? 'near' : 'prefetch'));
+  prioritizeReaderImages([cover(7), cover(8), cover(99)]);
+  expect(fetch).toHaveBeenCalledTimes(4);
+  pages[0].promote('visible');
+  pages[1].promote('visible');
+  expect(vi.mocked(fetch).mock.calls.slice(4).map(call => call[0])).toEqual([cover(7), cover(8)]);
+  vi.mocked(fetch).mockImplementation(async () => image());
+  finish.forEach(done => done());
+  await Promise.all(pages.map(page => page.promise));
+  expect(fetch).toHaveBeenCalledTimes(9);
+  pages.forEach(page => page.release());
 });
 
 it('starts the next queued page as soon as a preload becomes visible, within both caps', async () => {

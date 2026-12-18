@@ -297,6 +297,22 @@ export function acquireReaderImage(url: string, priority: CoverPriority = 'norma
   return acquireCover(url, priority, 25_000);
 }
 
+// A fast scroll can leave skipped pages in the one-shot observer queue.
+// Reorder existing jobs only. The stable priority sort keeps visible images
+// first, and the same four background slots still apply.
+export function prioritizeReaderImages(urls: string[]) {
+  if (!waiting.length) return;
+  for (let i = urls.length - 1; i >= 0; i--) {
+    const entry = sharedEntry(urls[i]);
+    if (!entry || entry.started || !background(entry.priority)) continue;
+    const index = waiting.indexOf(entry);
+    if (index < 0) continue;
+    entry.priority = 'near';
+    waiting.splice(index, 1);
+    waiting.unshift(entry);
+  }
+}
+
 export function warmReaderImages(urls: string[], priority: 'near' | 'prefetch' = 'prefetch'): () => void {
   const resources = [...new Set(urls)].filter(canCacheReaderImage).slice(0, 6)
     .map(url => acquireReaderImage(url, priority));

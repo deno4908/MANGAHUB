@@ -263,6 +263,9 @@ const CardView = ({ manga, owner, index = 0, variant = 'default', animateEntranc
       return;
     }
     if (manga.externalUrl || manga.source === 'uploaded') return;
+    // Hovering a row of cards can start several full chapter lists while
+    // the grid is still loading. A deliberate click/tap always goes through.
+    if (!opening && queryClient.isFetching({ queryKey: ['manga', 'detail'] }) >= 2) return;
     const id = isMangaDexItem ? normalizeMangaDexId(manga.id) : manga.slug || manga.id;
     if (!id) return;
     void import('@/pages/MangaDetail').catch(() => {});

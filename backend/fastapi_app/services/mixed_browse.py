@@ -21,6 +21,7 @@ from fastapi_app.services.request_coalescing import coalesce_reads
 
 logger = logging.getLogger(__name__)
 _sync_lock = threading.Lock()
+_sync_jobs = {}
 _next_sync = 0.0
 _next_stats = 0.0
 _tasks = {}
@@ -148,6 +149,32 @@ def sync_mangadex(force=False):
                 cards = [card for row in rows.values() if (card := mdx_card(row))]
                 target.reconcile('mangadex', cards, state['version'])
         _next_sync = time.monotonic() + 30
+
+
+def _prepare_page(defer_sync):
+    target = store()
+    # Cold catalogs and new chronological selections need the current index.
+    # A ranked or frozen page can already use both committed sources.
+    deferred = defer_sync and bool(target.version('mangadex') and target.version('truyenqq'))
+    if not deferred:
+        sync_mangadex()
+    return target, deferred, target.version('statistics')
+
+
+def _schedule_index_sync():
+    loop = asyncio.get_running_loop()
+    if loop in _sync_jobs or time.monotonic() < _next_sync:
+        return
+
+    async def refresh():
+        try:
+            await asyncio.to_thread(sync_mangadex)
+        except Exception as error:
+            logger.warning('Mixed index refresh deferred (%s)', type(error).__name__)
+
+    task = create_task(refresh())
+    _sync_jobs[loop] = task
+    task.add_done_callback(lambda done: _sync_jobs.pop(loop, None))
 
 
 def alias_lookup():
@@ -279,13 +306,10 @@ def genre_groups(values):
 
 async def page(*, db, hidden, catalog=None, **options):
     from fastapi_app.services import mangadex_service as mdx, truyenqq_service as qq
-    await asyncio.to_thread(sync_mangadex)
-    target = store()
-    if not await asyncio.to_thread(target.version, 'statistics'):
+    ranked = options.get('sort', 'popular') in ('popular', 'rating')
+    target, deferred, stats = await asyncio.to_thread(_prepare_page, ranked or bool(options.get('snapshot')))
+    if not stats:
         await _read_statistics(db)
-    elif time.monotonic() >= _next_stats:
-        _schedule_stats(db)
-    _refresh_qq_on_demand()
     # Moderation is applied before pagination and bound to each selection.
     aliases = await asyncio.to_thread(alias_lookup) if hidden else {}
     hidden_ids = {aliases[key][1] for key in hidden if key in aliases} | set(hidden)
@@ -295,6 +319,12 @@ async def page(*, db, hidden, catalog=None, **options):
         result = await catalog.mixed_page(target, options)
     else:
         result = await asyncio.to_thread((catalog or target).page, **options)
+    # Let the requested window finish before scheduling competing writers.
+    if deferred:
+        _schedule_index_sync()
+    if stats and time.monotonic() >= _next_stats:
+        _schedule_stats(db)
+    _refresh_qq_on_demand()
     visible_mdx = [card['id'] for card in result['items'] if card.get('raw', {}).get('relationships') is not None]
     # Reuse the current thumbnail references so warm mixed cards take exactly
     # the existing image path. No additional metadata/source request is made.
