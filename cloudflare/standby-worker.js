@@ -366,7 +366,12 @@ export function createStandbyWorker(send = fetch, now = Date.now, countryGate = 
         // This owned frontend always uses backup below, including preflights
         // and writes. Reading the saved health file cannot change that choice;
         // keep it in the background instead of adding a cold Sydney round trip.
-        const mustWait = !standbyReader && (!SAFE(request.method) || b.test || host===STANDBY || incoming.pathname==='/api/site-access');
+        const standbyDocument = host === STANDBY && SAFE(request.method) &&
+          request.headers.get('accept')?.includes('text/html') &&
+          !incoming.pathname.startsWith('/assets/') && !incoming.pathname.startsWith('/api/');
+        const mustWait = !standbyReader &&
+          !(standbyDocument && env.DAILY_HEALTH_SHARED === 'true') &&
+          (!SAFE(request.method) || b.test || host===STANDBY || incoming.pathname==='/api/site-access');
         if (!mustWait || env.DAILY_HEALTH_SHARED === 'true') ctx?.waitUntil(job);
         if (mustWait) await job;
       }
@@ -420,6 +425,15 @@ export function createStandbyWorker(send = fetch, now = Date.now, countryGate = 
       try { response = await proxy(request, env, target); }
       catch {
         if (!RETRYABLE(request.method)) { failedOrigin(target); return unavailable(request); }
+      }
+      // Fetch standby HTML while reading the saved decision. If that decision
+      // arrived first, a confirmed recovery can still return this navigation
+      // to primary. A delayed metadata connection cannot hold up a reload.
+      if (response?.ok && host === STANDBY && navigation && target === 'backup' && !lease &&
+          [FRONT, API, AUTH].every(host => s.primary[host]?.ok === true) &&
+          !standbyFrontendEligible(s, b, env)) {
+        await response.body?.cancel();
+        return navigationRedirect(FRONT);
       }
       // QQ failures are source failures with browser recovery hints, not an
       // outage of Vercel/VPS. Authorization and ordinary client errors pass on.

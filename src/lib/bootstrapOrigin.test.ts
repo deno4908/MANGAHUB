@@ -130,7 +130,7 @@ it('does not duplicate a legitimately cold MangaDex detail read after the bootst
   expect(send).toHaveBeenCalledTimes(1);
 });
 
-it('keeps MangaDex reads inside the original total deadline without repeating a timed-out source read', async () => {
+it('keeps the original MangaDex browse deadline when both fixed connections stall', async () => {
   vi.useFakeTimers();
   const send = vi.fn().mockImplementation((_url, options) => new Promise((_resolve, reject) => {
     options.signal.addEventListener('abort', () => reject(new DOMException('timeout', 'AbortError')));
@@ -139,7 +139,10 @@ it('keeps MangaDex reads inside the original total deadline without repeating a 
   const failed = expect(fetchWithTimeout('https://api.mangahub.art/api/manga/mangadex/browse', { headers }, 8000))
     .rejects.toMatchObject({ name: 'AbortError' });
   await vi.advanceTimersByTimeAsync(8000); await failed;
-  expect(send).toHaveBeenCalledTimes(1);
+  expect(send.mock.calls.map(call=>call[0])).toEqual([
+    'https://standby.mangahub.art/api/manga/mangadex/browse',
+    'https://api.mangahub.art/api/manga/mangadex/browse',
+  ]);
 });
 
 it('opens a QQ chapter over the frontend connection with one request and leaves QQ image routing alone', async () => {
@@ -160,7 +163,7 @@ it.each(['/api/manga/truyenqq-filtered?page=99&limit=24', '/api/manga/browse-all
   expect(send).toHaveBeenCalledTimes(1);
   expect(send.mock.calls[0][0]).toBe(`https://standby.mangahub.art${path}`);
   const qq = path.startsWith('/api/manga/truyenqq-filtered') || path.startsWith('/api/manga/detail/');
-  expect(bootstrapOriginRoute(url, { headers })?.idleTimeoutMs).toBe(qq ? 9000 : null);
+  expect(bootstrapOriginRoute(url, { headers })?.idleTimeoutMs).toBe(qq ? 9000 : path.startsWith('/api/manga/browse-all') ? 4000 : null);
   expect(new Headers(send.mock.calls[0][1].headers).get('Authorization')).toBe(headers.Authorization);
   for (const method of ['POST', 'DELETE', 'PATCH']) expect(bootstrapOriginRoute(url, { headers, method })).toBeNull();
   expect(bootstrapOriginRoute(url, {})).toBeNull();
@@ -209,6 +212,20 @@ it('does not repeat a slow QQ Home read at the other origin after four seconds',
   expect((await request).ok).toBe(true);
   expect(send).toHaveBeenCalledTimes(1);
 });
+
+it.each(['/api/manga/browse-all?page=1','/api/manga/mangadex/browse?page=1','/api/manga/featured'])(
+  'recovers a stalled mobile %s read without waiting for the full API deadline', async path => {
+    vi.useFakeTimers();
+    const url='https://api.mangahub.art'+path;
+    const send=vi.fn().mockImplementationOnce((_url,options)=>new Promise((_,reject)=>{
+      options.signal.addEventListener('abort',()=>reject(new DOMException('stalled','AbortError')));
+    })).mockResolvedValueOnce(reply());
+    vi.stubGlobal('fetch',send);
+    const pending=fetchWithTimeout(url,{headers},12000);
+    await vi.advanceTimersByTimeAsync(4000);
+    expect((await pending).status).toBe(200);
+    expect(send.mock.calls.map(call=>call[0])).toEqual(['https://standby.mangahub.art'+path,url]);
+  });
 
 it.each(['bookmarks/check', 'bookmarks/follows/check', 'history/manga', 'comments/manga',
   'uploads/published', 'ratings/manga', 'ratings/manga/me'])('keeps %s detail reads on standby', async prefix => {
