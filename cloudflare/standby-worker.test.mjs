@@ -793,24 +793,28 @@ test('a stalled shared snapshot cannot hang simultaneous standby navigations or 
   },()=>clock);
   const open=()=>worker.fetch(request('standby.mangahub.art','/manga?source=all',{headers:{accept:'text/html'}}),
     {...env,DAILY_HEALTH_SHARED:'true'},{waitUntil:p=>jobs.push(p)});
+  const started=performance.now();
   const responses=await Promise.all([open(),open()]);
+  assert.ok(performance.now()-started<500,'Standby HTML must not wait for saved-health metadata');
   assert.deepEqual(await Promise.all(responses.map(r=>r.text())),['standby','standby']);
+  await Promise.all(jobs);
   assert.equal(reads,1);
   assert.equal((await open()).status,200);
   assert.equal(reads,1);
   clock+=61_000;
-  assert.equal((await open()).status,307);
+  await open();
+  await Promise.all(jobs);
   release(snapshot(false,clock));
   await Promise.all(jobs);
   const next=await open();
   assert.equal(next.headers.get('location'),'https://mangahub.art/manga?source=all');
   assert.equal(reads,2);
-  assert.deepEqual(calls,Array(3).fill('standby.example'));
+  assert.deepEqual(calls,Array(4).fill('standby.example'));
 });
 
 test('returns standby navigation to Vercel when the next saved daily decision confirms recovery',async()=>{
   let clock=1000,healthy=false;
-  const calls=[];
+  const calls=[],jobs=[];
   const worker=createStandbyWorker(async(input,options={})=>{
     const r=typeof input==='string'?new Request(input,options):input;
     const path=new URL(r.url).pathname;calls.push(path);
@@ -820,10 +824,14 @@ test('returns standby navigation to Vercel when the next saved daily decision co
   },()=>clock);
   const shared={...env,DAILY_HEALTH_SHARED:'true'};
   const navigation=()=>request('standby.mangahub.art','/chapter/qq--book-1--2',{headers:{accept:'text/html'}});
-  assert.equal((await worker.fetch(navigation(),shared,{waitUntil:()=>{}})).status,200);
+  const ctx={waitUntil:p=>jobs.push(p)};
+  assert.equal((await worker.fetch(navigation(),shared,ctx)).status,200);
+  await Promise.all(jobs.splice(0));
   healthy=true;clock+=24*60*60*1000;
-  const recovery=await worker.fetch(navigation(),shared,{waitUntil:()=>{}});
+  await worker.fetch(navigation(),shared,ctx);
+  await Promise.all(jobs.splice(0));
+  const recovery=await worker.fetch(navigation(),shared,ctx);
   assert.equal(recovery.status,307);
   assert.equal(recovery.headers.get('Location'),'https://mangahub.art/chapter/qq--book-1--2');
-  assert.deepEqual(calls,['/internal/router-health','/chapter/qq--book-1--2','/internal/router-health']);
+  assert.deepEqual(calls,['/internal/router-health','/chapter/qq--book-1--2','/internal/router-health','/chapter/qq--book-1--2']);
 });

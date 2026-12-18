@@ -134,6 +134,22 @@ it('keeps the total image deadline even when bytes continue arriving', async () 
   expect(send).toHaveBeenCalledTimes(1);
 });
 
+it('keeps healthy mobile image requests on one connection during radio and TLS queueing', async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal('window', { innerWidth: 390, location: new URL('https://mangahub.art') });
+  vi.stubGlobal('navigator', { connection: { effectiveType: '4g', rtt: 600 } });
+  const send = vi.fn().mockImplementation(async () => {
+    await new Promise(resolve => setTimeout(resolve, 2700));
+    return image();
+  });
+  vi.stubGlobal('fetch', send);
+  const requests = [fetchWithTimeout(url, { priority: 'high' }), fetchWithTimeout(page, { priority: 'high' })];
+  await vi.advanceTimersByTimeAsync(2700);
+  await Promise.all(requests);
+  expect(send.mock.calls.map(call => call[0])).toEqual([url, page]);
+  expect(send.mock.calls.every(call => !call[1].signal.aborted)).toBe(true);
+});
+
 it('recovers one of two stalled foreground images early and does not start parallel probes', async () => {
   vi.useFakeTimers();
   rememberImageOrigin(false);

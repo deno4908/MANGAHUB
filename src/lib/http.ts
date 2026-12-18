@@ -1,7 +1,7 @@
 import { canSwitchImageEarly, failedImageHost, imageOriginRoute, rememberImageOrigin } from './imageOrigin';
 import { bootstrapOriginRoute } from './bootstrapOrigin';
 
-type NetworkInfo = Partial<EventTarget> & { type?: string; saveData?: boolean; effectiveType?: string };
+type NetworkInfo = Partial<EventTarget> & { type?: string; saveData?: boolean; effectiveType?: string; rtt?: number };
 
 // Track only first-byte waits, separately for each application host. A lone
 // cold image or a download already receiving data cannot trigger the fast path.
@@ -14,6 +14,10 @@ function watchConnection(leg: AbortController, image: ReturnType<typeof imageOri
   const connection = typeof navigator === 'undefined' ? undefined :
     (navigator as Navigator & { connection?: NetworkInfo }).connection;
   const initialType = connection?.type;
+  const mobile = typeof window !== 'undefined' && window.innerWidth <= 768;
+  // A phone can queue DNS/TLS and several visible images on the same radio.
+  // Do not abort those healthy requests after the desktop's 1.8-second burst.
+  const mobileWait = mobile ? Math.min(5000, Math.max(3000, (connection?.rtt || 0) * 5 + 500)) : 0;
   const resume = (event: Event) => {
     if (event.type === 'pageshow' && !(event as PageTransitionEvent).persisted) return;
     // Some phones roam without an offline/online pair. Ignore normal changes
@@ -45,9 +49,9 @@ function watchConnection(leg: AbortController, image: ReturnType<typeof imageOri
         const now = Date.now();
         if ([...pending].some(other => other !== marker && now - other.start >= 1400)
             && canSwitchImageEarly(image.preferBackup, now)) leg.abort();
-      }, 1800);
+      }, mobileWait || 1800);
     }
-    timer = setTimeout(check, priority === 'low' ? 4_000 : 3_000);
+    timer = setTimeout(check, Math.max(mobileWait, priority === 'low' ? 4_000 : 3_000));
   }
   return () => {
     pending.delete(marker);

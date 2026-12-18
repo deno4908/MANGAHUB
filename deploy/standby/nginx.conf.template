@@ -156,7 +156,9 @@ server {
         try_files $uri =404;
     }
     location /assets/ {
-        add_header Cache-Control "private, max-age=31536000, immutable";
+        # Public build assets contain no account data. They bypass Workers,
+        # and the CDN can keep them available through a slow origin connection.
+        add_header Cache-Control "public, max-age=31536000, immutable";
         try_files $uri @retained_assets;
     }
     location @retained_assets { root /opt/mangahub; try_files $uri =404; }

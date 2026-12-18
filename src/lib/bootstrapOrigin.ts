@@ -49,6 +49,7 @@ export function bootstrapOriginRoute(value: string, options: RequestInit) {
        /^\/api\/admin\/library\/(?:preview|browse|genres|preferences|(?:detail|chapter)\/[a-zA-Z0-9_-]+)$/.test(url.pathname));
     const otherCatalogRead = url.origin === 'https://api.mangahub.art' &&
       ['/api/manga/browse-all', '/api/manga/featured', '/api/manga/trending'].includes(url.pathname);
+    const indexedPageRead = otherCatalogRead || mangaDexRead && url.pathname.endsWith('/browse');
     if (url.username || url.password || !(
       url.origin === 'https://api.mangahub.art' && url.pathname === '/api/site-access' ||
       url.origin === 'https://auth.mangahub.art' && url.pathname === '/auth/me' || mangaDexRead || qqRead || sidebarRead || libraryRead || otherCatalogRead || maintenanceRead
@@ -56,6 +57,7 @@ export function bootstrapOriginRoute(value: string, options: RequestInit) {
     const alternate = new URL(url.pathname + url.search, STANDBY);
     return { primary: url.href, backup: alternate.href, preferBackup: true,
       // Leave time for a cold QQ read before switching a stalled connection.
-      idleTimeoutMs: qqRead ? 9_000 : mangaDexRead || sidebarRead || libraryRead || otherCatalogRead ? null : 4_000 };
+      idleTimeoutMs: qqRead ? 9_000 : indexedPageRead ? 4_000 :
+        mangaDexRead || sidebarRead || libraryRead ? null : 4_000 };
   } catch { return null; }
 }
