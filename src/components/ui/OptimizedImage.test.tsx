@@ -141,7 +141,7 @@ describe('managed MangaDex cover recovery', () => {
     vi.stubGlobal('IntersectionObserver', class {
       constructor(private callback: (entries: unknown[]) => void, private options?: IntersectionObserverInit) {}
       observe(target: Element) {
-        expect(this.options?.rootMargin).toBe('320px 320px 844px 320px');
+        expect(this.options?.rootMargin).toBe('320px 320px 1266px 320px');
         scroll = top => this.callback([{ target, isIntersecting: true,
           boundingClientRect: { top, bottom: top + 220, left: 0, right: 150 } }]);
         scroll(1450);
@@ -160,12 +160,13 @@ describe('managed MangaDex cover recovery', () => {
 
   it('limits the expanded mobile lookahead to four background slots, reserving space for the current row', async () => {
     vi.stubGlobal('innerHeight', 844);
+    vi.stubGlobal('innerWidth', 390);
     vi.stubGlobal('navigator', { hardwareConcurrency: 6, connection: { effectiveType: '4g' } });
     vi.stubGlobal('IntersectionObserver', class {
       constructor(private callback: (entries: unknown[]) => void, private options?: IntersectionObserverInit) {}
       observe(target: Element) {
         if (!this.options?.rootMargin) return;
-        expect(this.options.rootMargin).toBe('320px 320px 844px 320px');
+        expect(this.options.rootMargin).toBe('320px 320px 1266px 320px');
         this.callback([{ target, isIntersecting: true, boundingClientRect: { top: 1450, bottom: 1650, left: 0, right: 130 } }]);
       }
       disconnect() {}
@@ -182,6 +183,18 @@ describe('managed MangaDex cover recovery', () => {
     expect(vi.mocked(fetch).mock.calls[4][1]?.priority).toBe('high');
     await act(async () => finish.splice(0).forEach(done => done()));
     await act(async () => finish.splice(0).forEach(done => done()));
+  });
+
+  it('adopts a pending second row before intersection and does not restart it on page change', async () => {
+    vi.stubGlobal('IntersectionObserver', class { observe() {} disconnect() {} });
+    let finish!: () => void;
+    vi.mocked(fetch).mockImplementation(() => new Promise(resolve => { finish = () => resolve(response()); }));
+    const job = acquireCover(source + '-row2', 'prefetch');
+    render(<OptimizedImage src={source + '-row2'} alt="Second row" />);
+    job.release();
+    await act(async () => { await Promise.resolve(); finish(); await job.promise; });
+    expect(screen.getByRole('img')).toHaveAttribute('src', 'blob:cover-1');
+    expect(fetch).toHaveBeenCalledTimes(1);
   });
 
   it('gives the next open slot to a visible cover ahead of offscreen cards', async () => {

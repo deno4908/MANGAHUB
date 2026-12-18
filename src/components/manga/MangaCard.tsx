@@ -20,6 +20,7 @@ interface MangaCardProps {
   index?: number;
   variant?: 'default' | 'horizontal' | 'compact';
   animateEntrance?: boolean;
+  paginated?: boolean;
   deferCover?: boolean;
 }
 
@@ -185,7 +186,7 @@ function MangaCard(props: MangaCardProps) {
   return props.manga.source === 'damconuong' ? <PrivateCard {...props} /> : <PublicCard {...props} />;
 }
 
-const CardView = ({ manga, owner, index = 0, variant = 'default', animateEntrance = true, deferCover }: MangaCardProps & { owner?: string }) => {
+const CardView = ({ manga, owner, index = 0, variant = 'default', animateEntrance = true, paginated, deferCover }: MangaCardProps & { owner?: string }) => {
   const displayTags = owner && manga.libraryCardTags?.length
     ? [...new Set([...manga.genres, ...manga.libraryCardTags])] : manga.genres;
   const lastChapter = manga.releaseChapter || pickLatestChapter(manga.chapters);
@@ -409,8 +410,10 @@ const CardView = ({ manga, owner, index = 0, variant = 'default', animateEntranc
     );
   }
 
+  // Keep the entrance motion, without making the 24th card wait 920 ms.
+  const delay = paginated ? Math.min(index, 5) * 0.012 : index * 0.04;
   return (
-    <motion.div className="h-full" initial={animateEntrance ? { opacity: 0, y: 14 } : false} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.3, delay: animateEntrance ? index * 0.04 : 0 }}>
+    <motion.div className="h-full" initial={animateEntrance ? { opacity: 0, y: 14 } : false} animate={{ opacity: 1, y: 0 }} transition={{ duration: paginated ? 0.16 : 0.3, delay: animateEntrance ? delay : 0 }}>
       {manga.externalUrl ? (
         <a href={manga.externalUrl} target="_blank" rel="noreferrer" className="group block h-full">
           <div className="ed-card h-full flex flex-col">

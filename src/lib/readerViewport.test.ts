@@ -5,7 +5,11 @@ afterEach(() => vi.unstubAllGlobals());
 
 it('starts loading ahead of the scroll on mobile and desktop without extending the area behind', () => {
   vi.stubGlobal('navigator', { hardwareConcurrency: 6, connection: { effectiveType: '4g' } });
+  vi.stubGlobal('innerWidth', 390);
   vi.stubGlobal('innerHeight', 844);
+  expect(imageLookahead(320)).toBe('320px 320px 1266px 320px');
+  expect(imageLookahead(1000, true)).toBe('1000px 0px 3376px 0px');
+  vi.stubGlobal('innerWidth', 1280);
   expect(imageLookahead(320)).toBe('320px 320px 844px 320px');
   expect(imageLookahead(1000, true)).toBe('1000px 0px 2532px 0px');
   vi.stubGlobal('innerHeight', 1800);

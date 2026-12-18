@@ -17,6 +17,7 @@ interface MangaGridProps {
   batchDelayMs?: number;
   maxItems?: number;
   animateEntrance?: boolean;
+  paginated?: boolean;
   deferCovers?: boolean;
 }
 
@@ -124,6 +125,7 @@ const MangaGrid = React.forwardRef<HTMLDivElement, MangaGridProps>(
     batchDelayMs = 180,
     maxItems,
     animateEntrance = true,
+    paginated = false,
     deferCovers = false,
   }, ref) => {
     const showMatureContent = useSettingsStore((s) => s.settings.privacy.showMatureContent);
@@ -194,7 +196,7 @@ const MangaGrid = React.forwardRef<HTMLDivElement, MangaGridProps>(
         {title && <h2 className="text-lg font-comic tracking-wide mb-3">{title}</h2>}
         <div className={`grid ${gridCols} gap-3 md:gap-4 items-stretch`}>
           {renderItems.map((m, i) => (
-            <MangaCard key={m.id} manga={m} index={i} animateEntrance={animateEntrance} deferCover={deferCovers} />
+            <MangaCard key={m.id} manga={m} index={i} animateEntrance={animateEntrance} paginated={paginated} deferCover={deferCovers} />
           ))}
         </div>
       </div>

@@ -15,8 +15,11 @@ export function imageLookahead(base: number, reader = false): string {
   const connection = (navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
   if (connection?.saveData || (connection?.effectiveType && connection.effectiveType !== '4g')
       || navigator.hardwareConcurrency <= 2) return reader ? '1000px 0px' : `${base}px`;
-  const ahead = reader ? Math.min(3200, Math.max(2000, window.innerHeight * 3))
-    : Math.min(1200, Math.max(800, window.innerHeight));
+  // Phones fit more narrow comic pages per screen. Give a fling an extra
+  // screen of runway while keeping the same bounded background queue.
+  const phone = window.innerWidth <= 768;
+  const ahead = reader ? Math.min(phone ? 4000 : 3200, Math.max(2000, window.innerHeight * (phone ? 4 : 3)))
+    : Math.min(phone ? 1440 : 1200, Math.max(800, Math.round(window.innerHeight * (phone ? 1.5 : 1))));
   const side = reader ? 0 : base;
   return `${base}px ${side}px ${ahead}px ${side}px`;
 }
