@@ -931,9 +931,6 @@ async function performAuthRefresh(options: AuthRefreshOptions = {}): Promise<Aut
     markRefreshFailure("", false);
     return { ok: false };
   }
-  if (!force && !accessToken && await waitForPeerAccessToken()) {
-    return { ok: true };
-  }
   if (!force && refreshBlockedUntil > Date.now()) {
     return { ok: await waitForPeerAccessToken(1_000) };
   }
@@ -942,7 +939,9 @@ async function performAuthRefresh(options: AuthRefreshOptions = {}): Promise<Aut
       if (!force && accessToken && !shouldRefreshBeforeRequest(accessToken)) {
         return { ok: true };
       }
-      if (!force && !accessToken && await waitForPeerAccessToken(800)) {
+      // One peer check under the lock is enough. A waiting tab also receives
+      // the completed refresh through withRefreshLock's receivedToken check.
+      if (!force && !accessToken && await waitForPeerAccessToken()) {
         return { ok: true };
       }
 
@@ -974,6 +973,19 @@ async function performAuthRefresh(options: AuthRefreshOptions = {}): Promise<Aut
           data?.detail ||
           `refresh failed: ${response.status}`,
         );
+        if (response.status === 503 && data?.code === "AUTH_PROVIDER_TEMPORARY") {
+          markRefreshFailure(message, false);
+          // Only the provider's explicit transient response qualifies. Never
+          // replay a lost POST or a rate-limit, revocation or access denial.
+          if (attempt === 0 && hasSessionHint()) {
+            const before = accessToken;
+            await sleep(REFRESH_RETRYABLE_DELAY_MS);
+            if (accessToken && accessToken !== before && !shouldRefreshBeforeRequest(accessToken)) return { ok: true };
+            if (hasSessionHint()) continue;
+          }
+          setRefreshRetryableBackoff();
+          return { ok: false, data };
+        }
         if (response.status === 409 || data?.requires_retry) {
           markRefreshFailure(message, false);
           if (await waitForPeerAccessToken(1_000)) {

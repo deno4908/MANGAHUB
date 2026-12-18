@@ -698,17 +698,23 @@ const ChapterReader = ({ library }: { library?: LibraryReaderData } = {}) => {
     preloadUrls(pages.slice(0, eagerCount), eagerCount);
   }, [pages, imageLoadingMode, isPrivate]);
 
+  const readingPage = store.mode === 'horizontal' ? store.currentPage : visiblePage;
   // ─── Preload pages around the currently visible page ───
   useEffect(() => {
     if (!pages.length) return;
     // The initial effect already queues the first 2-3 pages. Wait until the
     // reader advances before expanding the preload window.
-    if (visiblePage === 0) return;
+    if (readingPage === 0) return;
     const mode = imageLoadingMode;
-    const AHEAD = mode === 'aggressive' ? 5 : mode === 'standard' ? 2 : 3;
+    const horizontal = store.mode === 'horizontal';
+    const connection = (navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
+    if (horizontal && (connection?.saveData || connection?.effectiveType?.includes('2g') ||
+        document.hidden || navigator.onLine === false)) return;
+    const AHEAD = horizontal ? (mode === 'aggressive' ? 2 : 1)
+      : mode === 'aggressive' ? 5 : mode === 'standard' ? 2 : 3;
     const HIGH_PRIORITY_AHEAD = mode === 'aggressive' ? 3 : 2;
-    const start = visiblePage + 1;
-    const end = Math.min(visiblePage + AHEAD + 1, pages.length);
+    const start = readingPage + 1;
+    const end = Math.min(readingPage + AHEAD + 1, pages.length);
     const preloadImageUrl = (url: string, priority: 'high' | 'low') => {
       if (!url || preloadedRef.current.has(url)) return;
       preloadedRef.current.add(url);
@@ -721,13 +727,12 @@ const ChapterReader = ({ library }: { library?: LibraryReaderData } = {}) => {
     };
     for (let i = start; i < end; i++) {
       const url = pages[i];
-      preloadImageUrl(url, i <= visiblePage + HIGH_PRIORITY_AHEAD ? 'high' : 'low');
+      preloadImageUrl(url, !horizontal && i <= readingPage + HIGH_PRIORITY_AHEAD ? 'high' : 'low');
     }
-  }, [visiblePage, pages, imageLoadingMode, isPrivate]);
+  }, [readingPage, store.mode, pages, imageLoadingMode, isPrivate]);
 
   // ─── Prepare the next chapter only when the reader is near the end ───
   const libraryOwner = library?.history.owner;
-  const readingPage = store.mode === 'horizontal' ? store.currentPage : visiblePage;
   useEffect(() => {
     if (imageLoadingMode === 'standard' || document.hidden || navigator.onLine === false) return;
     if (prefetchTriggeredRef.current || !nextChapter || totalPages === 0) return;

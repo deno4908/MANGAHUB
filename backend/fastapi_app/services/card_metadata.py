@@ -152,8 +152,13 @@ async def _qq_metadata(identifier, title=None, *, source_timeout=None):
                 raise
     # Include time queued for the source semaphore in an interactive deadline.
     deadline = _interactive_deadline.get()
-    remaining = max(0, deadline - asyncio.get_running_loop().time()) if deadline is not None else source_timeout
-    return await asyncio.wait_for(fetch(), remaining) if remaining is not None else await fetch()
+    if deadline is not None:
+        # Use the exact same timer boundary for active and queued calls. A
+        # relative timeout can drift between reading the clock and scheduling,
+        # releasing a slot just in time for another request to start.
+        async with asyncio.timeout_at(deadline):
+            return await fetch()
+    return await asyncio.wait_for(fetch(), source_timeout) if source_timeout is not None else await fetch()
 
 
 def _from_mdx(raw):

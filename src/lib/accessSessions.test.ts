@@ -3,6 +3,31 @@ import { authApi, clearTokens, FORCE_SITE_ACCESS_EVENT, setTokens, siteAccessApi
 
 afterEach(() => { clearTokens({ broadcast: false }); vi.unstubAllGlobals(); vi.clearAllMocks(); });
 
+it('restores the session on one explicit transient provider error without another reload', async () => {
+  vi.useFakeTimers();
+  try {
+    setTokens('old', undefined, { broadcast: false });
+    const send = vi.fn()
+      .mockResolvedValueOnce(Response.json({ code: 'AUTH_PROVIDER_TEMPORARY' }, { status: 503 }))
+      .mockResolvedValueOnce(Response.json({ session: { access_token: 'rotated' } }));
+    vi.stubGlobal('fetch', send);
+    const result = authApi.refreshDetailed({ force: true });
+    await vi.advanceTimersByTimeAsync(499);
+    expect(send).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect((await result).ok).toBe(true);
+    expect(send).toHaveBeenCalledTimes(2);
+  } finally { vi.useRealTimers(); }
+});
+
+it.each([401, 403, 429, 503])('does not repeat a generic %s refresh failure', async status => {
+  setTokens('old', undefined, { broadcast: false });
+  const send = vi.fn().mockResolvedValueOnce(Response.json({ error: 'failed' }, { status }));
+  vi.stubGlobal('fetch', send);
+  expect((await authApi.refreshDetailed({ force: true })).ok).toBe(false);
+  expect(send).toHaveBeenCalledOnce();
+});
+
 it('uses the peer token received during a queued cookie restore without rotating again', async () => {
   const send = vi.fn();
   vi.stubGlobal('fetch', send);

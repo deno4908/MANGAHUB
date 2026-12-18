@@ -50,9 +50,12 @@ class CardMetadataRequest(BaseModel):
 async def card_latest_chapters(payload: CardMetadataRequest, db=Depends(get_supabase_public)):
     from fastapi_app.services import card_chapters, card_metadata, catalog_visibility
     requested = [value.lower() for value in payload.identifiers]
-    uploaded = await catalog_visibility.published_uploads(db, requested)
-    external = [identifier for identifier in requested if identifier not in uploaded]
-    found, hidden = await asyncio.gather(card_chapters.get_many(external), _get_hidden_slugs(db))
+    async def chapters():
+        uploaded = await catalog_visibility.published_uploads(db, requested)
+        external = [identifier for identifier in requested if identifier not in uploaded]
+        return uploaded, await card_chapters.get_many(external)
+
+    (uploaded, found), hidden = await asyncio.gather(chapters(), _get_hidden_slugs(db))
     found.update({identifier: {"chapter": None, "pending": False} for identifier in uploaded})
     await asyncio.to_thread(catalog_visibility.remember_matches,
         {identifier: None for identifier, item in found.items() if item.get("state") == "unavailable"})
@@ -71,9 +74,13 @@ async def card_latest_chapters(payload: CardMetadataRequest, db=Depends(get_supa
 async def card_metadata_batch(payload: CardMetadataRequest, db=Depends(get_supabase_public)):
     from fastapi_app.services import card_metadata, catalog_visibility
     requested = [value.lower() for value in payload.identifiers]
-    uploaded = await catalog_visibility.published_uploads(db, requested)
-    external = [identifier for identifier in requested if identifier not in uploaded]
-    found, hidden = await asyncio.gather(card_metadata.get_many(external, payload.titles) if payload.titles else card_metadata.get_many(external), _get_hidden_slugs(db))
+    async def metadata():
+        uploaded = await catalog_visibility.published_uploads(db, requested)
+        external = [identifier for identifier in requested if identifier not in uploaded]
+        found = await (card_metadata.get_many(external, payload.titles) if payload.titles else card_metadata.get_many(external))
+        return uploaded, found
+
+    (uploaded, found), hidden = await asyncio.gather(metadata(), _get_hidden_slugs(db))
     found.update(uploaded)
     await asyncio.to_thread(catalog_visibility.remember_matches, found)
     result = {}
@@ -6102,6 +6109,20 @@ async def mangadex_home_banner(
     user=Depends(get_optional_user),
     db=Depends(get_supabase_public),
 ):
+    # The visible Home cards use this same short-lived publication check.
+    # Start it alongside the banner without delaying the first response or
+    # relaxing the publication/visibility checks on subsequent batch reads.
+    if lightweight and not attach_ratings and filter_hidden and limit == 24:
+        from fastapi_app.services.catalog_visibility import publication_snapshot
+
+        async def prepare_cards():
+            try:
+                await publication_snapshot(db)
+            except RuntimeError:
+                # No negative cache on failure. The actual request checks again.
+                pass
+
+        create_task(prepare_cards())
     content_ratings = (
         ["safe", "suggestive", "erotica", "pornographic"]
         if show_mature

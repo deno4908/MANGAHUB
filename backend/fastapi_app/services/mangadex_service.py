@@ -1096,8 +1096,22 @@ def _cached_cover_url(manga_id: str) -> str:
     return _valid_cover_url(manga_id, catalog.get("cover_url"))
 
 
+_home_cover_jobs: dict[tuple, asyncio.Task] = {}
+
+
 @coalesce_reads
 async def get_cover_url(manga_id: str) -> str:
+    # The first screen can already be rendering before the batch finishes.
+    # Join that batch instead of starting a metadata fetch for every card.
+    pending = _home_cover_jobs.get((asyncio.get_running_loop(), manga_id))
+    if pending:
+        try:
+            resolved = await asyncio.shield(pending)
+        except Exception:
+            # The independent cover lookup below can still serve this title.
+            resolved = {}
+        if url := _valid_cover_url(manga_id, resolved.get(manga_id)):
+            return url
     # Redis/catalog reads must not block all the other images on the event loop.
     cached = await asyncio.get_running_loop().run_in_executor(
         _cover_lookup_executor, copy_context().run, _cached_cover_url, manga_id)
@@ -1164,6 +1178,47 @@ async def _fetch_cover_urls_for_manga_ids(manga_ids: list[str]) -> dict[str, str
             {f"mangadex:cover-url:v2:{manga_id}": url for manga_id, url in fresh.items()}, ttl=3600)
         await asyncio.to_thread(_cache_stale_cover_urls, fresh)
     return mapping
+
+
+async def _home_cover_urls(manga_ids: list[str]) -> dict[str, str]:
+    """Return qualified hints promptly, with one in-flight refresh per title."""
+    ids = list(dict.fromkeys(mid for mid in manga_ids if mid))
+    if not ids:
+        return {}
+    loop = asyncio.get_running_loop()
+    keys = {mid: f"mangadex:cover-url:v2:{mid}" for mid in ids}
+    values = await loop.run_in_executor(_cover_lookup_executor, copy_context().run,
+        cache.get_many, [k for key in keys.values() for k in (key, key + ":stale")])
+    hints, missing = {}, []
+    for mid, key in keys.items():
+        url = _valid_cover_url(mid, values.get(key))
+        if not url:
+            missing.append(mid)
+            url = _valid_cover_url(mid, values.get(key + ":stale"))
+        if url:
+            hints[mid] = url
+    batch = [mid for mid in missing if (loop, mid) not in _home_cover_jobs]
+    if batch:
+        task = create_task(_fetch_cover_urls_for_manga_ids(batch))
+        for mid in batch:
+            _home_cover_jobs[loop, mid] = task
+
+        def finished(done):
+            for mid in batch:
+                _home_cover_jobs.pop((loop, mid), None)
+            if not done.cancelled():
+                done.exception()
+        task.add_done_callback(finished)
+
+    # No extra delay for cached covers. If a new title has no hint, give the
+    # batch a small head start. The existing cover-by-ID proxy handles the rest.
+    waiting = {_home_cover_jobs[loop, mid] for mid in missing if mid not in hints}
+    if waiting:
+        ready, _ = await asyncio.wait(waiting, timeout=.12)
+        for job in ready:
+            if not job.cancelled() and job.exception() is None:
+                hints.update({mid: url for mid in ids if (url := _valid_cover_url(mid, job.result().get(mid)))})
+    return hints
 
 
 async def _enrich_missing_cover_urls(mangas: dict[str, dict[str, Any]]) -> None:
@@ -2363,7 +2418,8 @@ async def _get_indexed_vi_feed(**options):
         sort=options.get("sort") or "latest", year=options.get("year"), min_rating=options.get("min_rating") or 0,
         statistics=options.get("statistics"), original_languages=options.get("original_languages"),
         release_state=options.get("release_state"))
-    cover_map = await _fetch_cover_urls_for_manga_ids([index.manga_relation(row)["id"] for row in rows])
+    resolve_covers = _home_cover_urls if options.get("snapshot") and page == 1 else _fetch_cover_urls_for_manga_ids
+    cover_map = await resolve_covers([index.manga_relation(row)["id"] for row in rows])
     items = []
     for row in rows:
         relation = index.manga_relation(row)

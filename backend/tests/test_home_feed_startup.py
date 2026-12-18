@@ -41,6 +41,52 @@ def test_warm_home_reads_never_download_index_or_resolve_covers_again(stored, mo
     asyncio.run(run())
 
 
+def test_cold_home_publishes_chapters_before_remote_covers_and_shares_batch(stored, monkeypatch):
+    from fastapi_app.services import mangadex_release_index as index
+    from test_mangadex_release_index import chapter, mid
+    def cover(n):
+        return f'https://uploads.mangadex.org/covers/{mid(n)}/art.jpg.512.jpg'
+
+    stored[f'mangadex:cover-url:v2:{mid(1)}'] = cover(1)
+    stored[f'mangadex:cover-url:v2:{mid(2)}:stale'] = cover(2)
+    stored[f'mangadex:cover-url:v2:{mid(3)}:stale'] = cover(4)
+    monkeypatch.setattr(index, 'page_rows', AsyncMock(return_value=(
+        [chapter(n) for n in (3, 2, 1)], 3, 1, 'current')))
+    single = AsyncMock(side_effect=AssertionError('per-title lookup'))
+    monkeypatch.setattr(mdx, '_fetch_cover_url_by_manga_id', single)
+
+    async def run():
+        release = asyncio.Event()
+        async def resolve(ids):
+            await release.wait()
+            return {mid(2): cover(2), mid(3): cover(3)}
+        batch = AsyncMock(side_effect=resolve)
+        monkeypatch.setattr(mdx, '_fetch_cover_urls_for_manga_ids', batch)
+        result = await asyncio.wait_for(mdx.get_latest_vi_chapter_feed(snapshot=True), 1)
+        items = result['data']['items']
+        assert [i['slug'] for i in items] == [mid(3), mid(2), mid(1)]
+        assert items[0]['chaptersLatest'][0]['chapter_name'] == '3'
+        assert [i['thumb_url'] for i in items] == ['', cover(2), cover(1)]
+        batch.assert_awaited_once_with([mid(3), mid(2)])
+        read = asyncio.create_task(mdx.get_cover_url(mid(3)))
+        await asyncio.sleep(.01)
+        assert not read.done()
+        release.set()
+        assert await read == cover(3)
+        single.assert_not_called()
+        assert not mdx._home_cover_jobs
+    asyncio.run(run())
+
+
+def test_home_cover_cache_does_not_fetch_warm_images(stored, monkeypatch):
+    url = 'https://uploads.mangadex.org/covers/book/cover.jpg'
+    stored['mangadex:cover-url:v2:book'] = url
+    batch = AsyncMock()
+    monkeypatch.setattr(mdx, '_fetch_cover_urls_for_manga_ids', batch)
+    assert asyncio.run(mdx._home_cover_urls(['book'])) == {'book': url}
+    batch.assert_not_called()
+
+
 def test_expired_feed_returns_before_slow_refresh_and_coalesces_work(stored, monkeypatch):
     first = page([{'slug': 'first-release'}], 1)
     next_feed = page([{'slug': 'new-release'}], 1)
