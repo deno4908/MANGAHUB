@@ -46,8 +46,6 @@ export default function MixedBrowseManga() {
   }, [url, selectedKey, storeKey, filters, selected, setParams, onlyLibrary]);
   const page = Math.max(1, Math.floor(Number(params.get('page')) || 1));
   const query = useQuery(mixedBrowseOptions(client, selected, mature, page, owner, onlyLibrary));
-  useMixedBrowsePrefetch(query.isSuccess, selected, mature,
-    [page + 1, page + 2].filter(number => number <= (query.data?.totalPages || 0)), owner, onlyLibrary);
   const changePage = (number: number) => {
     const next = new URLSearchParams(params);
     if (number <= 1) next.delete('page'); else next.set('page', String(number));
@@ -71,6 +69,8 @@ export default function MixedBrowseManga() {
   });
   const totalPages = data?.publicCount !== undefined && count.data
     ? Math.ceil((data.publicCount + count.data.count) / 24) : data?.totalPages;
+  const pageIntent = useMixedBrowsePrefetch(query.isSuccess, selected, mature,
+    [page + 1, page + 2].filter(number => number <= (totalPages || 0)), owner, onlyLibrary);
   return <div className="container mx-auto px-4 py-8" data-browse-scroll data-browse-ready={query.isSuccess}>
     <div className="flex items-center justify-between mb-6">
       <div className="flex items-center gap-3"><div className="accent-line" /><h1 className="ed-heading text-2xl">Khám Phá Truyện</h1></div>
@@ -93,7 +93,7 @@ export default function MixedBrowseManga() {
           <p className="text-sm text-muted-foreground mb-4">{data.items.length} kết quả trang này</p>
           <MangaGrid manga={data.items} />
           {!data.items.length && <p className="py-16 text-center text-muted-foreground">Không tìm thấy truyện phù hợp.</p>}
-          <div className="mt-8"><MangaPagination currentPage={data.currentPage} totalPages={totalPages || data.totalPages} onPageChange={changePage} /></div>
+          <div className="mt-8"><MangaPagination currentPage={data.currentPage} totalPages={totalPages || data.totalPages} onPageChange={changePage} onPageIntent={pageIntent} /></div>
         </>}
       </div>
     </div>

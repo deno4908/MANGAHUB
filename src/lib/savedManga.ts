@@ -1,4 +1,5 @@
 import { repairMojibakeText, thumbUrl } from './adapters';
+import type { Manga } from '@/types/manga';
 import { getMangaDetailPath, normalizeMangaDexId, normalizeOTruyenObjectId } from './mangaLinks';
 
 const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:8000';
@@ -61,6 +62,13 @@ export function isLegacySavedManga(record: SavedRecord): boolean {
     || legacyCover(String(record.manga_thumb || record.cover || record.cover_url || record.thumb || '').trim());
 }
 
+/** Prefetch and display must use the same URL, including migrated QQ records. */
+export function resolveCardCover(item: Pick<Manga, 'id' | 'slug' | 'source' | 'cover' | 'coverProxy'>) {
+  const id = item.source === 'truyenqq' && item.slug && /^[a-z0-9-]+-\d+$/i.test(item.slug)
+    ? item.slug : item.id;
+  return resolveSavedMangaCover(id, item.cover, item.coverProxy, 256);
+}
+
 /** Use sized card covers; recover stale MangaDex filenames by ID. */
 export function resolveSavedMangaCover(identifier: string, cover?: string, storedFallback?: string, coverSize?: 256 | 512): { primary: string; fallback: string } {
   const mangaDexId = normalizeMangaDexId(identifier);
@@ -79,6 +87,9 @@ export function resolveSavedMangaCover(identifier: string, cover?: string, store
       const target = url.searchParams.get('url') || '';
       primary = /^https?:\/\//i.test(target) && /^(?:uploads\.mangadex\.org|.+\.mangadex\.network)$/i.test(new URL(target).hostname)
         ? target : `${API_BASE}${url.pathname}${url.search}`;
+    } else if (/^\/[^/]/.test(primary) && /\.(?:avif|webp|png|jpe?g)$/i.test(url.pathname)) {
+      // An API-root image is already a path, not a filename on the old CDN.
+      primary = url.href;
     } else if (!/^https?:\/\//i.test(primary)) primary = thumbUrl(primary, id);
     const source = new URL(primary, API_BASE);
     if (/^https?:$/.test(source.protocol) && /^(?:uploads\.mangadex\.org|.+\.mangadex\.network)$/i.test(source.hostname)) {

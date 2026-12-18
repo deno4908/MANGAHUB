@@ -7,7 +7,7 @@ import { useUserStore } from '@/store/userStore';
 import { useCategoryManga, useCategories } from '@/hooks/useApi';
 import { mangaApi, ratingApi } from '@/lib/api';
 import { loadHomeCardMetadata, cardMetadataRetryInterval } from '@/lib/homeCardMetadata';
-import { resolveSavedMangaCover } from '@/lib/savedManga';
+import { resolveCardCover, resolveSavedMangaCover } from '@/lib/savedManga';
 import { canCacheCover, warmCovers } from '@/lib/coverCache';
 import { needsCardChapter, supportsCardChapter } from '@/lib/cardChapters';
 import { catalogRetryDelay } from '@/lib/retryAfter';
@@ -2394,7 +2394,7 @@ const SingleSourceBrowseManga = () => {
       const coverLimit = useOTruyenFilteredServerMode || useQQListMode ? 6 : 4;
       prefetchedCovers.current = warmCovers((data?.items || []).slice(0, coverLimit)
         .map(item => [getMangaSource(item.id, item.source) !== 'uploaded'
-          ? resolveSavedMangaCover(item.id, item.cover, item.coverProxy, 256).primary : item.cover, item.coverProxy]
+          ? resolveCardCover(item).primary : item.cover, item.coverProxy]
           .find(url => !!url && canCacheCover(url)) || '').filter(Boolean));
     }).finally(() => { pagePrefetchBusy.current = false; });
   }, [browseUrlReady, page, useMangaDexServerSearchMode, mangaDexServerSearchQuery.isFetching,

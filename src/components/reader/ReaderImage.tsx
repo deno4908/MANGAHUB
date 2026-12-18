@@ -1,7 +1,7 @@
 import { useState, useRef, useEffect, useCallback, memo } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { getMangaDexImageFallback, getPreferredMangaDexImageUrl, rememberMangaDexImageFailure } from '@/lib/mangaDexImages';
-import { acquireReaderImage, canCacheReaderImage, invalidateCover } from '@/lib/coverCache';
+import { acquireReaderImage, cachedCover, canCacheReaderImage, invalidateCover } from '@/lib/coverCache';
 import { observeReaderPage, observeReaderRecovery } from '@/lib/readerViewport';
 
 interface ReaderImageProps {
@@ -84,7 +84,11 @@ const ReaderImage = memo(({ src, alt, index, imageFit, pageGap, onVisible, prior
   useEffect(() => {
     if (!inView || error || waiting || !managed) return;
     let disposed = false;
-    const resource = acquireReaderImage(url, visible || priority ? 'visible' : 'prefetch');
+    // The observer already limits this to the next 1000px. Set the network
+    // hint before dispatch, since promotion cannot reprioritize a sent fetch.
+    const connection = (navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
+    const constrained = document.hidden || connection?.saveData || connection?.effectiveType?.endsWith('2g');
+    const resource = acquireReaderImage(url, visible || priority ? 'visible' : constrained ? 'prefetch' : 'near');
     resourceRef.current = resource;
     void resource.promise.then(objectUrl => { if (!disposed) setDownload({ key, url: objectUrl }); },
       reason => { if (!disposed) failed(reason); });
@@ -176,7 +180,10 @@ const ReaderImage = memo(({ src, alt, index, imageFit, pageGap, onVisible, prior
   const fitClass = imageFit === 'width' ? 'block w-full h-auto' : imageFit === 'height'
     ? 'block max-h-screen max-w-full w-auto h-auto mx-auto object-contain' : 'block max-w-full h-auto mx-auto';
   const placeholder = { aspectRatio: naturalSize ? `${naturalSize.w}/${naturalSize.h}` : '2/3' };
-  const imageSrc = managed ? download?.key === key ? download.url : undefined : url;
+  // Start decoding an already warmed page on the first render. The effect
+  // above still acquires the same blob and owns its lifetime until load.
+  const imageSrc = !managed ? url : download?.key === key ? download.url :
+    inView && !waiting && !error ? cachedCover(url) : undefined;
 
   return (
     <div ref={imgRef} data-reader-page={index} style={{ marginBottom: `${pageGap}px` }} className="relative w-full min-w-0 max-w-full overflow-hidden">

@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -23,6 +23,30 @@ function show(items: Manga[], client: QueryClient, maxItems?: number) {
     <MangaGrid manga={items} maxItems={maxItems} />
   </MemoryRouter></QueryClientProvider>);
 }
+
+it('keeps lower Home grids out of the initial image queue until they approach the viewport', () => {
+  const enter: Array<() => void> = [];
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(private callback: IntersectionObserverCallback) {}
+    observe(target: Element) {
+      enter.push(() => this.callback([{ target, isIntersecting: true } as IntersectionObserverEntry],
+        this as unknown as IntersectionObserver));
+    }
+    disconnect() {}
+    unobserve() {}
+  });
+  const client = new QueryClient();
+  vi.spyOn(mangaApi, 'getCardMetadata').mockResolvedValue({ items: {} });
+  const items = Array.from({ length: 4 }, (_, i) => card('later-' + (11000 + i)));
+  render(<QueryClientProvider client={client}><MemoryRouter>
+    <MangaGrid manga={items} deferCovers />
+  </MemoryRouter></QueryClientProvider>);
+  expect(screen.getAllByRole('link')).toHaveLength(4);
+  expect(screen.queryAllByRole('img')).toHaveLength(0);
+  act(() => enter.forEach(run => run()));
+  expect(screen.getAllByRole('img')).toHaveLength(4);
+  client.clear();
+});
 
 it('renders all 24 paginated MangaDex cards immediately without a staggered invisible entrance', () => {
   const client = new QueryClient();
@@ -74,6 +98,8 @@ it('keeps omitted and missing legacy QQ matches out of the initial grid, then ad
   expect(screen.queryByText(items[1].title)).not.toBeInTheDocument();
   expect(screen.getAllByTitle('83 lượt xem')).toHaveLength(2);
   expect(screen.getByRole('img', { name: items[2].title }).getAttribute('src')).toContain('/qq-new-cover.jpg');
+  fireEvent.error(screen.getByRole('img', { name: items[2].title }));
+  expect(screen.getByRole('img', { name: items[2].title }).getAttribute('src')).toContain('/truyenqq/cover/old-matched-123?size=256');
   expect(items[2].cover).toBe('/no-cover.svg');
   client.clear();
 });
