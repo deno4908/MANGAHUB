@@ -1,6 +1,7 @@
 import { queryOptions, type QueryClient } from '@tanstack/react-query';
 import { mangaApi } from '@/lib/api';
 import { adaptListData } from '@/lib/adapters';
+import { catalogRetryDelay } from '@/lib/retryAfter';
 import type { Manga, MangaStatus, SortOption } from '@/types/manga';
 
 export function mixedFilters(params = new URLSearchParams()) {
@@ -18,6 +19,12 @@ export function mixedFilters(params = new URLSearchParams()) {
 }
 export type MixedBrowseFilters = ReturnType<typeof mixedFilters>;
 const selections = new WeakMap<QueryClient, Map<string, string>>();
+
+function temporaryCatalogFailure(error: unknown) {
+  const value = error as { status?: number; retryable?: boolean; message?: string } | null;
+  if (value?.retryable === false || /^(MAINTENANCE_MODE|BANNED|FORBIDDEN_ROLE::|MANGA_HIDDEN::)/.test(value?.message || '')) return false;
+  return !value?.status || value.status >= 500 || [408, 425, 429].includes(value.status);
+}
 
 export function mixedBrowseOptions(client: QueryClient, filters: MixedBrowseFilters, mature: boolean, page: number, owner = '', onlyLibrary = false) {
   let snapshots = selections.get(client);
@@ -48,6 +55,15 @@ export function mixedBrowseOptions(client: QueryClient, filters: MixedBrowseFilt
         snapshot: page > 1 ? snapshots.get(snapshotKey) : '' });
       if (result?.data?.index_pending) throw new Error('Danh sách đang được chuẩn bị. Vui lòng thử lại sau.');
       if (!Array.isArray(result?.data?.items)) throw new Error('Chưa tải được danh sách truyện.');
+      const empty = result.data.items.length === 0;
+      const unfiltered = !filters.genres.length && !filters.search.trim() &&
+        !filters.status && !filters.year && !filters.minRating;
+      // A failed/incomplete window cannot replace a valid cached page or
+      // establish that this populated public catalog has no titles.
+      if (empty && (result.data.source_error || result.data.source_unavailable ||
+          Number(result.data.params?.pagination?.totalItems) > 0 || (!onlyLibrary && unfiltered && !result.data.feed_snapshot))) {
+        throw new Error('Chưa tải được danh sách truyện.');
+      }
       const nextSnapshot = result.data.feed_snapshot;
       if (nextSnapshot) {
         if (page === 1 && snapshots.get(snapshotKey) !== nextSnapshot) {
@@ -60,7 +76,18 @@ export function mixedBrowseOptions(client: QueryClient, filters: MixedBrowseFilt
       return { ...adaptListData(result), feedSnapshot: nextSnapshot,
         publicCount: owner && typeof result.data.public_count === 'number' ? result.data.public_count as number : undefined };
     },
-    staleTime: 60_000, gcTime: 15 * 60_000, retry: 1, refetchOnWindowFocus: Boolean(owner),
-    refetchInterval: owner && page === 1 && !filters.search && (onlyLibrary || filters.sort === 'latest') ? 60_000 : false,
+    staleTime: 60_000, gcTime: 15 * 60_000,
+    retry: (attempt, error) => attempt < 1 && temporaryCatalogFailure(error),
+    retryDelay: catalogRetryDelay,
+    refetchOnWindowFocus: query => Boolean(owner) || query.state.status === 'error' && temporaryCatalogFailure(query.state.error),
+    refetchInterval: query => {
+      if (query.state.status === 'error') {
+        const attempts = query.state.errorUpdateCount;
+        return temporaryCatalogFailure(query.state.error) && attempts <= 3
+          ? Math.max(catalogRetryDelay(attempts, query.state.error), 1000) : false;
+      }
+      return owner && page === 1 && !filters.search && (onlyLibrary || filters.sort === 'latest') ? 60_000 : false;
+    },
+    refetchIntervalInBackground: false,
   });
 }

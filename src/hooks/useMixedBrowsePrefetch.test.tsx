@@ -64,7 +64,7 @@ it('starts the adjacent DCN read while unrelated requests are pending and warms 
 
 it('reuses page three while moving from page one to two even during a pending API call', async () => {
   let finish!: () => void;
-  const payload = (page: number) => ({ data: { items: [], params: { pagination: {
+  const payload = (page: number) => ({ data: { items: [{slug:'book-'+page,name:'Ready',source:'truyenqq'}], params: { pagination: {
     currentPage: page, totalItemsPerPage: 24, totalItems: 240,
   } } } });
   vi.mocked(mangaApi.getMixedBrowse).mockImplementation(({ page }) => page === 3
@@ -204,7 +204,7 @@ it('keeps the first admin All request across a lazy route transition with Home r
   void client.fetchQuery({ queryKey: ['rating', 'batch', 'home', 'owner'], queryFn: () => new Promise(() => {}) });
   let finish!: () => void;
   vi.mocked(mangaApi.getMixedBrowse).mockImplementationOnce(() => new Promise(resolve => {
-    finish = () => resolve({ data: { items: [], params: { pagination: {
+    finish = () => resolve({ data: { items: [], feed_snapshot:'complete-selection', params: { pagination: {
       currentPage: 1, totalItemsPerPage: 24, totalItems: 0,
     } } } });
   }));

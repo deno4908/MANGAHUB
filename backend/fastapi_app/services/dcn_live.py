@@ -24,6 +24,7 @@ import httpx
 from fastapi import HTTPException
 from fastapi_app.services.private_library import image_url, slug, BOOK
 from fastapi_app.services.mixed_catalog_store import _title_key
+from fastapi_app.services.catalog_io import run_catalog_io
 
 BOT = "MangaHubLab"
 DETAIL_TTL = 180
@@ -1095,7 +1096,7 @@ class Combined:
     async def mixed_page(self, store, options):
         feed = self._feed
         if self.defer and options["sort"] in ("popular", "rating"):
-            public = await asyncio.to_thread(store.page, **options)
+            public = await run_catalog_io(store.page, **options)
             rows = public["items"]
             # DCN has no public views/ratings. A fully ranked window is final
             # regardless of what DCN returns, including on a cold origin.
@@ -1113,7 +1114,7 @@ class Combined:
             except HTTPException:
                 return public
         else:
-            public, state = await asyncio.gather(asyncio.to_thread(store.page, **options),
+            public, state = await asyncio.gather(run_catalog_io(store.page, **options),
                 self._starting or feed.start(self.options, defer=self.defer), return_exceptions=True)
             if isinstance(public, BaseException):
                 raise public
@@ -1130,7 +1131,7 @@ class Combined:
         async def at(index):
             n, pos = divmod(index, limit)
             if n not in cache:
-                result = await asyncio.to_thread(store.page, **{**options, "snapshot": public["snapshot"], "page": n+1})
+                result = await run_catalog_io(store.page, **{**options, "snapshot": public["snapshot"], "page": n+1})
                 cache[n] = result["items"]
             return cache[n][pos]
 

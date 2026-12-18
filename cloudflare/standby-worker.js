@@ -220,7 +220,10 @@ export function createStandbyWorker(send = fetch, now = Date.now, countryGate = 
       headers.set('X-MangaHub-Client-IP', request.headers.get('CF-Connecting-IP') || 'unknown');
     }
     // Bound waiting for response headers, not streaming bodies or SSE lifetime.
-    const timeout = source.pathname === '/api/site-access' ? 2500 : 8000;
+    const standbyCatalog = source.hostname === STANDBY && target === 'backup' && SAFE(request.method) &&
+      ['/api/admin/library/browse', '/api/manga/browse-all', '/api/manga/homepage', '/api/manga/mangadex/home-banner'].includes(source.pathname);
+    const timeout = source.pathname === '/api/site-access' ? 2500 :
+      standbyCatalog ? source.pathname === '/api/manga/homepage' ? 20_000 : 12_000 : 8000;
     const controller = new AbortController(), timer = setTimeout(() => controller.abort(), timeout);
     const signal = AbortSignal.any([controller.signal, request.signal]);
     try {

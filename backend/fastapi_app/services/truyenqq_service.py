@@ -32,6 +32,7 @@ from truyenapi.truyenapi.service import LiveService, normalized
 from truyenapi.truyenapi.updates import update_interval
 
 from fastapi_app.services.cache_service import cache
+from fastapi_app.services.catalog_io import run_catalog_io
 from fastapi_app.services.request_coalescing import coalesce_reads
 from fastapi_app.services.truyenqq_transport import TruyenQQTransport
 from fastapi_app.services.truyenqq_recovery import failure_hints, recovered_source, source_matches, surface_stale_hints
@@ -406,7 +407,7 @@ async def _catalog_page(method, *args, background_refresh=True, refresh_timeout=
             return _json_cached(key), None
         values = cache.get_many([key, 'truyenqq:list:truyen-moi:1'])
         return _decode_cached(values.get(key)), _decode_cached(values.get('truyenqq:list:truyen-moi:1'))
-    snapshot, latest = await asyncio.to_thread(read)
+    snapshot, latest = await run_catalog_io(read)
     if not isinstance(snapshot, dict) or not isinstance(snapshot.get('payload'), dict):
         snapshot = None
     recovered = (isinstance(snapshot, dict) and
@@ -417,8 +418,8 @@ async def _catalog_page(method, *args, background_refresh=True, refresh_timeout=
             return payload
         # A live fetch may take seconds. Adopt chapters published while it was
         # in flight; the batched pre-read is sufficient only on cached pages.
-        current = await asyncio.to_thread(_json_cached, 'truyenqq:list:truyen-moi:1') if cold else latest
-        return await asyncio.to_thread(_overlay_latest, payload, latest_payload=current or {}, **latest_overlay)
+        current = await run_catalog_io(_json_cached, 'truyenqq:list:truyen-moi:1') if cold else latest
+        return await run_catalog_io(_overlay_latest, payload, latest_payload=current or {}, **latest_overlay)
     if snapshot is not None and not background_refresh and not recovered:
         # Interactive ranking reads can reuse this 30-minute source snapshot.
         # Do not attach an unrelated stale-page refresh to their Vercel invocation.
@@ -438,7 +439,7 @@ async def _catalog_page(method, *args, background_refresh=True, refresh_timeout=
                                 seen.setdefault(item["id"], item)
                         raw = {"items": list(seen.values()), "fetched_at": raw.get("fetched_at"),
                                "source_url": raw.get("source_url")}
-                    value = await asyncio.to_thread(_page, raw)
+                    value = await run_catalog_io(_page, raw)
                     def save():
                         current = _json_cached(key)
                         generation = snapshot.get('generation') if snapshot else None
@@ -448,7 +449,7 @@ async def _catalog_page(method, *args, background_refresh=True, refresh_timeout=
                         cache.set(key, json.dumps({'payload': value, 'fresh_until': time.time() + 45,
                             'generation': uuid4().hex}), ttl=CATALOG_LAST_GOOD_SECONDS)
                         return value
-                    value = await asyncio.to_thread(save)
+                    value = await run_catalog_io(save)
                     latest_root = (method == 'collection' and args == ('latest', 1) or
                         method == 'discover' and kwargs.get('page', 1) == 1 and
                         kwargs.get('sort', 'updated_desc') == 'updated_desc' and
@@ -503,7 +504,7 @@ def _stale_catalog_payload(snapshot):
 async def get_list(list_type="truyen-moi", page=1):
     if list_type == "sap-ra-mat":
         return _page({"items": [], "page": page})
-    revision, shared = await asyncio.to_thread(_read_list_cache, list_type, page)
+    revision, shared = await run_catalog_io(_read_list_cache, list_type, page)
     if shared is not None and not recovered_source.get():
         return shared
     return await _load_list_page(list_type, page, revision)
@@ -515,7 +516,7 @@ async def _load_list_page(list_type, page, revision):
     # cannot join an older in-flight request for the same page.
     payload = await _catalog_page("collection", _COLLECTIONS.get(list_type, "latest"), page,
         latest_overlay={'page': page, 'latest_order': list_type == 'truyen-moi'})
-    return await asyncio.to_thread(remember_list, list_type, page, payload, revision=revision)
+    return await run_catalog_io(remember_list, list_type, page, payload, revision=revision)
 
 
 def invalidate_live_catalog(slugs, preserve_latest=False):

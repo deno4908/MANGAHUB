@@ -835,3 +835,19 @@ test('returns standby navigation to Vercel when the next saved daily decision co
   assert.equal(recovery.headers.get('Location'),'https://mangahub.art/chapter/qq--book-1--2');
   assert.deepEqual(calls,['/internal/router-health','/chapter/qq--book-1--2','/internal/router-health','/chapter/qq--book-1--2']);
 });
+
+test('a cold standby catalog can finish after eight seconds without being turned into an origin outage',{timeout:11000},async()=>{
+  const f=setup({primary:false,handle:async r=>{
+    assert.equal(new URL(r.url).hostname,'standby.example');
+    await new Promise((resolve,reject)=>{
+      const timer=setTimeout(resolve,8250);
+      r.signal.addEventListener('abort',()=>{clearTimeout(timer);reject(new DOMException('aborted','AbortError'));},{once:true});
+    });
+    return Response.json({data:{items:['ready']}});
+  }});
+  const response=await f.worker.fetch(request('standby.mangahub.art','/api/admin/library/browse'),env,f.ctx);
+  assert.equal(response.status,200);
+  assert.deepEqual((await response.json()).data.items,['ready']);
+  assert.equal(f.calls.length,1);
+  await f.done();
+});
