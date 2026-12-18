@@ -9,6 +9,37 @@ from fastapi import HTTPException
 from fastapi_app import dependencies as auth
 
 
+def test_image_ticket_checks_do_not_queue_behind_slow_live_profiles(monkeypatch):
+    entered, release = threading.Event(), threading.Event()
+
+    def profile(*args):
+        entered.set()
+        release.wait(3)
+        return {'id': 'profile'}
+
+    monkeypatch.setattr(auth, '_get_current_user_sync', profile)
+    monkeypatch.setattr(auth, '_ticket_read', lambda token: ({'uid': 'reader'}, False))
+    monkeypatch.setattr(auth.access_tickets, 'decode', lambda token: {'uid': 'reader'})
+
+    async def run():
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            monkeypatch.setattr(auth, '_auth_read_executor', pool)
+            busy = asyncio.create_task(auth._live_user_read('Bearer writer', True))
+            try:
+                assert await asyncio.to_thread(entered.wait, 1)
+                ticket, capability = await asyncio.wait_for(asyncio.gather(
+                    auth._shared_ticket_read('Bearer reader'),
+                    auth._shared_capability_read('fixture'),
+                ), .5)
+                assert ticket == ({'uid': 'reader'}, False)
+                assert capability == {'uid': 'reader'}
+                assert not busy.done()
+            finally:
+                release.set()
+                await busy
+    asyncio.run(run())
+
+
 def test_image_permission_reads_do_not_wait_for_catalog_workers(monkeypatch):
     context = ContextVar('auth-read-queue-fixture', default=None)
     calls = []

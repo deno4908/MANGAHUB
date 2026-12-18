@@ -1,12 +1,32 @@
 import asyncio
 import json
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import AsyncMock
 
 import pytest
 
 from fastapi_app.services import truyenqq_service as qq
 from test_catalog_updates import Cache
+
+
+def test_reader_manifest_does_not_queue_behind_catalog_io(monkeypatch):
+    manifest = {'images': [{'url': 'page.jpg'}], 'url': 'chapter'}
+    monkeypatch.setattr(qq, '_json_cached', lambda key: manifest)
+
+    async def run():
+        loop = asyncio.get_running_loop()
+        loop.set_default_executor(ThreadPoolExecutor(max_workers=1))
+        release = threading.Event()
+        busy = loop.run_in_executor(None, release.wait, 3)
+        try:
+            result = await asyncio.wait_for(qq.get_chapter_manifest('book-123', '4'), .5)
+            assert result == manifest
+            assert not busy.done()
+        finally:
+            release.set()
+            await busy
+    asyncio.run(run())
 
 
 class CountedCache(Cache):

@@ -115,6 +115,28 @@ These settings add no Cloudflare requests, external health probes or source
 fetches. Verify authenticated PING, unchanged permanent security keys, expiring
 test records and successful AOF compaction after applying them.
 
+### Resource priorities on the 1 GiB standby
+
+The standby uses [systemd memory protection](https://www.freedesktop.org/software/systemd/man/latest/systemd.resource-control.html)
+to reduce contention with maintenance jobs. All four services run in
+`system.slice`. The parent budget covers the sum of the four child budgets.
+On a fresh dedicated host with the same layout and no existing protection,
+apply the settings without restarting the services.
+
+```sh
+sudo systemctl set-property mangahub-standby.service MemoryLow=256M CPUWeight=200
+sudo systemctl set-property nginx.service MemoryLow=16M
+sudo systemctl set-property redis-server.service MemoryLow=32M
+sudo systemctl set-property mangahub-security-redis.service MemoryLow=16M
+sudo systemctl set-property system.slice MemoryLow=320M
+```
+
+Keep any higher existing budgets. Check the effective values with
+`systemctl show mangahub-standby -p MemoryLow -p CPUWeight -p MemoryHigh -p MemoryMax`.
+The application retains its existing hard memory and swap limits. To undo
+these changes on a fresh host, restore each unit's original `MemoryLow`
+(default `0`) and the application's prior `CPUWeight` (default empty).
+
 ## Selection and recovery
 
 With `DAILY_HEALTH_SHARED=true`, one persisted health snapshot is refreshed
@@ -236,6 +258,13 @@ quota is exhausted, no new Worker-based routing decision or source relay can
 run; origin image fallback and API/auth bypass do not require it.
 
 ### Independent API DNS during a Vercel pause
+
+Both Nginx templates handle standard browser CORS preflights for the allowed
+frontend origins after the ingress ACL. These return 204 with a 600 second
+preflight lifetime and no upstream header time. Other origins, headers and
+methods retain the application CORS checks. Every actual API request still
+goes through the backend. Run `python -m unittest discover -s deploy/standby -p 'test_nginx*.py'`
+with Nginx, h2 and cryptography installed to exercise the loopback fixtures.
 
 An image route bypassing Workers uses the DNS origin directly. If `api` still
 points at a paused Vercel deployment, the image and its CORS preflight can

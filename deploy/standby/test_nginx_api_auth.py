@@ -121,21 +121,42 @@ class PublicAPIOriginTests(unittest.TestCase):
         cls.nginx.stderr.close()
 
     def call(self, path, *, method='GET', host='api.mangahub.art', authorized=True, body=None,
-             origin='https://standby.mangahub.art'):
+             origin='https://standby.mangahub.art', extra=None, source=None):
         headers = {'Host': host, 'CF-Connecting-IP': '203.0.113.25',
                    'X-MangaHub-Client-IP': '198.51.100.7', 'X-MangaHub-Public-Host': 'untrusted.example',
                    'X-MangaHub-Origin-Secret': 'untrusted-secret', 'X-MangaHub-CSRF': 'fixture', 'Origin': origin}
         if authorized:
             headers['Authorization'] = 'Bearer fixture'
-        connection = (http.client.HTTPSConnection('localhost', self.port, timeout=3, context=self.tls_context)
+        headers.update(extra or {})
+        connection = (http.client.HTTPSConnection('localhost', self.port, timeout=3, context=self.tls_context, source_address=source)
             if getattr(self, 'tls_fixture', False) else
-            http.client.HTTPConnection('127.0.0.1', self.port, timeout=3))
+            http.client.HTTPConnection('127.0.0.1', self.port, timeout=3, source_address=source))
         try:
             connection.request(method, path, body=body, headers=headers)
             response = connection.getresponse()
             return response.status, dict(response.getheaders()), response.read()
         finally:
             connection.close()
+
+    def test_preflights_skip_the_busy_backend_but_actual_requests_still_require_auth(self):
+        for host, path, method in [('api', '/api/manga/truyenqq/image/book/1/2', 'GET'),
+                                   ('auth', '/auth/refresh', 'POST')]:
+            before = len(self.calls)
+            extra = {'Access-Control-Request-Method': method,
+                     'Access-Control-Request-Headers': 'authorization, content-type, x-mangahub-csrf'}
+            status, headers, body = self.call(path, method='OPTIONS', authorized=False,
+                                             host=host+'.mangahub.art', extra=extra)
+            self.assertEqual((status, body, len(self.calls)), (204, b'', before))
+            self.assertEqual(headers['Access-Control-Allow-Origin'], 'https://standby.mangahub.art')
+            self.assertEqual(headers['Access-Control-Allow-Headers'], extra['Access-Control-Request-Headers'])
+            self.assertEqual(headers['Access-Control-Max-Age'], '600')
+            # Only 127.0.0.1 is allowed in the disposable ingress fixture.
+            self.assertEqual(self.call(path, method='OPTIONS', extra=extra, source=('127.0.0.2', 0))[0], 403)
+            self.assertEqual(self.call(path, method=method, authorized=False, extra=extra)[0], 403)
+            self.assertEqual(self.call(path, method='OPTIONS', origin='https://mangahub.art.invalid',
+                                       extra=extra)[0], 400)
+            self.assertEqual(len(self.calls), before + 2)
+        self.assertEqual(self.call('/__mh_preflight')[0], 404)
 
     def test_passive_timings_do_not_record_user_urls_or_credentials(self):
         before = len(self.timing.read_text().splitlines()) if self.timing.exists() else 0

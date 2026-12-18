@@ -47,6 +47,11 @@ log_format mh_api_timing escape=json '{"at":"$time_iso8601","kind":"$mh_api_timi
     '"method":"$request_method","status":$status,"total_s":$request_time,'
     '"upstream_headers_s":"$upstream_header_time","upstream_s":"$upstream_response_time",'
     '"bytes":$body_bytes_sent,"cache":"$upstream_http_x_cache"}';
+# Browser preflights only. Other headers, methods and origins keep the app policy.
+map "$request_method:$http_access_control_request_method:$http_origin:$http_access_control_request_headers" $mh_api_preflight {
+    default 0;
+    ~*^OPTIONS:(GET|HEAD|POST|PUT|PATCH|DELETE):https://(standby\.)?mangahub\.art:(?:(?:authorization|content-type|x-mangahub-csrf|cache-control|pragma)(?:,\s*(?:authorization|content-type|x-mangahub-csrf|cache-control|pragma))*)?$ 1;
+}
 server {
     listen 80;
     server_name api.mangahub.art auth.mangahub.art;
@@ -104,7 +109,21 @@ server {
         sub_filter 'https://mangahub.art/auth/callback' '$mh_api_oauth_callback';
         sub_filter 'https%3A%2F%2Fmangahub.art%2Fauth%2Fcallback' '$mh_api_oauth_callback_encoded';
     }
+    # try_files runs after the inherited ingress ACL. An early rewrite-phase
+    # return here would allow a direct connection to skip that check.
+    location = /__mh_preflight {
+        internal;
+        add_header Cache-Control "private, no-store" always;
+        add_header Access-Control-Allow-Origin $mh_api_cors_origin;
+        add_header Access-Control-Allow-Credentials "true";
+        add_header Access-Control-Allow-Methods "DELETE, GET, HEAD, OPTIONS, PATCH, POST, PUT";
+        add_header Access-Control-Allow-Headers $http_access_control_request_headers;
+        add_header Access-Control-Max-Age 600;
+        add_header Vary "Origin, Access-Control-Request-Method, Access-Control-Request-Headers" always;
+        try_files "" =204;
+    }
     location ~ ^/(api(/|$)|auth(/|$)|health$) {
+        if ($mh_api_preflight) { rewrite ^ /__mh_preflight last; }
         proxy_pass http://127.0.0.1:8000;
     }
     # Readiness, saved health metadata and origin addresses stay private.
