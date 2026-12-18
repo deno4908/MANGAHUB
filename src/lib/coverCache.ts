@@ -200,6 +200,13 @@ export function cachedCover(value: string): string | undefined {
   return entry?.objectUrl && (entry.expires > Date.now() || entry.users > 0) ? entry.objectUrl : undefined;
 }
 
+// The previous grid releases its preload handles immediately after navigation.
+// Subscribe in the same commit, before the new grid's first observer callback.
+export function pendingCover(value: string): boolean {
+  const entry = sharedEntry(value);
+  return !!entry && !entry.objectUrl && !entry.controller.signal.aborted;
+}
+
 /** Hold an already downloaded cover while reading; never start a new fetch. */
 export function retainCachedCover(key: string): () => void {
   const entry = sharedEntry(key);

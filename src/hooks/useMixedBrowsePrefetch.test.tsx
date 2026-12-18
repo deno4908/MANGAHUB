@@ -6,6 +6,7 @@ import { mangaApi } from '@/lib/api';
 import * as covers from '@/lib/coverCache';
 import { mixedBrowseOptions, mixedFilters } from '@/lib/mixedBrowse';
 import { useMixedBrowsePrefetch } from './useMixedBrowsePrefetch';
+import { nativeCoverState, warmLibraryRow } from '@/lib/nativeCoverWarmup';
 
 let client: QueryClient;
 beforeEach(() => {
@@ -59,6 +60,56 @@ it('starts the adjacent DCN read while unrelated requests are pending and warms 
     await act(async () => { await vi.advanceTimersByTimeAsync(10); });
     expect(images[0].hasAttribute('src')).toBe(false);
   } finally { vi.unstubAllGlobals(); }
+});
+
+it('reuses page three while moving from page one to two even during a pending API call', async () => {
+  let finish!: () => void;
+  const payload = (page: number) => ({ data: { items: [], params: { pagination: {
+    currentPage: page, totalItemsPerPage: 24, totalItems: 240,
+  } } } });
+  vi.mocked(mangaApi.getMixedBrowse).mockImplementation(({ page }) => page === 3
+    ? new Promise(resolve => { finish = () => resolve(payload(3)); }) : Promise.resolve(payload(page)));
+  const filters = mixedFilters();
+  const hook = renderHook(({ page }) => {
+    useQuery({ ...mixedBrowseOptions(client, filters, true, page, 'owner', true), enabled: page > 1 });
+    return useMixedBrowsePrefetch(true, filters, true, [page + 1, page + 2], 'owner', true);
+  }, { wrapper, initialProps: { page: 1 } });
+  await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+  expect(vi.mocked(mangaApi.getMixedBrowse).mock.calls.map(([o]) => o.page)).toEqual([2, 3]);
+  act(() => hook.result.current(2));
+  hook.rerender({ page: 2 });
+  await act(async () => { await vi.advanceTimersByTimeAsync(10); });
+  expect(vi.mocked(mangaApi.getMixedBrowse).mock.calls[1][0].signal?.aborted).toBe(false);
+  await act(async () => { finish(); await vi.advanceTimersByTimeAsync(10); });
+  expect(mangaApi.getMixedBrowse).toHaveBeenCalledTimes(2);
+});
+
+it('stages six native covers four at a time, decodes them and clears the handoff on exit', () => {
+  const images: HTMLImageElement[] = [];
+  vi.stubGlobal('Image', class {
+    constructor() {
+      const image = document.createElement('img');
+      image.decode = vi.fn().mockResolvedValue(undefined);
+      images.push(image);
+      return image;
+    }
+  });
+  const urls = Array.from({ length: 9 }, (_, i) => 'https://zs.wtcdn.xyz/aprtw/dcn/test/' + i + '.webp');
+  const stop = warmLibraryRow(urls);
+  try {
+    expect(images).toHaveLength(4);
+    expect(nativeCoverState(urls[0])).toBe('pending');
+    Object.defineProperties(images[0], { complete: { value: true }, naturalWidth: { value: 120 } });
+    images[0].dispatchEvent(new Event('load'));
+    expect(images[0].decode).toHaveBeenCalledOnce();
+    expect(nativeCoverState(urls[0])).toBe('ready');
+    images[1].dispatchEvent(new Event('error'));
+    images[2].dispatchEvent(new Event('error'));
+    expect(images).toHaveLength(6);
+    expect(nativeCoverState(urls[1])).toBeUndefined();
+  } finally { stop(); vi.unstubAllGlobals(); }
+  expect(nativeCoverState(urls[0])).toBeUndefined();
+  expect(nativeCoverState(urls[5])).toBeUndefined();
 });
 
 it('joins a jump from the last page and drops the previous speculative request', async () => {

@@ -2360,10 +2360,12 @@ const SingleSourceBrowseManga = () => {
     Math.max(qqRankingQueryState?.dataUpdateCount || 0, qqRankingQueryState?.errorUpdateCount || 0) >= 3 &&
     !otruyenFilteredServerQuery.isFetching;
   const pagePrefetchBusy = useRef(false);
+  const warmedTarget = useRef(0);
   const prefetchedCovers = useRef<() => void>(() => {});
   const intentGeneration = useRef(0);
   useEffect(() => {
     intentGeneration.current++;
+    warmedTarget.current = 0;
     // Let newly mounted cards acquire the prefetched bytes before releasing
     // the intent's lease; cancelling a different page still frees its queue.
     const release = prefetchedCovers.current;
@@ -2383,15 +2385,18 @@ const SingleSourceBrowseManga = () => {
           ? qqPageOptions(target)
           : useQQListMode && !isClientPaginationMode && !listQuery.isFetching
             ? listPageOptions(target) : null;
-    if (!options) return;
+    if (!options || warmedTarget.current === target) return;
     pagePrefetchBusy.current = true;
+    warmedTarget.current = 0;
     const generation = ++intentGeneration.current;
     prefetchedCovers.current();
     // One intended page, sharing exactly the foreground filters, key and signal.
     void queryClient.prefetchQuery<OTruyenListData>(options).then(() => {
       if (intentGeneration.current !== generation) return;
       const data = queryClient.getQueryData<OTruyenListData>(options.queryKey);
-      const coverLimit = useOTruyenFilteredServerMode || useQQListMode ? 6 : 4;
+      if (data?.items?.length) warmedTarget.current = target;
+      const fast = navigator.hardwareConcurrency > 2 && (!connection?.effectiveType || connection.effectiveType === '4g');
+      const coverLimit = fast || useOTruyenFilteredServerMode || useQQListMode ? 6 : 4;
       prefetchedCovers.current = warmCovers((data?.items || []).slice(0, coverLimit)
         .map(item => [getMangaSource(item.id, item.source) !== 'uploaded'
           ? resolveCardCover(item).primary : item.cover, item.coverProxy]
@@ -4529,7 +4534,7 @@ const SingleSourceBrowseManga = () => {
       if (document.visibilityState === 'hidden' || pagePrefetchBusy.current) return;
       warmedNextBrowsePage.current = nextKey;
       prefetchBrowsePage(page + 1);
-    }, pagedMangaDex ? 120 : 500);
+    }, 120);
     return () => window.clearTimeout(timer);
   }, [useOTruyenFilteredServerMode, useQQListMode, isClientPaginationMode, canQueryQQSelection, isFetching, isLoading,
     hasResolvedTotalPages, page, totalPages, qqPageOptions, listPageOptions, prefetchBrowsePage,
@@ -5491,6 +5496,7 @@ const SingleSourceBrowseManga = () => {
                 <>
                   <MangaGrid
                     manga={displayItems}
+                    paginated
                     lazyBatch={!isMangaDexSourceTab}
                     animateEntrance={!isMangaDexSourceTab}
                     initialBatchSize={12}

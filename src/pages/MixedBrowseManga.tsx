@@ -91,7 +91,7 @@ export default function MixedBrowseManga() {
           <button className="mt-4 text-primary" onClick={() => query.refetch()}>Thử lại</button>
         </div> : data && <>
           <p className="text-sm text-muted-foreground mb-4">{data.items.length} kết quả trang này</p>
-          <MangaGrid manga={data.items} />
+          <MangaGrid manga={data.items} paginated />
           {!data.items.length && <p className="py-16 text-center text-muted-foreground">Không tìm thấy truyện phù hợp.</p>}
           <div className="mt-8"><MangaPagination currentPage={data.currentPage} totalPages={totalPages || data.totalPages} onPageChange={changePage} onPageIntent={pageIntent} /></div>
         </>}

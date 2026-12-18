@@ -1,7 +1,8 @@
 import { useState, useRef, useEffect, useCallback, useContext, memo } from 'react';
 import { ImageFailureContext } from './ImageFailureContext';
-import { acquireCover, cachedCover, canCacheCover, invalidateCover } from '@/lib/coverCache';
+import { acquireCover, cachedCover, canCacheCover, invalidateCover, pendingCover } from '@/lib/coverCache';
 import { imageLookahead } from '@/lib/readerViewport';
+import { nativeCoverState } from '@/lib/nativeCoverWarmup';
 import { motion } from 'framer-motion';
 import { ImageOff, RefreshCw } from 'lucide-react';
 import { useThemeStore } from '@/store/themeStore';
@@ -89,18 +90,20 @@ const OptimizedImage = memo(({
   // Prefetch may have the bytes before any <img> has decoded them. Prefer
   // that primary over a previously loaded fallback, even before intersection.
   const warmPrimary = cacheCover && cachedCover(normalizedSrc);
-  const cachedInitialSrc = warmPrimary || loadedCache.has(normalizedSrc)
+  const native = nativeCoverState(normalizedSrc);
+  const cachedInitialSrc = native || warmPrimary || loadedCache.has(normalizedSrc)
     ? normalizedSrc
     : (normalizedFallbackSrc && loadedCache.has(normalizedFallbackSrc) ? normalizedFallbackSrc : normalizedSrc);
   // A previously decoded private URL is not a browser cache hit once its
   // bounded blob cache expired (or was cleared on access loss).
-  const alreadyCached = loadedCache.has(cachedInitialSrc) &&
+  const alreadyCached = native === 'ready' || loadedCache.has(cachedInitialSrc) &&
     (!(cacheCover && canCacheCover(cachedInitialSrc)) || !!cachedCover(cachedInitialSrc));
 
   const [activeSrc, setActiveSrc]   = useState(cachedInitialSrc);
   const [loaded, setLoaded]         = useState(alreadyCached);
   const [error, setError]           = useState(false);
-  const [inView, setInView]         = useState(priority || alreadyCached || !!warmPrimary);
+  const [inView, setInView]         = useState(() => priority || alreadyCached || !!warmPrimary || !!native ||
+    (cacheCover && pendingCover(normalizedSrc)));
   const [retryCount, setRetryCount] = useState(0);
   const [needsRecover, setNeedsRecover] = useState(false);
   const [recoverAttempts, setRecoverAttempts] = useState(0);
@@ -224,8 +227,8 @@ const OptimizedImage = memo(({
     setNeedsRecover(false);
     setRecoverAttempts(0);
     setRetryAfterAt(0);
-    if (cached || warmPrimary) setInView(true);
-  }, [normalizedSrc, cachedInitialSrc, alreadyCached, warmPrimary]);
+    if (cached || warmPrimary || native) setInView(true);
+  }, [normalizedSrc, cachedInitialSrc, alreadyCached, warmPrimary, native]);
 
   useEffect(() => {
     if (!isNoCoverSrc(activeSrc)) return;
@@ -485,11 +488,11 @@ const OptimizedImage = memo(({
           ref={imageRef}
           initial={alreadyCached ? false : { opacity: 0 }}
           animate={{ opacity: loaded ? 1 : 0 }}
-          transition={{ duration: alreadyCached ? 0 : 0.25, ease: 'easeOut' }}
+          transition={{ duration: alreadyCached || warmPrimary ? 0 : 0.25, ease: 'easeOut' }}
           src={imgSrc}
           alt={alt}
           className={cn('w-full h-full', className)}
-          loading={priority || visible || useCoverCache ? 'eager' : 'lazy'}
+          loading={priority || visible || useCoverCache || native ? 'eager' : 'lazy'}
           decoding="async"
           fetchPriority={priority ? 'high' : 'auto'}
           referrerPolicy="no-referrer"
