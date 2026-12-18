@@ -115,10 +115,9 @@ def create_app() -> Flask:
             is_retry_response = bool(isinstance(payload, dict) and payload.get("requires_retry"))
             if response.status_code >= 500 and not is_retry_response:
                 app.logger.error(
-                    "Suppressed auth error path=%s status=%s payload=%r",
+                    "Suppressed auth error path=%s status=%s",
                     request.path,
                     response.status_code,
-                    payload,
                 )
                 safe_payload = {"error": "Dịch vụ xác thực tạm thời không khả dụng. Vui lòng thử lại sau."}
                 if isinstance(payload, dict) and payload.get("code") in {
@@ -131,6 +130,9 @@ def create_app() -> Flask:
                     if payload.get("category") in {"SupabaseException", "ValueError", "TypeError", "OSError",
                                                   "AuthApiError", "AuthRetryableError"}:
                         safe_payload["category"] = payload["category"]
+                if (request.path == "/auth/refresh" and response.status_code == 503
+                        and isinstance(payload, dict) and payload.get("code") == "AUTH_PROVIDER_TEMPORARY"):
+                    safe_payload["code"] = "AUTH_PROVIDER_TEMPORARY"
                 response.set_data(app.json.dumps(safe_payload))
                 response.content_type = "application/json"
             response.headers["Cache-Control"] = "no-store, max-age=0"

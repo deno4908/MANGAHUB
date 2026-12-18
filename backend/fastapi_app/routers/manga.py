@@ -5431,11 +5431,30 @@ async def _detail_upload(db, slug):
     )
 
 
+_DETAIL_METADATA_WAIT = 0.65
+
+
+async def _detail_stat(db, key, read, default=None, *, ttl=10):
+    # Only supplementary public fields. Never race authentication, moderation,
+    # local publication lookup or the source chapter list against this deadline.
+    try:
+        hash(db)
+    except TypeError:
+        try:
+            return await asyncio.wait_for(asyncio.to_thread(read), _DETAIL_METADATA_WAIT)
+        except Exception:
+            return default
+    return await cached_public_read(
+        ("detail-stat", db, key), read, default,
+        ttl=ttl, wait_seconds=_DETAIL_METADATA_WAIT, fresh_only=True,
+    )
+
+
 async def _mangadex_detail_with_metadata(db, manga_id, **options):
     aliases = [manga_id, f"mdx-{manga_id}"]
     data, count, overrides = await asyncio.gather(
         mangadex_service.get_manga_detail(manga_id=manga_id, **options),
-        asyncio.to_thread(_sum_manga_views, db, aliases),
+        _detail_stat(db, ("md-views", manga_id), lambda: _sum_manga_views(db, aliases), 0),
         _fetch_override_rows_by_slugs(db, aliases),
     )
     manga = (data or {}).get("manga") or {}
@@ -5453,7 +5472,7 @@ async def _qq_detail_metadata(db, slug, view_slugs, override_slugs):
         return db.table("manga_views").select("views").eq("manga_slug", slug).maybe_single().execute()
 
     return await asyncio.gather(
-        asyncio.to_thread(_safe_query, views),
+        _detail_stat(db, ("qq-views", slug, tuple(view_slugs)), views),
         _fetch_override_rows_by_slugs(db, override_slugs),
     )
 
@@ -5594,13 +5613,16 @@ async def manga_detail(slug: str, db=Depends(get_supabase_public)):
     # Chapter timestamps always use the route slug, even for legacy titles.
     (detail, item), first_seen_result, uploads_result = await asyncio.gather(
         _qq_detail_with_metadata(db, normalized_slug, hidden),
-        asyncio.to_thread(
-            _safe_query,
+        # Never infer a missing timestamp from a timeout, or cache an
+        # incomplete snapshot across the first-seen backfill below.
+        _detail_stat(
+            db, ("first-seen", normalized_slug),
             lambda: db.table("chapter_first_seen").select("chapter_id,first_seen_at")
             .eq("manga_slug", normalized_slug).execute(),
+            ttl=0,
         ),
-        asyncio.to_thread(
-            _safe_query,
+        _detail_stat(
+            db, ("local-dates", normalized_slug),
             lambda: db.table("chapter_uploads").select("chapter_number,published_at,created_at")
             .eq("manga_slug", normalized_slug).eq("status", "published").execute(),
         ),

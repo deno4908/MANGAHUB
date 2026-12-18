@@ -251,7 +251,7 @@ export const useUserStore = create<UserStore>((set, get) => ({
             isRestoringSession: true,
             lastAuthRestoreError: wasLastRefreshFailureHard() ? 'refresh-pending' : 'refresh-retryable',
           });
-          scheduleRestoreRetry(() => get().loadUser({ force: true }), 3_000);
+          scheduleRestoreRetry(() => get().loadUser({ force: true }), refreshResult?.retryInMs ?? 3_000);
           return;
         }
         if (refreshResult?.data?.profile) {
