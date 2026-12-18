@@ -4,15 +4,15 @@ import { motion } from 'framer-motion';
 import { Star, Eye, Clock, ArrowRight } from 'lucide-react';
 import { Manga } from '@/types/manga';
 import { mangaApi } from '@/lib/api';
-import { adaptMangaDetail } from '@/lib/adapters';
+import { mangaDetailOptions } from '@/hooks/useApi';
 import { resolveSavedMangaCover } from '@/lib/savedManga';
-import { mangaDetailQueryKey } from '@/lib/mangaDetailQuery';
-import { getMangaDetailPath, getMangaSource } from '@/lib/mangaLinks';
+import { MANGADEX_FAST_CHAPTER_LIMIT } from '@/lib/mangaDetailQuery';
+import { getMangaDetailPath, getMangaSource, normalizeMangaDexId } from '@/lib/mangaLinks';
 import OptimizedImage from '@/components/ui/OptimizedImage';
 import { useCallback, useEffect, useRef, type TouchEvent } from 'react';
 import { useCardMetadata } from '@/hooks/useCardMetadata';
 import { useLibraryCard } from '@/hooks/useLibraryCard';
-import { libraryDetailOptions, libraryPath, useLibraryOwner } from '@/hooks/usePrivateLibrary';
+import { libraryDetailOptions, libraryPath, libraryPreferenceOptions, useLibraryOwner } from '@/hooks/usePrivateLibrary';
 import { useCardChapter } from '@/hooks/useCardChapter';
 
 interface MangaCardProps {
@@ -245,9 +245,12 @@ const CardView = ({ manga, owner, index = 0, variant = 'default', animateEntranc
     </div>
   );
 
-  const prefetchDetail = useCallback(() => {
+  const prefetchDetail = useCallback((opening = false) => {
+    const network = (navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
+    if (!opening && (document.hidden || navigator.onLine === false || network?.saveData || network?.effectiveType?.includes('2g'))) return;
     if (owner) {
       void import('@/pages/LibraryPage').catch(() => {});
+      if (opening) void queryClient.prefetchQuery({ ...libraryPreferenceOptions(owner), retry: false });
       const options = libraryDetailOptions(owner, manga.id.slice(4));
       const cached = queryClient.getQueryData<Awaited<ReturnType<typeof mangaApi.libraryDetail>>>(options.queryKey);
       const latest = manga.chapters[0]?.id;
@@ -257,19 +260,14 @@ const CardView = ({ manga, owner, index = 0, variant = 'default', animateEntranc
       void queryClient.prefetchQuery(options);
       return;
     }
-    if (manga.externalUrl || isMangaDexItem) return;
-    const detailLookupId = manga.slug || manga.id;
-    const prefetchKey = mangaDetailQueryKey(detailLookupId);
-    if (queryClient.getQueryData(prefetchKey)) return;
-    queryClient.prefetchQuery({
-      queryKey: prefetchKey,
-      queryFn: async ({ signal }) => {
-        const data = await mangaApi.getDetail(detailLookupId, signal);
-        return adaptMangaDetail(data);
-      },
-      staleTime: 2 * 60 * 1000,
-      gcTime: 5 * 60 * 1000,
-    });
+    if (manga.externalUrl || manga.source === 'uploaded') return;
+    const id = isMangaDexItem ? normalizeMangaDexId(manga.id) : manga.slug || manga.id;
+    if (!id) return;
+    void import('@/pages/MangaDetail').catch(() => {});
+    // Warm the same first page as the route, leaving large chapter lists
+    // and user-specific sidebar requests to the actual detail screen.
+    const options = mangaDetailOptions(id, { maxMangaDexChapters: isMangaDexItem ? MANGADEX_FAST_CHAPTER_LIMIT : 'all' });
+    void queryClient.prefetchQuery({ ...options, retry: false });
   }, [owner, isMangaDexItem, manga.externalUrl, manga.id, manga.slug, queryClient, manga]);
 
   const prefetchTimer = useRef<ReturnType<typeof setTimeout>>();
@@ -280,14 +278,14 @@ const CardView = ({ manga, owner, index = 0, variant = 'default', animateEntranc
   }, []);
   const schedulePrefetch = () => {
     cancelScheduledPrefetch();
-    prefetchTimer.current = setTimeout(prefetchDetail, 120);
+    prefetchTimer.current = setTimeout(prefetchDetail, isMangaDexItem ? 240 : 120);
   };
   useEffect(() => cancelScheduledPrefetch, [prefetchDetail, cancelScheduledPrefetch]);
   const detailIntent = {
     onMouseEnter: schedulePrefetch,
     onMouseLeave: cancelScheduledPrefetch,
-    onFocus: prefetchDetail,
-    onMouseDown: (event: { button: number }) => { if (event.button === 0) prefetchDetail(); },
+    onFocus: () => prefetchDetail(),
+    onMouseDown: (event: { button: number }) => { if (event.button === 0) prefetchDetail(true); },
     onTouchStart: (event: TouchEvent<HTMLAnchorElement>) => {
       const point = event.touches[0];
       touchIntent.current = { x: point?.clientX || 0, y: point?.clientY || 0, moved: false };
@@ -302,7 +300,7 @@ const CardView = ({ manga, owner, index = 0, variant = 'default', animateEntranc
     },
     onTouchEnd: () => {
       cancelScheduledPrefetch();
-      if (touchIntent.current && !touchIntent.current.moved) prefetchDetail();
+      if (touchIntent.current && !touchIntent.current.moved) prefetchDetail(true);
       touchIntent.current = undefined;
     },
     onTouchCancel: () => { cancelScheduledPrefetch(); touchIntent.current = undefined; },

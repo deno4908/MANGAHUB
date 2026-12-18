@@ -6,6 +6,26 @@ import { ImageOff, RefreshCw } from 'lucide-react';
 import { useThemeStore } from '@/store/themeStore';
 import { cn } from '@/lib/utils';
 
+// The lazy-load margin includes offscreen cards. Prioritize a queued cover
+// as it actually enters the viewport, without releasing its shared request.
+const queuedCovers = new Map<Element, () => void>();
+let coverViewport: IntersectionObserver | undefined;
+function watchQueuedCover(element: Element, promote: () => void) {
+  if (!coverViewport) coverViewport = new IntersectionObserver(entries => {
+    for (const entry of entries) {
+      if (entry.isIntersecting) queuedCovers.get(entry.target)?.();
+    }
+  });
+  const stop = () => {
+    if (!queuedCovers.delete(element)) return;
+    coverViewport?.unobserve(element);
+    if (!queuedCovers.size) { coverViewport?.disconnect(); coverViewport = undefined; }
+  };
+  queuedCovers.set(element, () => { stop(); promote(); });
+  coverViewport.observe(element);
+  return stop;
+}
+
 interface OptimizedImageProps {
   src: string;
   /** Fallback URL used if the primary image fails or stays too slow */
@@ -262,10 +282,18 @@ const OptimizedImage = memo(({
     if (!inView || error || !useCoverCache) return;
     let mounted = true;
     const resource = acquireCover(activeSrc, priority ? 'visible' : 'normal');
+    const stop = resource.queued && !priority && containerRef.current && typeof IntersectionObserver !== 'undefined'
+      ? watchQueuedCover(containerRef.current, () => resource.promote('visible')) : undefined;
     void resource.promise.then(url => {
-      if (mounted) setCoverResource({ source: activeSrc, attempt: retryCount, url });
-    }, reason => { if (mounted) coverErrorRef.current(reason); });
-    return () => { mounted = false; resource.release(); };
+      if (!mounted) return;
+      stop?.();
+      setCoverResource({ source: activeSrc, attempt: retryCount, url });
+    }, reason => {
+      if (!mounted) return;
+      stop?.();
+      coverErrorRef.current(reason);
+    });
+    return () => { mounted = false; stop?.(); resource.release(); };
   }, [activeSrc, retryCount, inView, error, useCoverCache, priority]);
 
   const handleManualRetry = useCallback((e: React.MouseEvent) => {

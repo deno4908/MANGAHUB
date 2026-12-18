@@ -26,6 +26,16 @@ it('downloads duplicate hero/card covers once and reuses their bytes across navi
   back.release();
 });
 
+it('keeps an in-flight MangaDex thumbnail alive when navigation switches to a saved ID', async () => {
+  const id = '5272da37-6c69-4ecc-a1e0-d25db7b3e80f';
+  const first = acquireCover(origin + '/api/images/img?url=' + encodeURIComponent('https://uploads.mangadex.org/covers/' + id + '/current.jpg.256.jpg'));
+  first.release();
+  const saved = acquireCover(origin + '/api/manga/mangadex-cover/' + id + '?size=256', 'visible');
+  expect(await saved.promise).toBe(await first.promise);
+  expect(fetch).toHaveBeenCalledTimes(1);
+  saved.release();
+});
+
 it('reuses a known MangaDex thumbnail for an older saved by-ID cover without another request', async () => {
   const id = '5272da37-6c69-4ecc-a1e0-d25db7b3e80f';
   const byFile = `${origin}/api/images/img?url=${encodeURIComponent(`https://uploads.mangadex.org/covers/${id}/current.jpg.256.jpg`)}`;

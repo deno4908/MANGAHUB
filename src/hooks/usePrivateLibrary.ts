@@ -1,6 +1,6 @@
 import { toast } from 'sonner';
 import { useEffect } from 'react';
-import { queryOptions, useMutation, useQueryClient, useQuery } from '@tanstack/react-query';
+import { queryOptions, useMutation, useMutationState, useQueryClient, useQuery } from '@tanstack/react-query';
 import { useUserStore } from '@/store/userStore';
 import { useSettingsStore } from '@/store/settingsStore';
 import { mangaApi, type LibraryStats, type LibraryDetail } from '@/lib/api';
@@ -192,24 +192,59 @@ export function useLibraryPreview(keyword = '', enabled = true) {
   return owner && enabled ? result.data : undefined;
 }
 
+type ChoiceChange = Parameters<typeof mangaApi.setLibraryPreference>[0];
+
+export function libraryPreferenceOptions(owner: string) {
+  return queryOptions({
+    queryKey: ['private-library', owner, 'preferences'],
+    staleTime: 60_000,
+    queryFn: ({ signal }) => mangaApi.libraryPreferences(signal),
+  });
+}
+
+function canEditLibrary(owner: string) {
+  const state = useUserStore.getState();
+  return !!owner && state.isLoggedIn && state.user?.id === owner && state.user.role === 'admin';
+}
+
 export function useLibraryPreferences(enabled = true) {
   const owner = useLibraryOwner();
   const client = useQueryClient();
-  const queryKey = ['private-library', owner, 'preferences'];
-  const query = useQuery({
-    queryKey, enabled: !!owner && enabled, staleTime: 60_000, retry: 1,
-    queryFn: ({ signal }) => mangaApi.libraryPreferences(signal),
+  const options = libraryPreferenceOptions(owner);
+  const queryKey = options.queryKey;
+  const query = useQuery({ ...options, enabled: !!owner && enabled, retry: 1 });
+  // Overlay the user's edits on the last confirmed list, including edits
+  // queued on another screen. Failed mutations drop out independently.
+  const pending = useMutationState({
+    filters: { mutationKey: ['private-library'], status: 'pending',
+      predicate: m => m.options.mutationKey?.[2] === 'preferences' },
+    select: m => ({ owner: m.options.mutationKey?.[1], change: m.state.variables as ChoiceChange }),
   });
   const mutation = useMutation({
+    mutationKey: queryKey,
     scope: { id: 'library-preferences-' + owner },
-    mutationFn: mangaApi.setLibraryPreference,
-    onSuccess: (data, choice) => {
+    mutationFn: (choice: ChoiceChange) => {
+      if (!canEditLibrary(owner)) throw new Error('Account changed');
+      return mangaApi.setLibraryPreference(choice);
+    },
+    onSuccess: async (data, choice) => {
+      await client.cancelQueries({ queryKey, exact: true });
+      if (!canEditLibrary(owner)) return;
       client.setQueryData(queryKey, data);
       if (choice.kind === 'follow') void client.invalidateQueries({ queryKey: ['private-library', owner, 'updates'] });
     },
-    onError: () => toast.error('Chưa lưu được thay đổi. Vui lòng thử lại.'),
+    onError: () => { if (canEditLibrary(owner)) toast.error('Chưa lưu được thay đổi. Vui lòng thử lại.'); },
   });
-  return { data: owner ? query.data : undefined, query, mutation };
+  let data = owner ? query.data : undefined;
+  for (const edit of pending) {
+    if (!data) break;
+    if (edit.owner !== owner) continue;
+    const { kind, active, ...choice } = edit.change;
+    const list = data[kind].filter(item => item.book !== choice.book);
+    if (active) list.unshift(choice);
+    data = { ...data, [kind]: list };
+  }
+  return { data, query, mutation };
 }
 
 export function useLibraryList(kind: 'follow' | 'bookmark') {

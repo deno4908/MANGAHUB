@@ -12,6 +12,32 @@ vi.mock('@/hooks/useCardChapter', () => ({ useCardChapter: (item: Manga) => item
 vi.mock('@/components/ui/OptimizedImage', () => ({ default: () => null }));
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.useRealTimers(); });
 
+it('uses one first-page request for MangaDex card intent and the opened detail route', async () => {
+  const client = new QueryClient();
+  const id = '5272da37-6c69-4ecc-a1e0-d25db7b3e80f';
+  const request = vi.spyOn(mangaApi, 'getMangaDexDetail').mockResolvedValue({ manga: {
+    title: 'Ready', chapters: [{ id: '66666666-6666-4666-8666-666666666666', chapter: '1' }],
+  } });
+  const item = { id, source: 'mangadex', title: 'Ready', cover: '/no-cover.svg', status: 'ongoing',
+    genres: [], tags: [], chapters: [], rating: 0, views: 0 } as Manga;
+  function Detail() {
+    const { data } = useMangaDetail(id, { maxMangaDexChapters: 100 });
+    return <p>{data?.chapters.length}</p>;
+  }
+  render(<QueryClientProvider client={client}><MemoryRouter><Routes>
+    <Route path="/" element={<MangaCard manga={item} />} />
+    <Route path="*" element={<Detail />} />
+  </Routes></MemoryRouter></QueryClientProvider>);
+  const link = screen.getByRole('link');
+  fireEvent.mouseDown(link, { button: 0 });
+  expect(request).toHaveBeenCalledWith(id, 100, 'vi', expect.anything());
+  fireEvent.focus(link);
+  fireEvent.click(link);
+  expect(await screen.findByText('1')).toBeInTheDocument();
+  expect(request).toHaveBeenCalledTimes(1);
+  client.clear();
+});
+
 it.each(['mouseEnter', 'focus', 'touchStart'] as const)('reuses every chapter from the %s prefetch on opening QQ detail', async intent => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const request = vi.spyOn(mangaApi, 'getDetail').mockResolvedValue({ data: { item: {

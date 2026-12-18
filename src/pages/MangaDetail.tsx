@@ -2,6 +2,7 @@ import { useParams, Link, useNavigate, useLocation } from 'react-router-dom';
 import { useMangaDetail, useIsBookmarked, useIsFollowing, useToggleBookmark, useToggleFollow, useMangaReadingHistory, useRateManga } from '@/hooks/useApi';
 import { resolveResumeChapter } from '@/lib/readingHistory';
 import { chapterQueryOptions } from '@/lib/chapterQuery';
+import { MANGADEX_FAST_CHAPTER_LIMIT } from '@/lib/mangaDetailQuery';
 import { useUserStore } from '@/store/userStore';
 import { useSettingsStore } from '@/store/settingsStore';
 import { ratingApi, uploadApi } from '@/lib/api';
@@ -259,7 +260,6 @@ function toReaderChapterSourceFilter(translationSource: TranslationSourceFilter,
 
 const MangaDetail = () => {
   // Keep first payload lean so detail page renders quickly, then load the full list in background.
-  const MANGADEX_FAST_CHAPTER_LIMIT = 100;
   const [showMatureGateDialog, setShowMatureGateDialog] = useState(false);
   const [matureAccessGranted, setMatureAccessGranted] = useState(false);
   const [mangaDexLanguage, setMangaDexLanguage] = useState('vi');
@@ -347,7 +347,9 @@ const MangaDetail = () => {
   // Start the reader's exact query on navigation, while its JS and transition
   // are still loading. No requests on hover, touch start, or scrolling.
   const startChapterLoad = (id: string) => {
-    if (id) void qc.prefetchQuery(chapterQueryOptions(id));
+    if (!id) return;
+    void import('./ChapterReader').catch(() => {});
+    void qc.prefetchQuery(chapterQueryOptions(id));
   };
   const rateManga = useRateManga();
   const realRating = ratingData?.average || manga?.rating || 0;

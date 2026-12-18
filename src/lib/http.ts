@@ -39,10 +39,10 @@ export async function fetchWithTimeout(url: string, options: RequestInit, timeou
         const response = await fetch(target, { credentials: 'include', ...options, signal: leg.signal });
         // The library consumer owns the body deadline and cancellation. Let it
         // paint each card without buffering the rest of the grid here.
-        if (options.method === 'POST' && response.ok &&
-            response.headers.get('Content-Type')?.startsWith('application/x-ndjson') &&
-            new URL(target, window.location.origin).pathname === '/api/admin/library/metadata') {
-          return response;
+        if (response.ok && response.headers.get('Content-Type')?.startsWith('application/x-ndjson')) {
+          const path = new URL(target, window.location.origin).pathname;
+          if ((options.method === 'POST' && path === '/api/admin/library/metadata') ||
+              ((options.method ?? 'GET') === 'GET' && path === '/api/admin/library/search')) return response;
         }
         canRetryFailure = imageRoute
           ? response.ok && !!response.headers.get('Content-Type')?.startsWith('image/') || failedImageHost(response)
