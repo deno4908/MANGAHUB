@@ -133,6 +133,57 @@ describe('managed MangaDex cover recovery', () => {
     expect(vi.mocked(fetch).mock.calls.map(call => call[1]?.priority)).toEqual(['high', 'auto']);
   });
 
+  it('starts native mobile card covers one screen early without a second fetch or remount on scroll', () => {
+    vi.stubGlobal('innerHeight', 844);
+    vi.stubGlobal('innerWidth', 390);
+    vi.stubGlobal('navigator', { hardwareConcurrency: 6 });
+    let scroll!: (top: number) => void;
+    vi.stubGlobal('IntersectionObserver', class {
+      constructor(private callback: (entries: unknown[]) => void, private options?: IntersectionObserverInit) {}
+      observe(target: Element) {
+        expect(this.options?.rootMargin).toBe('320px 320px 844px 320px');
+        scroll = top => this.callback([{ target, isIntersecting: true,
+          boundingClientRect: { top, bottom: top + 220, left: 0, right: 150 } }]);
+        scroll(1450);
+      }
+      disconnect() {}
+    });
+    const url = 'https://cdn.example.com/dcn/mobile-card.webp';
+    render(<OptimizedImage src={url} rootMargin="320px" alt="Mobile native" />);
+    const image = screen.getByRole('img', { name: 'Mobile native' });
+    expect(image).toHaveAttribute('src', url);
+    expect(image).toHaveAttribute('loading', 'eager');
+    act(() => scroll(250));
+    expect(screen.getByRole('img', { name: 'Mobile native' })).toBe(image);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('limits the expanded mobile lookahead to four background slots, reserving space for the current row', async () => {
+    vi.stubGlobal('innerHeight', 844);
+    vi.stubGlobal('navigator', { hardwareConcurrency: 6, connection: { effectiveType: '4g' } });
+    vi.stubGlobal('IntersectionObserver', class {
+      constructor(private callback: (entries: unknown[]) => void, private options?: IntersectionObserverInit) {}
+      observe(target: Element) {
+        if (!this.options?.rootMargin) return;
+        expect(this.options.rootMargin).toBe('320px 320px 844px 320px');
+        this.callback([{ target, isIntersecting: true, boundingClientRect: { top: 1450, bottom: 1650, left: 0, right: 130 } }]);
+      }
+      disconnect() {}
+      unobserve() {}
+    });
+    const finish: Array<() => void> = [];
+    vi.mocked(fetch).mockImplementation(() => new Promise(resolve => finish.push(() => resolve(response()))));
+    render(<>{Array.from({ length: 8 }, (_, index) =>
+      <OptimizedImage rootMargin="320px" key={index} src={source + '-mobile-' + index} alt={'Ahead ' + index} />)}</>);
+    expect(fetch).toHaveBeenCalledTimes(4);
+    expect(vi.mocked(fetch).mock.calls.every(call => call[1]?.priority === 'low')).toBe(true);
+    render(<OptimizedImage priority rootMargin="320px" src={source + '-first'} alt="First" />);
+    expect(fetch).toHaveBeenCalledTimes(5);
+    expect(vi.mocked(fetch).mock.calls[4][1]?.priority).toBe('high');
+    await act(async () => finish.splice(0).forEach(done => done()));
+    await act(async () => finish.splice(0).forEach(done => done()));
+  });
+
   it('gives the next open slot to a visible cover ahead of offscreen cards', async () => {
     let enter!: (target: Element) => void;
     const targets: Element[] = [];

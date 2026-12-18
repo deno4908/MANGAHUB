@@ -2,6 +2,21 @@ import { mangaApi, uploadApi } from './api';
 import { adaptChapterPages } from './adapters';
 import { normalizeMangaDexId } from './mangaLinks';
 import { loadMangaDexChapterPages } from './mangaDexImages';
+import type { QueryClient } from '@tanstack/react-query';
+import { warmReaderImages } from './coverCache';
+
+// Run only on actual navigation. The reader joins these same blob requests
+// even if the route is still loading its JS when the manifest arrives.
+export async function prepareReader(client: QueryClient, id: string) {
+  const options = chapterQueryOptions(id);
+  await client.prefetchQuery(options);
+  if (document.hidden || navigator.onLine === false || id.startsWith('upload-')) return;
+  const state = client.getQueryState<{ pages: string[] }>(options.queryKey);
+  if (state?.status !== 'success' || state.isInvalidated || !state.data?.pages.length) return;
+  const connection = (navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
+  const limit = connection?.saveData || connection?.effectiveType?.includes('2g') ? 1 : 2;
+  warmReaderImages(state.data.pages.slice(0, limit), 'near');
+}
 
 export function chapterQueryOptions(chapterId?: string) {
   const resolved = normalizeMangaDexId(chapterId) || chapterId;

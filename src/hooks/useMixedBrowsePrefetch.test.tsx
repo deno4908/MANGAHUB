@@ -34,6 +34,33 @@ it('prepares DCN page two when the directory count arrives and reuses it on tap'
   expect(mangaApi.getMixedBrowse).toHaveBeenCalledTimes(1);
 });
 
+it('starts the adjacent DCN read while unrelated requests are pending and warms only trusted thumbnails', async () => {
+  vi.spyOn(client, 'isFetching').mockReturnValue(2);
+  const filters = mixedFilters();
+  const key = mixedBrowseOptions(client, filters, true, 2, 'owner', true).queryKey;
+  const cover = 'https://zs.wtcdn.xyz/aprtw/dcn/test/cover.webp';
+  const images: HTMLImageElement[] = [];
+  vi.stubGlobal('Image', class {
+    constructor() { const img = document.createElement('img'); images.push(img); return img; }
+  });
+  try {
+    client.setQueryData([...key], { currentPage: 2, items: [
+      { source: 'damconuong', cover }, { source: 'damconuong', cover },
+      { source: 'damconuong', cover: 'https://other.example/aprtw/dcn/test/cover.webp' },
+      { source: 'uploaded', cover: cover + '?other' },
+    ] });
+    const hook = renderHook(() => useMixedBrowsePrefetch(true, filters, true, [2, 3], 'owner', true), { wrapper });
+    await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+    expect(images).toHaveLength(1);
+    expect(images[0].src).toBe(cover);
+    expect(images[0].referrerPolicy).toBe('no-referrer');
+    expect(images[0].fetchPriority).toBe('low');
+    hook.unmount();
+    await act(async () => { await vi.advanceTimersByTimeAsync(10); });
+    expect(images[0].hasAttribute('src')).toBe(false);
+  } finally { vi.unstubAllGlobals(); }
+});
+
 it('joins a jump from the last page and drops the previous speculative request', async () => {
   const hook = renderHook(() => useMixedBrowsePrefetch(true, mixedFilters(), true, [], 'owner', true), { wrapper });
   vi.mocked(mangaApi.getMixedBrowse).mockImplementationOnce(() => new Promise(() => {}));

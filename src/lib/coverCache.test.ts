@@ -14,6 +14,58 @@ beforeEach(() => {
 });
 afterEach(async () => { clearCoverCache(); await Promise.resolve(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 
+it('reuses the same MangaDex chapter page after host rotation without mixing quality, content or unrelated hosts', async () => {
+  const page = (host: string, mode = 'data-saver', hash = 'a') =>
+    origin + '/api/images/img?url=' + encodeURIComponent(`https://${host}/${mode}/${'c'.repeat(32)}/5-${hash.repeat(64)}.jpg`);
+  const first = acquireReaderImage(page('one.mangadex.network'));
+  const next = acquireReaderImage(page('two.mangadex.network'), 'visible');
+  expect(await first.promise).toBe(await next.promise);
+  first.release(); next.release();
+  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(cachedCover(page('one.mangadex.network', 'data'))).toBeUndefined();
+  expect(cachedCover(page('one.mangadex.network', 'data-saver', 'b'))).toBeUndefined();
+  expect(cachedCover(page('one.mangadex.network.example'))).toBeUndefined();
+  expect(cachedCover(page('one.mangadex.network') + '&retry=1')).toBeUndefined();
+  clearCoverCache();
+  expect(cachedCover(page('two.mangadex.network'))).toBeUndefined();
+});
+
+it('decodes two local blobs at most, without extra downloads, and releases them on access loss', async () => {
+  const nodes: HTMLImageElement[] = [];
+  vi.stubGlobal('navigator', { hardwareConcurrency: 8, connection: { effectiveType: '4g' } });
+  vi.stubGlobal('Image', class {
+    constructor() {
+      const img = document.createElement('img');
+      img.decode = () => new Promise(() => {});
+      nodes.push(img);
+      return img;
+    }
+  });
+  const jobs = [1, 2, 3, 4].map(n => acquireCover(cover(n), 'near'));
+  await Promise.all(jobs.map(job => job.promise));
+  expect(nodes.map(node => node.src)).toEqual(['blob:cover-1', 'blob:cover-2']);
+  expect(fetch).toHaveBeenCalledTimes(4);
+  jobs.forEach(job => job.release());
+  clearCoverCache();
+  expect(nodes.every(node => !node.hasAttribute('src'))).toBe(true);
+});
+
+it('keeps recently viewed thumbnails and pages across a longer read but never permanently', async () => {
+  vi.useFakeTimers();
+  const urls = [cover(44) + '?size=256', origin + '/api/manga/truyenqq/image/book-44/2/5',
+    origin + '/api/images/img?url=' + encodeURIComponent('https://uploads.mangadex.org/covers/5272da37-6c69-4ecc-a1e0-d25db7b3e80f/name.jpg.256.jpg')];
+  for (const url of urls) {
+    const image = acquireCover(url); await image.promise; image.release();
+  }
+  vi.advanceTimersByTime(4 * 60_000);
+  for (const url of urls) {
+    const image = acquireCover(url); await image.promise; image.release();
+  }
+  expect(fetch).toHaveBeenCalledTimes(3);
+  vi.advanceTimersByTime(6 * 60_000 + 1);
+  for (const url of urls) expect(cachedCover(url)).toBeUndefined();
+});
+
 it('downloads duplicate hero/card covers once and reuses their bytes across navigation', async () => {
   const a = acquireCover(cover(1)), b = acquireCover(cover(1));
   const [first, second] = await Promise.all([a.promise, b.promise]);

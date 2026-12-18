@@ -1,6 +1,7 @@
 import { useState, useRef, useEffect, useCallback, useContext, memo } from 'react';
 import { ImageFailureContext } from './ImageFailureContext';
 import { acquireCover, cachedCover, canCacheCover, invalidateCover } from '@/lib/coverCache';
+import { imageLookahead } from '@/lib/readerViewport';
 import { motion } from 'framer-motion';
 import { ImageOff, RefreshCw } from 'lucide-react';
 import { useThemeStore } from '@/store/themeStore';
@@ -118,6 +119,13 @@ const OptimizedImage = memo(({
 
   const containerRef = useRef<HTMLDivElement>(null);
   const onScreen = useRef(false);
+  const distant = useRef(false);
+  // Mobile cards with native CDN covers (including DCN) need the same head
+  // start. Only mount the existing img earlier, never fetch a second copy.
+  const mobileCard = rootMargin === '320px' && typeof window !== 'undefined' &&
+    window.innerWidth <= 768 && isRemoteUrl(normalizedSrc);
+  const extendMargin = cacheCover && (mobileCard ||
+    ((rootMargin === '320px' || rootMargin === '400px') && canCacheCover(normalizedSrc)));
   const imageRef = useRef<HTMLImageElement>(null);
   const loadedRef = useRef(alreadyCached);
   const previousSrc = useRef<string>();
@@ -131,6 +139,7 @@ const OptimizedImage = memo(({
     const el = containerRef.current;
     if (!el) return;
     if (typeof IntersectionObserver === 'undefined') { setInView(true); setVisible(true); return; }
+    const base = parseInt(rootMargin, 10);
     const observer = new IntersectionObserver(
       ([entry]) => {
         // The observer includes a lookahead margin. Use the actual viewport
@@ -138,14 +147,15 @@ const OptimizedImage = memo(({
         const rect = entry.boundingClientRect;
         onScreen.current = entry.isIntersecting && !!rect && rect.bottom > 0 && rect.top < window.innerHeight
           && rect.right > 0 && rect.left < window.innerWidth;
+        distant.current = extendMargin && !!rect && rect.top > window.innerHeight + base;
         setVisible(entry.isIntersecting);
         if (entry.isIntersecting) setInView(true);
       },
-      { rootMargin, threshold: 0 }
+      { rootMargin: extendMargin ? imageLookahead(base) : rootMargin, threshold: 0 }
     );
     observer.observe(el);
     return () => observer.disconnect();
-  }, [rootMargin]);
+  }, [rootMargin, extendMargin]);
 
   // ── Delayed fallback ───────────────────────────────────────────────────────
   // Give the primary CDN a fair chance before switching. If the remote
@@ -288,8 +298,8 @@ const OptimizedImage = memo(({
     if (!inView || error || !useCoverCache) return;
     let mounted = true;
     const urgent = priority || onScreen.current;
-    const resource = acquireCover(activeSrc, urgent ? 'visible' : 'normal');
-    const stop = resource.queued && !urgent && containerRef.current && typeof IntersectionObserver !== 'undefined'
+    const resource = acquireCover(activeSrc, urgent ? 'visible' : distant.current ? 'prefetch' : 'normal');
+    const stop = (resource.queued || distant.current) && !urgent && containerRef.current && typeof IntersectionObserver !== 'undefined'
       ? watchQueuedCover(containerRef.current, () => resource.promote('visible')) : undefined;
     void resource.promise.then(url => {
       if (!mounted) return;

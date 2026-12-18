@@ -9,6 +9,18 @@ let preload: IntersectionObserver | undefined;
 let viewport: IntersectionObserver | undefined;
 let recovery: IntersectionObserver | undefined;
 
+// Extend only the forward margin. The regular viewport observer continues
+// to own progress tracking, so a prefetched page is never counted as read.
+export function imageLookahead(base: number, reader = false): string {
+  const connection = (navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
+  if (connection?.saveData || (connection?.effectiveType && connection.effectiveType !== '4g')
+      || navigator.hardwareConcurrency <= 2) return reader ? '1000px 0px' : `${base}px`;
+  const ahead = reader ? Math.min(3200, Math.max(2000, window.innerHeight * 3))
+    : Math.min(1200, Math.max(800, window.innerHeight));
+  const side = reader ? 0 : base;
+  return `${base}px ${side}px ${ahead}px ${side}px`;
+}
+
 /** Only failed pages need repeat near-view notifications. Healthy pages retain
  * their one-shot preload observers and never cause repeated network work.
  */
@@ -39,7 +51,7 @@ export function observeReaderPage(element: Element, callbacks: PageObserver): ()
       // restart an image or keep scheduling callbacks for loaded pages.
       preload?.unobserve(entry.target);
     }
-  }, { rootMargin: '1000px 0px', threshold: 0 });
+  }, { rootMargin: imageLookahead(1000, true), threshold: 0 });
   if (!viewport) viewport = new IntersectionObserver(entries => {
     for (const entry of entries) pages.get(entry.target)?.visible(entry.isIntersecting);
   }, { rootMargin: '0px', threshold: .05 });

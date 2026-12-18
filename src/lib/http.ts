@@ -3,6 +3,10 @@ import { bootstrapOriginRoute } from './bootstrapOrigin';
 
 type NetworkInfo = Partial<EventTarget> & { type?: string; saveData?: boolean; effectiveType?: string };
 
+// Track only first-byte waits, separately for each application host. A lone
+// cold image or a download already receiving data cannot trigger the fast path.
+const waitingImages = [new Set<{ start: number }>(), new Set<{ start: number }>()];
+
 // This watcher exists only until the first response headers. It never sends
 // probes or restarts a download that is already receiving data.
 function watchConnection(leg: AbortController, image: ReturnType<typeof imageOriginRoute>, priority?: RequestInit['priority']) {
@@ -24,6 +28,9 @@ function watchConnection(leg: AbortController, image: ReturnType<typeof imageOri
     window.addEventListener?.('pageshow', resume);
   }
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let burstTimer: ReturnType<typeof setTimeout> | undefined;
+  const pending = waitingImages[image?.preferBackup ? 1 : 0];
+  const marker = { start: started };
   if (image && (image.qqPage || priority === 'high') &&
       !connection?.saveData && !connection?.effectiveType?.endsWith('2g')) {
     const check = () => {
@@ -31,9 +38,20 @@ function watchConnection(leg: AbortController, image: ReturnType<typeof imageOri
       if (canSwitchImageEarly(image.preferBackup)) leg.abort();
       else if (Date.now() - started < 5_000) timer = setTimeout(check, 1_000);
     };
+    if (priority === 'high' && (!connection?.effectiveType || connection.effectiveType === '4g')) {
+      pending.add(marker);
+      burstTimer = setTimeout(() => {
+        if (leg.signal.aborted || document.hidden || navigator.onLine === false) return;
+        const now = Date.now();
+        if ([...pending].some(other => other !== marker && now - other.start >= 1400)
+            && canSwitchImageEarly(image.preferBackup, now)) leg.abort();
+      }, 1800);
+    }
     timer = setTimeout(check, priority === 'low' ? 4_000 : 3_000);
   }
   return () => {
+    pending.delete(marker);
+    clearTimeout(burstTimer);
     clearTimeout(timer);
     connection?.removeEventListener?.('change', resume);
     if (typeof window !== 'undefined') {
