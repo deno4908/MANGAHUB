@@ -144,9 +144,9 @@ async def browse(
         if dcn_live.enabled():
             if scope == "damconuong":
                 return await private_cards(await dcn_live.browse(options, defer=defer_count))
-            hidden = await _get_hidden_slugs(db)
-            catalog = dcn_live.Combined(options, defer=defer_count)
-            result = await mixed_browse.page(db=db, hidden=hidden, catalog=catalog, **options)
+            async with dcn_live.Combined(options, defer=defer_count) as catalog:
+                hidden = await _get_hidden_slugs(db)
+                result = await mixed_browse.page(db=db, hidden=hidden, catalog=catalog, **options)
             if catalog.pending is not None:
                 result["data"]["public_count"] = catalog.pending
             return await private_cards(result)

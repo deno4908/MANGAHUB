@@ -1076,9 +1076,24 @@ class Combined:
         self.options = options
         self.defer = defer and _unfiltered(options)
         self.pending = None
+        self._feed = Feed()
+        self._starting = None
+
+    async def __aenter__(self):
+        # The unfiltered chronological and A-Z merges always need a private
+        # window. Overlap that one read with public moderation and index I/O.
+        # Ranked pages can be entirely public, so never speculate for them.
+        if self.defer and self.options["sort"] in ("latest", "alphabetical"):
+            self._starting = asyncio.create_task(self._feed.start(self.options, defer=True))
+        return self
+
+    async def __aexit__(self, *exc):
+        if self._starting is not None:
+            self._starting.cancel()
+            await asyncio.gather(self._starting, return_exceptions=True)
 
     async def mixed_page(self, store, options):
-        feed = Feed()
+        feed = self._feed
         if self.defer and options["sort"] in ("popular", "rating"):
             public = await asyncio.to_thread(store.page, **options)
             rows = public["items"]
@@ -1099,7 +1114,7 @@ class Combined:
                 return public
         else:
             public, state = await asyncio.gather(asyncio.to_thread(store.page, **options),
-                feed.start(self.options, defer=self.defer), return_exceptions=True)
+                self._starting or feed.start(self.options, defer=self.defer), return_exceptions=True)
             if isinstance(public, BaseException):
                 raise public
             if isinstance(state, BaseException):

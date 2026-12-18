@@ -32,6 +32,11 @@ export function useMixedBrowsePrefetch(enabled: boolean, filters: MixedBrowseFil
       // These optional reads should not starve the public ranking prefetch.
       const busy = client.isFetching({ predicate: query => {
         const [scope, user, kind] = query.queryKey;
+        // Home already rendered. Its optional rating/announcement batches
+        // may still be streaming when the reader opens All.
+        if (fromHome && numbers[0] === 1 && owner &&
+            ((scope === 'rating' && typeof kind === 'string' && kind.startsWith('home')) ||
+              (scope === 'site-announcements' && user === 'active-home-popup'))) return false;
         return !(owner && scope === 'private-library' && user === owner &&
           (kind === 'card' || kind === 'count' || kind === 'updates' || kind === 'preview'));
       } });
@@ -66,6 +71,9 @@ export function useMixedBrowsePrefetch(enabled: boolean, filters: MixedBrowseFil
       document.removeEventListener('visibilitychange', hidden);
       void client.cancelQueries({ predicate: query => query.queryKey[0] === namespace && query.queryKey[1] === 'mixed-browse-v1'
         && query.queryKey[2] === cacheKey && query.queryKey[3] === mature && owned.has(Number(query.queryKey[4]))
+        // The lazy route may mount after Home unmounts. Let it join the
+        // current first-page request instead of cancelling and restarting.
+        && !(fromHome && query.queryKey[4] === 1 && document.visibilityState === 'visible')
         && query.getObserversCount() === 0 });
     };
   }, [client, enabled, filterKey, mature, pagesKey, namespace, cacheKey, owner, onlyLibrary, fromHome]);
