@@ -15,6 +15,46 @@ COVER = 'https://uploads.mangadex.org/covers/manga/cover.jpg.256.jpg'
 HOST = 'uploads.mangadex.org'
 
 
+@pytest.mark.parametrize("qq", [True, False])
+def test_small_cache_hit_needs_no_second_worker_to_send(monkeypatch, tmp_path, qq):
+    from fastapi_app.routers import truyenqq
+    monkeypatch.setattr(truyenqq, "IMAGE_CACHE_DIR", tmp_path)
+    path = tmp_path / "sample.jpg"
+    payload = b"\xff\xd8\xff" + b"x" * (96 * 1024)
+    path.write_bytes(payload)
+
+    async def read(headers):
+        request = Request({"type": "http", "method": "GET", "headers": headers})
+        if qq:
+            return await truyenqq._read_cached_image("sample", request, 3600)
+        return await images._read_cached_image_response(path, request)
+
+    response = asyncio.run(read([]))
+    assert response.body == payload
+    assert response.headers["content-length"] == str(len(payload))
+    assert response.headers["content-type"] == "image/jpeg"
+    assert response.headers["last-modified"]
+    assert response.headers["x-cache"] == "HIT"
+    etag = response.headers["etag"].encode()
+    assert asyncio.run(read([(b"if-none-match", etag)])).status_code == 304
+    assert isinstance(asyncio.run(read([(b"range", b"bytes=0-9")])), images.FileResponse)
+    path.write_bytes(payload * 4)
+    large = asyncio.run(read([]))
+    assert isinstance(large, images.FileResponse)
+    assert large.headers["etag"].encode() != etag
+
+
+def test_replaced_image_does_not_send_new_bytes_with_old_etag(tmp_path):
+    path = tmp_path / "sample.jpg"
+    path.write_bytes(b"old")
+    old_stat = path.stat()
+    replacement = tmp_path / "new.jpg"
+    replacement.write_bytes(b"new")
+    replacement.replace(path)
+    request = Request({"type": "http", "method": "GET", "headers": []})
+    assert images._serve_cached_file(path, old_stat, request, "image/jpeg", {}) is None
+
+
 @pytest.mark.parametrize('preload', [False, True])
 def test_cached_image_validation_keeps_other_api_requests_responsive(monkeypatch, tmp_path, preload):
     """A disk read / Pillow decode must not pause preflight and reader requests."""

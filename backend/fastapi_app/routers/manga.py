@@ -5217,27 +5217,28 @@ async def manga_og_image(url: str, request: Request, retry: int = 0):
     cached_path = image_proxy.CACHE_DIR / key
     force_refetch = retry > 0
     if not force_refetch:
-        cached = image_proxy._cached_image_response(cached_path, request)
+        cached = await image_proxy._read_cached_image_response(cached_path, request)
         if cached is not None:
             return cached
 
     lock = image_proxy._cache_lock_for_key(key)
     async with lock:
         if not force_refetch:
-            cached = image_proxy._cached_image_response(cached_path, request)
+            cached = await image_proxy._read_cached_image_response(cached_path, request)
             if cached is not None:
                 return cached
         data, fetch_info, content_type, transport = await image_proxy._fetch_image(url, retry_hint=retry)
 
     if data is None:
-        stale = image_proxy._cached_image_response(cached_path, request, cache_status="STALE")
+        stale = await image_proxy._read_cached_image_response(cached_path, request, cache_status="STALE")
         if stale is not None:
             return stale
         logger.warning("OG image fetch failed: %s - %s", url, fetch_info)
         return RedirectResponse(_default_share_image_url(request), status_code=302)
 
     try:
-        image_proxy._write_cache_atomic(cached_path, data)
+        await asyncio.get_running_loop().run_in_executor(
+            image_proxy._image_cache_executor, image_proxy._write_cache_atomic, cached_path, data)
         image_proxy.schedule_image_cache_prune()
     except Exception as exc:
         logger.warning("OG image cache write failed: %s", exc)

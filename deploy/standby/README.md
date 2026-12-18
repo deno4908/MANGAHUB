@@ -124,18 +124,21 @@ On a fresh dedicated host with the same layout and no existing protection,
 apply the settings without restarting the services.
 
 ```sh
-sudo systemctl set-property mangahub-standby.service MemoryLow=256M CPUWeight=200
+sudo systemctl set-property system.slice MemoryLow=464M
+sudo systemctl set-property mangahub-standby.service MemoryLow=400M CPUWeight=200 MemorySwapMax=32M
 sudo systemctl set-property nginx.service MemoryLow=16M
 sudo systemctl set-property redis-server.service MemoryLow=32M
 sudo systemctl set-property mangahub-security-redis.service MemoryLow=16M
-sudo systemctl set-property system.slice MemoryLow=320M
 ```
 
-Keep any higher existing budgets. Check the effective values with
-`systemctl show mangahub-standby -p MemoryLow -p CPUWeight -p MemoryHigh -p MemoryMax`.
-The application retains its existing hard memory and swap limits. To undo
-these changes on a fresh host, restore each unit's original `MemoryLow`
-(default `0`) and the application's prior `CPUWeight` (default empty).
+Keep any higher existing protection budgets. The 32 MiB application swap
+cap limits disk paging during bursts of image and catalog requests. It
+leaves less headroom during exceptional peak loads. Check
+`systemctl show mangahub-standby -p MemoryLow -p MemoryCurrent -p MemoryPeak -p MemorySwapCurrent -p MemorySwapMax -p NRestarts`
+and `memory.events` in the service cgroup after heavy reads. Lowering the
+cap does not immediately bring already swapped pages back into RAM.
+To restore the previous 1 GiB configuration, set the application's
+`MemoryLow=256M MemorySwapMax=512M` and the parent slice's `MemoryLow=320M`.
 
 ## Selection and recovery
 

@@ -521,8 +521,40 @@ def schedule_image_cache_prune(*, force: bool = False) -> None:
 
 
 def _etag_for_file(path: Path) -> str:
-    stat = path.stat()
+    return _stat_etag(path.stat())
+
+
+def _stat_etag(stat: os.stat_result) -> str:
     return f'"{hashlib.md5(f"{stat.st_size}-{stat.st_mtime_ns}".encode()).hexdigest()}"'
+
+
+_INLINE_IMAGE_LIMIT = 256 * 1024
+
+
+def _serve_cached_file(path: Path, stat: os.stat_result, request: Request,
+                       media_type: str, headers: dict[str, str]) -> Response | None:
+    """Finish small cache hits on the image pool, outside shared file IO."""
+    etag = _stat_etag(stat)
+    headers = {**headers, "ETag": etag}
+    if request.headers.get("if-none-match") == etag:
+        return Response(status_code=304, headers=headers)
+
+    file = FileResponse(path, stat_result=stat, media_type=media_type, headers=headers)
+    if (stat.st_size > _INLINE_IMAGE_LIMIT or request.method != "GET"
+            or "range" in request.headers):
+        return file
+    try:
+        with path.open("rb") as stream:
+            current = os.fstat(stream.fileno())
+            # The pruner or an atomic refresh can replace the selected file.
+            if not os.path.samestat(stat, current) or _stat_etag(current) != etag:
+                return None
+            body = stream.read(stat.st_size + 1)
+    except OSError:
+        return None
+    if len(body) != stat.st_size:
+        return None
+    return Response(body, media_type=media_type, headers=dict(file.headers))
 
 
 COMMON_HEADERS = {
@@ -558,24 +590,12 @@ def _cached_image_response(
         return None
 
     try:
-        etag = _etag_for_file(cached_path)
+        stat = cached_path.stat()
     except OSError:
         return None
-
-    if_none_match = request.headers.get("if-none-match")
-    if if_none_match and if_none_match == etag:
-        return Response(
-            status_code=304,
-            headers={**COMMON_HEADERS, "ETag": etag, "X-Cache": cache_status},
-        )
-
-    ext = cached_path.suffix
-    ct = EXT_CONTENT_TYPE.get(ext, "image/jpeg")
-    return FileResponse(
-        cached_path,
-        media_type=ct,
-        headers={**COMMON_HEADERS, "ETag": etag, "X-Cache": cache_status},
-    )
+    return _serve_cached_file(cached_path, stat, request,
+                              EXT_CONTENT_TYPE.get(cached_path.suffix, "image/jpeg"),
+                              {**COMMON_HEADERS, "X-Cache": cache_status})
 
 
 async def _read_cached_image_response(

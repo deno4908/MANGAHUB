@@ -678,7 +678,10 @@ const ChapterReader = ({ library }: { library?: LibraryReaderData } = {}) => {
       if (!url || preloadedRef.current.has(url)) return;
       preloadedRef.current.add(url);
       url = getPreferredMangaDexImageUrl(url);
-      if (canCacheReaderImage(url)) { privatePreloads.current.add(warmReaderImages([url]));return; }
+      if (canCacheReaderImage(url)) {
+        privatePreloads.current.add(warmReaderImages([url], priority === 'high' ? 'near' : 'prefetch'));
+        return;
+      }
       const img = new Image();
       if (isPrivate) img.referrerPolicy = 'no-referrer';
       img.fetchPriority = priority;
@@ -719,7 +722,10 @@ const ChapterReader = ({ library }: { library?: LibraryReaderData } = {}) => {
       if (!url || preloadedRef.current.has(url)) return;
       preloadedRef.current.add(url);
       url = getPreferredMangaDexImageUrl(url);
-      if (canCacheReaderImage(url)) { privatePreloads.current.add(warmReaderImages([url]));return; }
+      if (canCacheReaderImage(url)) {
+        privatePreloads.current.add(warmReaderImages([url], priority === 'high' ? 'near' : 'prefetch'));
+        return;
+      }
       const img = new Image();
       if (isPrivate) img.referrerPolicy = 'no-referrer';
       img.fetchPriority = priority;
@@ -727,7 +733,7 @@ const ChapterReader = ({ library }: { library?: LibraryReaderData } = {}) => {
     };
     for (let i = start; i < end; i++) {
       const url = pages[i];
-      preloadImageUrl(url, !horizontal && i <= readingPage + HIGH_PRIORITY_AHEAD ? 'high' : 'low');
+      preloadImageUrl(url, i <= readingPage + (horizontal ? 1 : HIGH_PRIORITY_AHEAD) ? 'high' : 'low');
     }
   }, [readingPage, store.mode, pages, imageLoadingMode, isPrivate]);
 
