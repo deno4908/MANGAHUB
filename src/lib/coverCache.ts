@@ -51,11 +51,12 @@ function sharedEntry(key: string): Entry | undefined {
   if (exact) return exact;
   const identity = mangaDexThumbnail(key, true);
   if (!identity) return;
-  // A saved record may have only the manga ID while Explore already loaded
-  // its filename. Reuse only a fresh completed thumbnail of the same size.
+  // A saved record may have only the manga ID. Prefer a ready thumbnail,
+  // otherwise join the existing download for the same ID and size.
   // Explicit changed filenames always retain their separate cache identity.
-  return [...entries.values()].reverse().find(entry => entry.objectUrl && entry.expires > Date.now()
-    && entry.thumbnailId === identity);
+  const candidates = [...entries.values()].reverse().filter(entry => entry.thumbnailId === identity);
+  return candidates.find(entry => entry.objectUrl && entry.expires > Date.now())
+    ?? candidates.find(entry => !entry.objectUrl && !entry.controller.signal.aborted);
 }
 
 export function canCacheCover(value: string): boolean {
@@ -173,7 +174,7 @@ export function acquireCover(key: string, priority: CoverPriority = 'normal', ti
   entries.delete(current.key); entries.set(current.key, current);
   pump();
   let released = false;
-  return { promise: current.promise, promote: (priority: CoverPriority) => {
+  return { promise: current.promise, queued: !current.started, promote: (priority: CoverPriority) => {
     if (priorityOrder[priority] < priorityOrder[current.priority]) current.priority = priority;
     pump();
   }, release: () => {

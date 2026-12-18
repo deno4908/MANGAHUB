@@ -103,6 +103,35 @@ describe('managed MangaDex cover recovery', () => {
     vi.useRealTimers();
   });
 
+  it('gives the next open slot to a visible cover ahead of offscreen cards', async () => {
+    let enter!: (target: Element) => void;
+    const targets: Element[] = [];
+    vi.stubGlobal('IntersectionObserver', class {
+      constructor(private callback: (entries: unknown[]) => void, private options?: IntersectionObserverInit) {}
+      observe(target: Element) {
+        if (this.options?.rootMargin) this.callback([{ target, isIntersecting: true }]);
+        else {
+          targets.push(target);
+          enter = element => this.callback([{ target: element, isIntersecting: true }]);
+        }
+      }
+      unobserve() {}
+      disconnect() {}
+    });
+    const finish: Array<() => void> = [];
+    vi.mocked(fetch).mockImplementation(() => new Promise(resolve => finish.push(() => resolve(response()))));
+    render(<>{Array.from({ length: 12 }, (_, index) =>
+      <OptimizedImage key={index} src={source + index} alt={'Cover ' + index} />)}</>);
+    expect(fetch).toHaveBeenCalledTimes(10);
+    expect(targets).toHaveLength(2);
+    enter(targets[1]);
+    await act(async () => finish[0]());
+    expect(vi.mocked(fetch).mock.calls[10]).toEqual([source + '11', expect.objectContaining({ priority: 'high' })]);
+    await act(async () => finish.slice(1).forEach(done => done()));
+    await act(async () => finish[11]());
+    expect(fetch).toHaveBeenCalledTimes(12);
+  });
+
   it('keeps a pending saved-cover download when metadata only updates its fallback', async () => {
     let complete!: (value: Response) => void;
     vi.mocked(fetch).mockImplementationOnce(() => new Promise(resolve => { complete = resolve; }));

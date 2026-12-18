@@ -8,6 +8,7 @@ import { mangaApi } from '@/lib/api';
 import { notificationReaderState, writeReaderMetaToStorage } from '@/lib/readerMetadata';
 import type { Notification } from '@/types/manga';
 import * as imageCache from '@/lib/coverCache';
+import * as mangaDexImages from '@/lib/mangaDexImages';
 
 const chapter = vi.hoisted(() => ({ result: {} as any, retry: vi.fn() }));
 vi.mock('@/hooks/useApi', () => ({ useChapter: () => chapter.result }));
@@ -35,6 +36,7 @@ function openReader(chapterId: string, notification?: Notification) {
   </MemoryRouter></QueryClientProvider>);
 }
 beforeEach(() => {
+  vi.spyOn(mangaDexImages, 'loadMangaDexChapterPages').mockResolvedValue(['/page.jpg']);
   chapter.retry.mockReset();
   chapter.result = { data: { pages: ['https://images.example/page.jpg'], raw: { data: { item: {} } } },
     isLoading: false, isFetching: false, error: null, refetch: chapter.retry };
@@ -84,6 +86,7 @@ it('allows previous chapters across translation groups when opening a new releas
   }});
   openReader(third, release);
   fireEvent.click(await screen.findByRole('button',{name:'Chương trước'}));
+  expect(mangaDexImages.loadMangaDexChapterPages).toHaveBeenCalledWith(second);
   expect(screen.getByTestId('location')).toHaveTextContent('/chapter/' + second);
 });
 
@@ -121,7 +124,10 @@ it.each(['vertical', 'webtoon'] as const)('anchors mobile %s comments across lat
   expect(jump).toHaveBeenCalledTimes(1);
 });
 
-it.each([false, true])('preloads at most the first next-chapter image and respects saveData=%s', async saveData => {
+it.each([
+  ['vertical', false], ['vertical', true], ['horizontal', false], ['horizontal', true],
+] as const)('preloads at most the first next-chapter image in %s and respects saveData=%s', async (mode, saveData) => {
+  useReaderStore.setState({ mode, currentPage: 0 });
   const previousConnection = Object.getOwnPropertyDescriptor(navigator, 'connection');
   Object.defineProperty(navigator, 'connection', { configurable: true, value: { saveData, effectiveType: '4g' } });
   try {
@@ -132,8 +138,9 @@ it.each([false, true])('preloads at most the first next-chapter image and respec
     ] } } });
     chapter.result.data.pages = Array.from({ length: 5 }, (_, n) => `https://images.example/${n}.jpg`);
     open(1);
-    await screen.findByRole('button', { name: 'Chương sau' });
-    fireEvent.click(screen.getByTestId('reader-image-3'));
+    await waitFor(() => expect(mangaApi.getDetail).toHaveBeenCalled());
+    if (mode === 'horizontal') act(() => useReaderStore.setState({ currentPage: 3 }));
+    else fireEvent.click(screen.getByTestId('reader-image-3'));
     await waitFor(() => expect(mangaApi.getChapter).toHaveBeenCalledTimes(1));
     await act(async () => {});
     const api = import.meta.env.VITE_API_URL || 'http://localhost:8000';
@@ -141,7 +148,8 @@ it.each([false, true])('preloads at most the first next-chapter image and respec
     const nextCalls = warm.mock.calls.filter(([urls]) => urls.includes(next));
     expect(nextCalls).toHaveLength(saveData ? 0 : 1);
     if (!saveData) expect(nextCalls[0][0]).toEqual([next]);
-    fireEvent.click(screen.getByTestId('reader-image-4'));
+    if (mode === 'horizontal') act(() => useReaderStore.setState({ currentPage: 4 }));
+    else fireEvent.click(screen.getByTestId('reader-image-4'));
     await act(async () => {});
     expect(mangaApi.getChapter).toHaveBeenCalledTimes(1);
   } finally {

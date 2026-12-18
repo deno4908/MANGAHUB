@@ -138,7 +138,7 @@ function LibraryContent({ owner, book, token }: { owner: string; book: string; t
           onPointerEnter={() => void loadReader().catch(() => {})}
           onPointerDown={event => { if (event.button === 0) prepareChapter(start.id); }}>
           <BookOpen className="w-4 h-4" /> {resume ? 'Đọc tiếp' : 'Đọc ngay'}</Link>}
-        <LibraryActions isFollowed={followed} isBookmarked={bookmarked} disabled={!prefs.data || prefs.mutation.isPending}
+        <LibraryActions isFollowed={followed} isBookmarked={bookmarked} disabled={!prefs.data}
           handleToggleFollow={() => toggle('follow', !followed)} handleToggleBookmark={() => toggle('bookmark', !bookmarked)} />
         {prefs.query.isError && <button onClick={() => prefs.query.refetch()}>Tải lại trạng thái lưu</button>}
       </>}

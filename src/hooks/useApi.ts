@@ -1,7 +1,7 @@
 /**
  * React Query hooks for all API endpoints.
  */
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { queryOptions, useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useMemo } from 'react';
 import { searchPageOptions } from '@/lib/searchQuery';
 import { catalogRetryDelay } from '@/lib/retryAfter';
@@ -414,7 +414,7 @@ type UseMangaDetailOptions = {
   mangaDexScanlationGroupId?: string;
 };
 
-export function useMangaDetail(
+export function mangaDetailOptions(
   slug: string | undefined,
   options: UseMangaDetailOptions = {},
 ) {
@@ -424,7 +424,7 @@ export function useMangaDetail(
   const mangaDexLanguage = String(options.mangaDexLanguage || "vi").trim().toLowerCase() || "vi";
   const mangaDexScanlationGroupId = String(options.mangaDexScanlationGroupId || "").trim();
   const enabled = (options.enabled ?? true) && !!slug;
-  return useQuery({
+  return queryOptions<Manga>({
     queryKey: mangaDetailQueryKey(detailQuerySlug, maxMangaDexChapters, mangaDexLanguage, mangaDexScanlationGroupId),
     queryFn: async ({ signal }) => {
       if (!slug) throw new Error("No slug");
@@ -539,11 +539,15 @@ export function useMangaDetail(
     staleTime: mangadexMangaId ? 10 * 60 * 1000 : 2 * 60 * 1000,
     gcTime: mangadexMangaId ? 10 * 60 * 1000 : 8 * 60 * 1000,
     refetchOnMount: true,
-    placeholderData: (previousData) => previousData &&
+    placeholderData: (previousData: Manga | undefined) => previousData &&
       [previousData.id, previousData.slug].includes(detailQuerySlug) ? previousData : undefined,
     retry: mangadexMangaId ? 1 : 2,
     retryDelay: catalogRetryDelay,
   });
+}
+
+export function useMangaDetail(slug: string | undefined, options: UseMangaDetailOptions = {}) {
+  return useQuery(mangaDetailOptions(slug, options));
 }
 
 export function useChapter(chapterId: string | undefined) {

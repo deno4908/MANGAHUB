@@ -40,6 +40,28 @@ function openLibrary(path: string) {
     </Suspense>
   </MemoryRouter></QueryClientProvider>);
 }
+it('shows both choices during a slow write and rolls back only the failed one', async () => {
+  viewer('admin');
+  vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+  vi.spyOn(mangaApi, 'libraryDetail').mockResolvedValue(detailFixture);
+  vi.spyOn(mangaApi, 'libraryPreferences').mockResolvedValue({ follow: [], bookmark: [] });
+  let rejectFollow!: (error: Error) => void;
+  const save = vi.spyOn(mangaApi, 'setLibraryPreference')
+    .mockImplementationOnce(() => new Promise((_, reject) => { rejectFollow = reject; }))
+    .mockImplementationOnce(async choice => ({ follow: [], bookmark: [choice] }));
+  openLibrary('/manga/dcn--test');
+  await waitFor(() => expect(screen.getByText('Theo dõi').closest('button')).toBeEnabled());
+  fireEvent.click(screen.getByText('Theo dõi'));
+  expect(await screen.findByText('Đang theo dõi')).toBeInTheDocument();
+  fireEvent.click(screen.getByText('Lưu truyện'));
+  expect(await screen.findByText('Đã lưu')).toBeInTheDocument();
+  expect(save).toHaveBeenCalledTimes(1);
+  await act(async () => rejectFollow(new Error('offline')));
+  expect(await screen.findByText('Theo dõi')).toBeInTheDocument();
+  await waitFor(() => expect(save).toHaveBeenCalledTimes(2));
+  expect(screen.getByText('Đã lưu')).toBeInTheDocument();
+});
+
 it('redirects legacy URLs to the shared detail and reader without sending titles to public APIs', async () => {
   viewer('admin');
   const detail = vi.spyOn(mangaApi, 'libraryDetail').mockResolvedValue(detailFixture);

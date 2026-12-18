@@ -727,26 +727,21 @@ const ChapterReader = ({ library }: { library?: LibraryReaderData } = {}) => {
 
   // ─── Prepare the next chapter only when the reader is near the end ───
   const libraryOwner = library?.history.owner;
-  const privatePage = store.mode === 'horizontal' ? store.currentPage : visiblePage;
+  const readingPage = store.mode === 'horizontal' ? store.currentPage : visiblePage;
   useEffect(() => {
-    if (!libraryOwner || !nextChapter || imageLoadingMode === 'standard' || prefetchTriggeredRef.current) return;
-    // One manifest only. Reuse it on navigation and leave images and history
-    // untouched until the reader actually enters the next chapter.
-    if (privatePage < Math.max(1, totalPages - 2) || privatePage >= totalPages) return;
-    if (store.mode === 'horizontal' && privatePage !== useReaderStore.getState().currentPage) return;
-    const connection = (navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
-    if (document.hidden || navigator.onLine === false || connection?.saveData || connection?.effectiveType?.includes('2g')) return;
-    prefetchTriggeredRef.current = true;
-    void queryClient.prefetchQuery(libraryChapterOptions(libraryOwner, nextChapter.id));
-  }, [libraryOwner, nextChapter, imageLoadingMode, privatePage, totalPages, queryClient, currentChapterId, store.mode]);
-
-  useEffect(() => {
-    if (isPrivate || imageLoadingMode === 'standard') return;
+    if (imageLoadingMode === 'standard' || document.hidden || navigator.onLine === false) return;
     if (prefetchTriggeredRef.current || !nextChapter || totalPages === 0) return;
-
-    const pagesFromEnd = imageLoadingMode === 'aggressive' ? 5 : 3;
-    const threshold = Math.max(1, totalPages - pagesFromEnd);
-    if (visiblePage < threshold) return;
+    const pagesFromEnd = isPrivate ? 2 : imageLoadingMode === 'aggressive' ? 5 : 3;
+    if (readingPage < Math.max(1, totalPages - pagesFromEnd) || readingPage >= totalPages) return;
+    if (store.mode === 'horizontal' && readingPage !== useReaderStore.getState().currentPage) return;
+    if (isPrivate) {
+      // Only the private manifest. Images and history start on navigation.
+      const connection = (navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
+      if (!libraryOwner || connection?.saveData || connection?.effectiveType?.includes('2g')) return;
+      prefetchTriggeredRef.current = true;
+      void queryClient.prefetchQuery(libraryChapterOptions(libraryOwner, nextChapter.id));
+      return;
+    }
 
     prefetchTriggeredRef.current = true;
     const nextChapterId = normalizeMangaDexId(nextChapter.id) || nextChapter.id;
@@ -767,7 +762,7 @@ const ChapterReader = ({ library }: { library?: LibraryReaderData } = {}) => {
         image.fetchPriority = 'low';image.referrerPolicy = 'no-referrer';image.src = url;
       }
     });
-  }, [isPrivate, visiblePage, totalPages, nextChapter, queryClient, imageLoadingMode, currentChapterId]);
+  }, [isPrivate, libraryOwner, readingPage, store.mode, totalPages, nextChapter, queryClient, imageLoadingMode, currentChapterId]);
 
   useEffect(() => () => releaseCommentAnchor.current?.(), [currentChapterId, store.mode]);
 
@@ -882,6 +877,7 @@ const ChapterReader = ({ library }: { library?: LibraryReaderData } = {}) => {
 
   const navigateChapter = (ch: ReaderChapter) => {
     if (library) return library.navigate(ch.id);
+    void queryClient.prefetchQuery(chapterQueryOptions(ch.id));
     navigate(`/chapter/${ch.id}`, {
       state: {
         mangaId: mangaDetailId,
