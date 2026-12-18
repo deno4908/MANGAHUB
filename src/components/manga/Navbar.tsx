@@ -43,7 +43,9 @@ const Navbar = ({ maintenanceMode = false }: NavbarProps) => {
   const location = useLocation();
   const navigate = useNavigate();
   const { isLoggedIn, user, logout } = useUserStore();
-  const { notifications, markNotificationRead, markAllNotificationsRead } = useLibraryNotifications();
+  const { notifications, markNotificationRead, markAllNotificationsRead } = useLibraryNotifications(
+    !showNotifications && (location.pathname === '/' || location.pathname === '/manga')
+  );
   const showMature = useSettingsStore(s => s.settings.privacy.showMatureContent);
   const libraryOwner = useLibraryOwner();
   const searchClient = useQueryClient();

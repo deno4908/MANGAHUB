@@ -9,9 +9,10 @@ from urllib.parse import parse_qsl, unquote, urljoin, urlsplit
 from bs4 import BeautifulSoup
 
 try:
-    import lxml  # noqa: F401
+    from lxml import etree, html as native_html
     HTML_PARSER = "lxml"
 except ImportError:
+    native_html = None
     HTML_PARSER = "html.parser"
 
 ORIGIN = "https://damconuong.cafe"
@@ -79,11 +80,15 @@ def page_url(link, base=ORIGIN + "/"):
 def extract_genre_directory(html, base=ORIGIN + "/"):
     """Extract all public /the-loai/<slug> genre entries from any site page HTML."""
     soup = html if isinstance(html, BeautifulSoup) else BeautifulSoup(html, HTML_PARSER)
+    return _directory_links(((a["href"], a) for a in soup.find_all("a", href=True)), base)
+
+
+def _directory_links(links, base):
     found = {}
-    for a in soup.find_all("a", href=True):
-        if "/the-loai/" not in a["href"]:
+    for href, a in links:
+        if "/the-loai/" not in href:
             continue
-        target = page_url(a.get("href"), base)
+        target = page_url(href, base)
         if not target or "?" in target:
             continue
         m = GENRE.fullmatch(urlsplit(target).path)
@@ -113,7 +118,7 @@ def media(link, base):
 
 
 def image(node, base):
-    if not node:
+    if node is None:
         return None
     for key in ("data-original", "data-src", "data-lazy-src", "src"):
         link = media(node.get(key), base)
@@ -123,6 +128,8 @@ def image(node, base):
 
 
 def label(node):
+    if native_html and isinstance(node, native_html.HtmlElement):
+        return " ".join(text.strip() for text in node.itertext() if text.strip())
     return " ".join(node.stripped_strings) if node else ""
 
 
@@ -145,7 +152,7 @@ def _query_page_num(url):
     return int(val) if val and val.isdigit() else 1
 
 
-def _extract_pagination(soup, current_url):
+def _extract_pagination(links, current_url):
     """Extract next_page and total_pages before <nav> elements are stripped."""
     current_parts = urlsplit(current_url)
     current_path = current_parts.path.rstrip("/") or "/"
@@ -154,14 +161,8 @@ def _extract_pagination(soup, current_url):
     next_page = None
     max_page = current_page
 
-    # Identify pagination containers once instead of traversing the ancestor
-    # chain for every menu and genre link. Preserve document order.
-    nav_links = {id(a) for nav in soup.find_all("nav", attrs={"aria-label": PAGINATION_LABEL})
-                 for a in nav.find_all("a", href=True)}
-    for a in soup.find_all("a", href=True):
-        if id(a) not in nav_links and "page=" not in a["href"] and "next" not in (a.get("rel") or []):
-            continue
-        target = page_url(a.get("href"), current_url)
+    for href, rels, a in links:
+        target = page_url(href, current_url)
         if not target or target == current_url:
             continue
         t_parts = urlsplit(target)
@@ -171,8 +172,7 @@ def _extract_pagination(soup, current_url):
         t_page = _query_page_num(target)
         if t_page > max_page:
             max_page = t_page
-        text = a.get_text(" ", strip=True)
-        rels = a.get("rel") or []
+        text = label(a)
         if t_page == current_page + 1:
             next_page = target
         elif not next_page and ("next" in rels or text in ("Tiếp", "Trang sau", "›", "»")):
@@ -252,23 +252,26 @@ def _extract_chapter_title(root, soup):
     return ""
 
 
+def _section(heading):
+    if native_html and isinstance(heading, native_html.HtmlElement):
+        return next(heading.iterancestors("section"), None)
+    return heading.find_parent("section")
+
+
 def latest_section(root):
-    for heading in root.select("h1,h2,h3,h4"):
+    native = native_html and isinstance(root, native_html.HtmlElement)
+    for heading in (root.iter("h1", "h2", "h3", "h4") if native else root.select("h1,h2,h3,h4")):
         name = unicodedata.normalize("NFC", label(heading)).casefold()
         if not re.search(r"\bmới cập nhật\b|\bvừa cập nhật\b", name):
             continue
-        block = heading.find_parent("section")
-        if block and block.select_one('a[href*="/truyen/"]'):
+        block = _section(heading)
+        if block is not None and (block.xpath('.//a[contains(@href,"/truyen/")]') if native
+                                  else block.select_one('a[href*="/truyen/"]')):
             return block
     return None
 
 
-def parse(html, url, *, latest=False, genre_directory=None):
-    # LATEST can only be supplied by the offline HTML importer. page_url()
-    # and the HTTP client reject all /tim-kiem routes.
-    url = LATEST if url in (LATEST, LATEST[len(ORIGIN):]) else page_url(url)
-    if not url:
-        raise ValueError("Unsupported source URL")
+def _soup_root(html, url, kind, genre_directory):
     soup = BeautifulSoup(html, HTML_PARSER)
     # Inspect the original tree before removing navigation and forms.
     discard = []
@@ -283,13 +286,15 @@ def parse(html, url, *, latest=False, genre_directory=None):
     if restricted and not soup.select_one("main h1, img.cover"):
         raise ValueError("Restricted page or challenge")
 
-    match = BOOK.fullmatch(urlsplit(url).path)
-    genre_match = GENRE.fullmatch(urlsplit(url).path) if not match else None
-    kind = "listing" if not match else ("chapter" if match[2] else "detail")
-
     # Capture structured data & pagination BEFORE stripping <script> and <nav>
     ld_info = _extract_book_jsonld(soup) if kind == "detail" else {}
-    nav_next_page, total_pages = _extract_pagination(soup, url) if kind == "listing" else (None, None)
+    nav_next_page = total_pages = None
+    if kind == "listing":
+        nav = {id(a) for block in soup.find_all("nav", attrs={"aria-label": PAGINATION_LABEL})
+               for a in block.find_all("a", href=True)}
+        nav_next_page, total_pages = _extract_pagination(
+            ((a["href"], a.get("rel") or [], a) for a in soup.find_all("a", href=True)
+             if id(a) in nav or "page=" in a["href"] or "next" in (a.get("rel") or [])), url)
     if kind == "listing" and genre_directory is not None:
         # The directory lives in the navigation removed below. Reuse this
         # tree instead of parsing the same response a second time.
@@ -298,6 +303,47 @@ def parse(html, url, *, latest=False, genre_directory=None):
     for node in discard:
         node.decompose()
     root = soup.find("main") or soup
+    return soup, root, ld_info, nav_next_page, total_pages
+
+
+def _listing_root(html, url, genre_directory):
+    """Use one native tree for discovery, pagination and card data."""
+    try:
+        doc = native_html.document_fromstring(html, parser=native_html.HTMLParser(no_network=True))
+    except etree.LxmlError as exc:
+        raise ValueError("Invalid listing") from exc
+    if doc.xpath('//*[@id="challenge-form" or @id="cf-challenge-running"]') or any(
+        node.get("type", "").lower() == "password" for node in doc.xpath("//input[@required]")
+    ):
+        if not doc.xpath('//main//h1 | //img[contains(concat(" ",normalize-space(@class)," ")," cover ")]'):
+            raise ValueError("Restricted page or challenge")
+    anchors = doc.xpath("//a[@href]")
+    nav = {a for block in doc.iter("nav") if PAGINATION_LABEL.search(block.get("aria-label", ""))
+           for a in block.iter("a")}
+    pagination = _extract_pagination(
+        ((a.get("href"), a.get("rel", "").split(), a) for a in anchors
+         if a in nav or "page=" in a.get("href") or "next" in a.get("rel", "").split()), url)
+    if genre_directory is not None:
+        genre_directory.extend(_directory_links(((a.get("href"), a) for a in anchors), url))
+    for node in list(doc.iter(*REMOVED_TAGS)):
+        node.drop_tree()
+    return next(doc.iter("main"), doc), pagination
+
+
+def parse(html, url, *, latest=False, genre_directory=None):
+    # LATEST can only be supplied by the offline HTML importer. page_url()
+    # and the HTTP client reject all /tim-kiem routes.
+    url = LATEST if url in (LATEST, LATEST[len(ORIGIN):]) else page_url(url)
+    if not url:
+        raise ValueError("Unsupported source URL")
+    match = BOOK.fullmatch(urlsplit(url).path)
+    genre_match = GENRE.fullmatch(urlsplit(url).path) if not match else None
+    kind = "listing" if not match else ("chapter" if match[2] else "detail")
+    native = kind == "listing" and native_html is not None
+    if native:
+        root, (nav_next_page, total_pages) = _listing_root(html, url, genre_directory)
+    else:
+        soup, root, ld_info, nav_next_page, total_pages = _soup_root(html, url, kind, genre_directory)
     extra_sections = {}
     data = {"source": "damconuong", "adult": True, "kind": kind, "url": url}
     if kind == "listing":
@@ -305,11 +351,11 @@ def parse(html, url, *, latest=False, genre_directory=None):
         if latest and url != LATEST and recent is None:
             raise ValueError("No verified latest section; refusing to substitute featured comics")
         if latest and recent is not None:
-            for heading in root.select("h2"):
+            for heading in (root.iter("h2") if native else root.select("h2")):
                 name = unicodedata.normalize("NFC", label(heading)).casefold()
                 group = {"truyện nhà làm": "house", "truyện hot ngày": "hot"}.get(name)
-                block = heading.find_parent("section")
-                if group and block and block is not recent:
+                block = _section(heading)
+                if group and block is not None and block is not recent:
                     extra_sections[group] = block
             root = recent
         if genre_match:
@@ -393,9 +439,10 @@ def parse(html, url, *, latest=False, genre_directory=None):
     groups = {}
     if kind == "listing":
         for group, card in ((key, node) for key, part in [("latest", root), *extra_sections.items()]
-                            for node in part.find_all(class_="manga-vertical")):
-            a_book = card.find("a", href=re.compile("/truyen/"))
-            if not a_book:
+                            for node in (part.find_class("manga-vertical") if native else part.find_all(class_="manga-vertical"))):
+            a_book = (next((a for a in card.iter("a") if "/truyen/" in a.get("href", "")), None)
+                      if native else card.find("a", href=re.compile("/truyen/")))
+            if a_book is None:
                 continue
             t = page_url(a_book.get("href"), url)
             if not t:
@@ -407,8 +454,8 @@ def parse(html, url, *, latest=False, genre_directory=None):
             groups.setdefault(slug, set()).add(group)
             # Only attributes of this card belong to the book. The navigation
             # and the genre directory elsewhere on the page are unrelated.
-            for link in card.find_all("a", href=re.compile(r"/(?:the-loai|tag)/")):
-                href = link["href"].removeprefix(ORIGIN)
+            for link in (card.iter("a") if native else card.find_all("a", href=True)):
+                href = link.get("href", "").removeprefix(ORIGIN)
                 if not re.fullmatch(r"/(?:the-loai|tag)/[^/?#]+/?", href):
                     continue
                 text = label(link)
@@ -418,17 +465,26 @@ def parse(html, url, *, latest=False, genre_directory=None):
                     if text not in values:
                         values.append(text)
             # The relative updated time span sits next to h4 inside the card footer
-            time_node = card.select_one(".p-3 span.whitespace-nowrap, .p-3 .text-gray-400 span")
-            if time_node:
+            if native:
+                timestamps = card.xpath(
+                    './/*[contains(concat(" ",normalize-space(@class)," ")," p-3 ")]'
+                    '//span[contains(concat(" ",normalize-space(@class)," ")," whitespace-nowrap ")]'
+                    ' | .//*[contains(concat(" ",normalize-space(@class)," ")," p-3 ")]'
+                    '//*[contains(concat(" ",normalize-space(@class)," ")," text-gray-400 ")]//span')
+                time_node = timestamps[0] if timestamps else None
+            else:
+                time_node = card.select_one(".p-3 span.whitespace-nowrap, .p-3 .text-gray-400 span")
+            if time_node is not None:
                 card_updated.setdefault(slug, label(time_node))
 
     if not use_structured_chapters:
-        for a in chain.from_iterable(part.find_all("a", href=True) for part in (root, *extra_sections.values())):
-            target = page_url(a["href"], url)
+        for a in chain.from_iterable(part.xpath(".//a[@href]") if native else part.find_all("a", href=True)
+                                     for part in (root, *extra_sections.values())):
+            target = page_url(a.get("href"), url)
             if not target or target == url:
                 continue
             part = BOOK.fullmatch(urlsplit(target).path)
-            name = a.get_text(" ", strip=True) or a.get("title", "").strip()
+            name = label(a) or a.get("title", "").strip()
             if not part:
                 if not next_page and ("next" in (a.get("rel") or []) or name in ("Tiếp", "Trang sau", "›", "»")):
                     next_page = target
@@ -461,11 +517,12 @@ def parse(html, url, *, latest=False, genre_directory=None):
                 candidate = {"name": name or chapter, "number": chapter_number(name, target), "url": target}
                 book["latest_chapter"] = prefer_chapter(book["latest_chapter"], candidate)
             else:
-                img = a.find("img")
-                if img:
+                img = a.find(".//img") if native else a.find("img")
+                if img is not None:
                     book["cover_url"] = book["cover_url"] or image(img, url)
                     book["title"] = book["title"] or img.get("alt", "").strip()
-                if name and (not book["title"] or a.find_parent(["h2", "h3", "h4"]) or not img):
+                heading = (next(a.iterancestors("h2", "h3", "h4"), None) if native else a.find_parent(["h2", "h3", "h4"]))
+                if name and (not book["title"] or heading is not None or img is None):
                     book["title"] = name
 
     if kind == "listing":
@@ -490,7 +547,7 @@ def parse(html, url, *, latest=False, genre_directory=None):
         # Read the source's result count only on the first directory page.
         # A missing or inconsistent label falls back to the existing tail lookup.
         if (genre_match or urlsplit(url).path == "/danh-sach") and _query_page_num(url) == 1:
-            for paragraph in root.find_all("p"):
+            for paragraph in (root.iter("p") if native else root.find_all("p")):
                 count = re.fullmatch(r"Tìm thấy ([0-9]{1,9}|[0-9]{1,3}(?:\.[0-9]{3}){1,2}) truyện",
                                      label(paragraph), re.IGNORECASE)
                 if count:

@@ -362,6 +362,60 @@ def test_directory_reads_validated_total_without_waiting_for_tail(monkeypatch):
     load.assert_awaited_once_with("/danh-sach")
 
 
+def test_native_home_preserves_groups_chapters_and_directory(monkeypatch):
+    parser = live.parser()
+    html = """<nav><a href="/the-loai/action">Action</a></nav>
+      <main><section><h2>Truyện Hot Ngày</h2><div class="manga-vertical">
+      <a href="/truyen/shared">Shared</a><a href="/truyen/extra">Extra</a></div></section>
+      <section><h2>Mới cập nhật</h2><article class="manga-vertical">
+      <a href="/truyen/shared"><img alt="Cover" data-src="https://example.org/a.jpg"></a>
+      <h3><a href="/truyen/shared">Shared</a></h3><a href="/tag/team">Team</a>
+      <a href="/truyen/shared/chap-2">Chap 2</a><a href="/truyen/shared/chap-1">Chap 1</a>
+      <div class="p-3"><span class="whitespace-nowrap">5 phút trước</span></div>
+      </article></section><aside><a href="/truyen/ignore">Ignore</a></aside></main>"""
+    def parse():
+        directory = []
+        return parser.parse(html, parser.ORIGIN + "/", latest=True, genre_directory=directory), directory
+    result, genres = parse()
+    assert result["items"][0]["latest_chapter"]["number"] == "2"
+    assert result["items"][0]["updated_label"] == "5 phút trước"
+    assert result["items"][0]["card_tags"] == ["Team"]
+    assert genres[0]["slug"] == "action"
+    monkeypatch.setattr(parser, "native_html", None)
+    assert parse() == (result, genres)
+
+
+@pytest.mark.parametrize("body", ["", '<form id="challenge-form"><a href="/truyen/test">Test</a></form>',
+                                  '<main><h2>Truyện Hot Ngày</h2><a href="/truyen/test">Test</a></main>'])
+def test_bad_home_never_becomes_a_latest_feed(body):
+    parser = live.parser()
+    with pytest.raises(ValueError):
+        parser.parse(body, parser.ORIGIN + "/", latest=True)
+
+
+def test_mixed_latest_starts_once_before_public_preparation_finishes(monkeypatch):
+    async def run():
+        started, ready = asyncio.Event(), asyncio.Event()
+        async def load(path):
+            started.set()
+            await ready.wait()
+            return {"items": [{"slug": "one", "title": "One"}], "observed": 1}
+        read = AsyncMock(side_effect=load)
+        monkeypatch.setattr(live, "load", read)
+        monkeypatch.setattr(live, "_cache", {})
+        opts = dict(page=1, limit=1, sort="latest", keyword="", genres=[], min_rating=0, year=None, status="")
+        store = MagicMock()
+        store.page.return_value = dict(page=1, items=[], total=0, snapshot="current")
+        async with live.Combined(opts, defer=True) as combined:
+            await asyncio.wait_for(started.wait(), 1)
+            store.page.assert_not_called()
+            ready.set()
+            result = await combined.mixed_page(store, opts)
+            assert result["items"][0]["id"] == "dcn-one"
+            read.assert_awaited_once_with("/")
+    asyncio.run(run())
+
+
 def test_concurrent_listing_requests_reuse_recent_data_and_refresh_once(monkeypatch):
     import time
     from collections import OrderedDict

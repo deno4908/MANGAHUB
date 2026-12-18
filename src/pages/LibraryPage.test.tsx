@@ -253,6 +253,25 @@ it('batches visible card tags and leaves public lookups untouched', async () => 
   } finally { vi.unstubAllGlobals(); }
 });
 
+it('leaves the first source slots free on Home unless the notification menu opens', async () => {
+  vi.useFakeTimers();
+  try {
+    viewer('admin');
+    const checks = vi.spyOn(mangaApi, 'libraryUpdates').mockResolvedValue([]);
+    function Bell({ defer }: { defer: boolean }) {
+      useLibraryNotifications(defer);
+      return null;
+    }
+    const view = render(<QueryClientProvider client={client}><Bell defer /></QueryClientProvider>);
+    await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+    expect(checks).not.toHaveBeenCalled();
+    view.rerender(<QueryClientProvider client={client}><Bell defer={false} /></QueryClientProvider>);
+    expect(checks).toHaveBeenCalledTimes(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1200); });
+    expect(checks).toHaveBeenCalledTimes(1);
+  } finally { vi.useRealTimers(); }
+});
+
 it('isolates private chapter alerts and their read receipts', async () => {
   const updates = vi.spyOn(mangaApi, 'libraryUpdates').mockResolvedValue([{
     type:'new_chapter', id:'dcn:demo', title:'Private alert', message:'Sample', read:false,

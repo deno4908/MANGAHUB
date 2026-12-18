@@ -1,5 +1,5 @@
 import { toast } from 'sonner';
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { queryOptions, useMutation, useMutationState, useQueryClient, useQuery } from '@tanstack/react-query';
 import { useUserStore } from '@/store/userStore';
 import { useSettingsStore } from '@/store/settingsStore';
@@ -186,7 +186,7 @@ export function useLibraryPreview(keyword = '', enabled = true) {
       const payload = await mangaApi.libraryPreview(keyword, signal);
       return payload.data.items.map(adaptMangaItem);
     },
-    enabled: Boolean(owner && enabled), staleTime: 60_000, gcTime: 120_000, retry: false,
+    enabled: Boolean(owner && enabled), staleTime: 60_000, gcTime: keyword ? 120_000 : 15 * 60_000, retry: false,
     refetchOnWindowFocus: true, refetchInterval: owner && enabled && !keyword ? 60_000 : false,
   });
   return owner && enabled ? result.data : undefined;
@@ -256,16 +256,26 @@ export function useLibraryList(kind: 'follow' | 'bookmark') {
   return { items, remove, loading: query.isLoading };
 }
 
-export function useLibraryNotifications() {
+export function useLibraryNotifications(deferInitialCheck = false) {
   const owner = useLibraryOwner();
   const active = useSettingsStore(s => s.settings.notifications.newChapter);
   const client = useQueryClient();
   const store = useUserStore();
   const key = ['private-library', owner, 'updates'];
   const enabled = Boolean(owner && active);
+  // Checking followed series can start three source lookups. Give Home and
+  // Browse the first source slots, unless the user opens notifications.
+  const [readyOwner, setReadyOwner] = useState('');
+  const waiting = enabled && deferInitialCheck && readyOwner !== owner;
+  useEffect(() => {
+    if (!enabled) { setReadyOwner(''); return; }
+    if (!waiting) { setReadyOwner(owner); return; }
+    const timer = setTimeout(() => setReadyOwner(owner), 1000);
+    return () => clearTimeout(timer);
+  }, [enabled, owner, waiting]);
   const updates = useQuery({
     queryKey: key, queryFn: ({ signal }) => mangaApi.libraryUpdates(signal),
-    enabled, staleTime: 60_000, refetchInterval: enabled ? 60_000 : false, retry: false,
+    enabled: enabled && !waiting, staleTime: 60_000, refetchInterval: enabled ? 60_000 : false, retry: false,
   });
   const edit = useMutation({
     scope: { id: 'library-alerts-' + owner },

@@ -46,6 +46,24 @@ it('warms the first All page during the first idle window after Home is ready', 
   expect(mangaApi.getMixedBrowse).toHaveBeenCalledTimes(1);
 });
 
+it('keeps the first admin All request across a lazy route transition with Home ratings pending', async () => {
+  void client.fetchQuery({ queryKey: ['rating', 'batch', 'home', 'owner'], queryFn: () => new Promise(() => {}) });
+  let finish!: () => void;
+  vi.mocked(mangaApi.getMixedBrowse).mockImplementationOnce(() => new Promise(resolve => {
+    finish = () => resolve({ data: { items: [], params: { pagination: {
+      currentPage: 1, totalItemsPerPage: 24, totalItems: 0,
+    } } } });
+  }));
+  const home = renderHook(() => useMixedBrowsePrefetch(true, mixedFilters(), true, [1, 2], 'owner', false, true), { wrapper });
+  await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+  expect(mangaApi.getMixedBrowse).toHaveBeenCalledTimes(1);
+  home.unmount();
+  const page = client.fetchQuery(mixedBrowseOptions(client, mixedFilters(), true, 1, 'owner'));
+  finish();
+  await page;
+  expect(mangaApi.getMixedBrowse).toHaveBeenCalledTimes(1);
+});
+
 it('allows the all tab ranking to warm while private tags are streaming', async () => {
   void client.fetchQuery({ queryKey: ['private-library', 'owner', 'card', 'test'], queryFn: () => new Promise(() => {}) });
   renderHook(() => useMixedBrowsePrefetch(true, mixedFilters(), true, [1], 'owner'), { wrapper });
