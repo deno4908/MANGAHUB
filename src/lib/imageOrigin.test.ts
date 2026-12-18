@@ -4,6 +4,13 @@ import { imageOriginRoute, rememberImageOrigin } from './imageOrigin';
 const url = 'https://api.mangahub.art/api/images/img?url=https%3A%2F%2Fuploads.mangadex.org%2Fpage.jpg';
 const backup = url.replace('api.mangahub.art', 'standby.mangahub.art');
 const image = () => new Response('bytes', { headers: { 'Content-Type': 'image/jpeg' } });
+const page = 'https://api.mangahub.art/api/manga/truyenqq/image/book-123/2/1';
+const standbyPage = page.replace('api.mangahub.art', 'standby.mangahub.art');
+function stalled(_url: string, options: RequestInit) {
+  return new Promise<Response>((_, reject) => {
+    options.signal!.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')));
+  });
+}
 afterEach(() => { rememberImageOrigin(false);vi.unstubAllGlobals();vi.useRealTimers(); });
 it('healthy reading uses one original request and preserves image bytes and headers', async () => {
   const send=vi.fn().mockResolvedValue(image());vi.stubGlobal('fetch',send);
@@ -125,4 +132,113 @@ it('keeps the total image deadline even when bytes continue arriving', async () 
   const pending = expect(fetchWithTimeout(url, {}, 25_000)).rejects.toMatchObject({name:'AbortError'});
   await vi.advanceTimersByTimeAsync(25_000);await pending;
   expect(send).toHaveBeenCalledTimes(1);
+});
+
+it('tries one early QQ recovery across simultaneous stalls and follows only after success', async () => {
+  vi.useFakeTimers();
+  rememberImageOrigin(false);
+  let finish!: (value: Response) => void;
+  const send = vi.fn().mockImplementationOnce(stalled).mockImplementationOnce(stalled)
+    .mockImplementationOnce(() => new Promise<Response>(resolve => { finish = resolve; }))
+    .mockImplementation(async () => image());
+  vi.stubGlobal('fetch', send);
+  const first = fetchWithTimeout(page, { priority: 'high' });
+  const second = fetchWithTimeout(page + '2', {});
+  await vi.advanceTimersByTimeAsync(2_999);
+  expect(send).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(1_001);
+  expect(send.mock.calls.map(call => call[0])).toEqual([page, page + '2', standbyPage]);
+  expect(send.mock.calls[0][1].signal.aborted).toBe(true);
+  expect(send.mock.calls[1][1].signal.aborted).toBe(false);
+  finish(image());
+  expect(await (await first).text()).toBe('bytes');
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(await (await second).text()).toBe('bytes');
+  expect(send.mock.calls.map(call => call[0])).toEqual([page, page + '2', standbyPage, standbyPage + '2']);
+  // Flush the storage event queued by the final successful route change.
+  await vi.advanceTimersByTimeAsync(1);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it('keeps a slow QQ body on the same host even across reconnects', async () => {
+  vi.useFakeTimers();
+  const tab = Object.assign(new EventTarget(), { location: new URL('https://mangahub.art') });
+  vi.stubGlobal('window', tab);
+  const send = vi.fn(async () => new Response(new ReadableStream({
+    start(stream) {
+      setTimeout(() => { stream.enqueue(new Uint8Array([42])); stream.close(); }, 5_500);
+    },
+  }), { headers: { 'Content-Type': 'image/jpeg' } }));
+  vi.stubGlobal('fetch', send);
+  const pending = fetchWithTimeout(page, {});
+  await vi.advanceTimersByTimeAsync(2_000);
+  tab.dispatchEvent(new Event('online'));
+  await vi.advanceTimersByTimeAsync(3_500);
+  expect(await (await pending).text()).toBe('*');
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(vi.mocked(fetch).mock.calls[0][1]?.signal?.aborted).toBe(false);
+});
+
+it('recovers once on reconnect, keeps the working route on reload, then expires it', async () => {
+  vi.useFakeTimers();
+  const storage = new Map<string, string>();
+  const tab = Object.assign(new EventTarget(), {
+    location: new URL(standbyPage),
+    sessionStorage: { getItem: storage.get.bind(storage), setItem: storage.set.bind(storage), removeItem: storage.delete.bind(storage) },
+  });
+  vi.stubGlobal('window', tab);
+  rememberImageOrigin(true);
+  const send = vi.fn().mockImplementationOnce(stalled).mockResolvedValueOnce(image());
+  vi.stubGlobal('fetch', send);
+  const pending = fetchWithTimeout(page, {});
+  await vi.advanceTimersByTimeAsync(1_200);
+  tab.dispatchEvent(new Event('online'));
+  expect(await (await pending).text()).toBe('bytes');
+  expect(send.mock.calls.map(call => call[0])).toEqual([standbyPage, page]);
+  expect([...storage.values()]).toEqual([String(Date.now() + 60_000)]);
+  vi.resetModules();
+  const reloaded = await import('./imageOrigin');
+  expect(reloaded.imageOriginRoute(page)?.preferBackup).toBe(false);
+  await vi.advanceTimersByTimeAsync(60_001);
+  expect(reloaded.imageOriginRoute(page)?.preferBackup).toBe(true);
+});
+
+it.each([{ saveData: true }, { effectiveType: 'slow-2g' }])('keeps the normal deadline on constrained networks', async connection => {
+  vi.useFakeTimers();
+  vi.stubGlobal('navigator', { connection });
+  const send = vi.fn().mockImplementationOnce(stalled).mockResolvedValueOnce(image());
+  vi.stubGlobal('fetch', send);
+  const pending = fetchWithTimeout(page, {});
+  await vi.advanceTimersByTimeAsync(5_999);
+  expect(send).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(await (await pending).text()).toBe('bytes');
+  expect(send).toHaveBeenCalledTimes(2);
+});
+
+it('reacts to Wi-Fi to cellular without an online event and ignores bandwidth changes', async () => {
+  vi.useFakeTimers();
+  rememberImageOrigin(false);
+  const connection = Object.assign(new EventTarget(), { type: 'wifi', effectiveType: '4g' });
+  vi.stubGlobal('navigator', { connection });
+  const send = vi.fn().mockImplementationOnce(stalled).mockResolvedValueOnce(image());
+  vi.stubGlobal('fetch', send);
+  const pending = fetchWithTimeout(page, {});
+  await vi.advanceTimersByTimeAsync(1_200);
+  connection.effectiveType = '3g';
+  connection.dispatchEvent(new Event('change'));
+  expect(send.mock.calls[0][1].signal.aborted).toBe(false);
+  connection.type = 'cellular';
+  connection.dispatchEvent(new Event('change'));
+  expect(await (await pending).text()).toBe('bytes');
+  expect(send.mock.calls.map(call => call[0])).toEqual([page, standbyPage]);
+});
+
+it('does not remember empty alternate responses as a working image connection', async () => {
+  rememberImageOrigin(false);
+  const send = vi.fn().mockResolvedValueOnce(new Response('down', { status: 502 }))
+    .mockResolvedValueOnce(new Response('', { headers: { 'Content-Type': 'image/jpeg' } }));
+  vi.stubGlobal('fetch', send);
+  expect((await fetchWithTimeout(page, {})).status).toBe(502);
+  expect(imageOriginRoute(page)?.preferBackup).toBe(false);
 });
