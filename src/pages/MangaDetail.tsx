@@ -1,7 +1,7 @@
 import { useParams, Link, useNavigate, useLocation } from 'react-router-dom';
 import { useMangaDetail, useIsBookmarked, useIsFollowing, useToggleBookmark, useToggleFollow, useMangaReadingHistory, useRateManga } from '@/hooks/useApi';
 import { resolveResumeChapter } from '@/lib/readingHistory';
-import { chapterQueryOptions } from '@/lib/chapterQuery';
+import { prepareReader } from '@/lib/chapterQuery';
 import { MANGADEX_FAST_CHAPTER_LIMIT } from '@/lib/mangaDetailQuery';
 import { useUserStore } from '@/store/userStore';
 import { useSettingsStore } from '@/store/settingsStore';
@@ -349,7 +349,7 @@ const MangaDetail = () => {
   const startChapterLoad = (id: string) => {
     if (!id) return;
     void import('./ChapterReader').catch(() => {});
-    void qc.prefetchQuery(chapterQueryOptions(id));
+    void prepareReader(qc, id);
   };
   const rateManga = useRateManga();
   const realRating = ratingData?.average || manga?.rating || 0;

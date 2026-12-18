@@ -84,7 +84,7 @@ const ReaderImage = memo(({ src, alt, index, imageFit, pageGap, onVisible, prior
   useEffect(() => {
     if (!inView || error || waiting || !managed) return;
     let disposed = false;
-    // The observer already limits this to the next 1000px. Set the network
+    // The observer already limits this to the lookahead window. Set the network
     // hint before dispatch, since promotion cannot reprioritize a sent fetch.
     const connection = (navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
     const constrained = document.hidden || connection?.saveData || connection?.effectiveType?.endsWith('2g');

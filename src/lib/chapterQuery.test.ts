@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { QueryClient } from '@tanstack/react-query';
-import { chapterQueryOptions } from './chapterQuery';
+import { chapterQueryOptions, prepareReader } from './chapterQuery';
+import * as cache from './coverCache';
 import { mangaApi, uploadApi } from './api';
 import { loadMangaDexChapterPages } from './mangaDexImages';
 
@@ -8,7 +9,21 @@ vi.mock('./api', () => ({ mangaApi: { getChapter: vi.fn() }, uploadApi: { getUpl
 vi.mock('./mangaDexImages', () => ({ loadMangaDexChapterPages: vi.fn() }));
 const id = 'qq--reader-book-123--2';
 const valid = { data: { item: { chapter_image: [{ image_file: '/api/manga/truyenqq/image/reader-book-123/2/1' }] } } };
-afterEach(() => { vi.resetAllMocks(); vi.useRealTimers(); });
+afterEach(() => { vi.restoreAllMocks(); vi.resetAllMocks(); vi.useRealTimers(); });
+
+it('starts only the first two images before the reader mounts and shares the manifest', async () => {
+  const client = new QueryClient();
+  const warm = vi.spyOn(cache, 'warmReaderImages').mockReturnValue(() => {});
+  const mdx = '5272da37-6c69-4ecc-a1e0-d25db7b3e80f';
+  const pages = ['one', 'two', 'three', 'four'];
+  vi.mocked(loadMangaDexChapterPages).mockResolvedValue(pages);
+  try {
+    await prepareReader(client, mdx);
+    expect(warm).toHaveBeenCalledWith(['one', 'two'], 'near');
+    expect((await client.fetchQuery(chapterQueryOptions(mdx))).pages).toEqual(pages);
+    expect(loadMangaDexChapterPages).toHaveBeenCalledTimes(1);
+  } finally { client.clear(); }
+});
 
 it('does not cache an empty prefetch as a valid chapter and recovers without reloading the app', async () => {
   const client = new QueryClient();

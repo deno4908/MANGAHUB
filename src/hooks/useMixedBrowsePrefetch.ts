@@ -11,6 +11,25 @@ export function allowBrowsePrefetch() {
     && !connection?.saveData && !['slow-2g', '2g'].includes(connection?.effectiveType || '');
 }
 
+// Native CDN images use the same fetch mode and referrer policy as the card.
+// Only warm the leading row on the admin's own DCN tab, never on public Home.
+function warmLibraryRow(urls: string[]) {
+  const images: HTMLImageElement[] = [];
+  for (const src of new Set(urls)) {
+    if (!/^https:\/\/zs\.wtcdn\.xyz\/aprtw\/(?:dcn|images\/covers)\//.test(src)) continue;
+    const image = new Image();
+    image.referrerPolicy = 'no-referrer';
+    image.fetchPriority = 'low';
+    image.decoding = 'async';
+    image.src = src;
+    images.push(image);
+  }
+  return () => {
+    for (const image of images) if (!image.complete) image.removeAttribute('src');
+    images.length = 0;
+  };
+}
+
 export function useMixedBrowsePrefetch(enabled: boolean, filters: MixedBrowseFilters, mature: boolean, pages: number[], owner = '', onlyLibrary = false, fromHome = false) {
   const client = useQueryClient();
   const filterKey = JSON.stringify(filters);
@@ -42,10 +61,18 @@ export function useMixedBrowsePrefetch(enabled: boolean, filters: MixedBrowseFil
       const options = optionsFor(page);
       if (client.getQueryState(options.queryKey)?.fetchStatus !== 'fetching') owned.add(page);
       await client.prefetchQuery({ ...options, retry: false });
-      if (stopped || fromHome || onlyLibrary || !allowBrowsePrefetch() ||
+      if (stopped || fromHome || !allowBrowsePrefetch() ||
           page !== (intended || adjacent) || page === warmed) return;
       const data = client.getQueryData(options.queryKey);
       if (!data || data.currentPage !== page) return;
+      if (onlyLibrary) {
+        if (!owner || !mature) return;
+        warmed = page;
+        release?.();
+        release = warmLibraryRow(data.items.slice(0, small ? 2 : 4)
+          .filter(item => item.source === 'damconuong').map(item => item.cover));
+        return;
+      }
       const urls = data.items.slice(0, small ? 2 : 4)
         .filter(item => item.source !== 'damconuong' && item.source !== 'uploaded')
         .map(item => resolveCardCover(item).primary);
@@ -86,7 +113,12 @@ export function useMixedBrowsePrefetch(enabled: boolean, filters: MixedBrowseFil
         return !(owner && scope === 'private-library' && user === owner &&
           (kind === 'card' || kind === 'count' || kind === 'updates' || kind === 'preview'));
       } });
-      if (busy > 0) { timer = setTimeout(schedule, fromHome || adjacent > 1 ? 400 : 1500); return; }
+      // A single adjacent directory read can overlap unrelated activity
+      // (notifications, preferences, etc.). Do not delay it behind long polls.
+      if (busy > 0 && !(onlyLibrary && numbers[0] === adjacent)) {
+        timer = setTimeout(schedule, fromHome || adjacent > 1 ? 400 : 1500);
+        return;
+      }
       const page = numbers.shift()!;
       if (fromHome && page === 1) {
         void import('@/pages/MixedBrowseManga').catch(() => {});
@@ -103,7 +135,8 @@ export function useMixedBrowsePrefetch(enabled: boolean, filters: MixedBrowseFil
       else next();
     };
     if (numbers.length && !(owner && filters.search)) {
-      timer = setTimeout(schedule, fromHome || onlyLibrary ? 350 : adjacent > 1 ? 600 :
+      if (onlyLibrary) timer = setTimeout(next, 80);
+      else timer = setTimeout(schedule, fromHome ? 350 : adjacent > 1 ? 600 :
         owner && filters.sort === 'popular' ? 1200 : 3500);
     }
     const hidden = () => {

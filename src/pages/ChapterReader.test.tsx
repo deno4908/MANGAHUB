@@ -99,6 +99,28 @@ it('keeps a real QQ release linked to the canonical comic even on an old follow 
 const initialReader = useReaderStore.getState();
 afterEach(() => { cleanup(); client.clear(); useReaderStore.setState(initialReader); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
+it('releases distant preload jobs on a jump without restarting nearby downloads', async () => {
+  useReaderStore.setState({ mode: 'vertical', currentPage: 0 });
+  vi.stubGlobal('URL', class extends URL { static createObjectURL = vi.fn(); static revokeObjectURL = vi.fn(); });
+  const stops = new Map<string, ReturnType<typeof vi.fn>>();
+  const warm = vi.spyOn(imageCache, 'warmReaderImages').mockImplementation(([url]) => {
+    const stop = vi.fn();
+    stops.set(url, stop);
+    return stop;
+  });
+  const api = import.meta.env.VITE_API_URL || 'http://localhost:8000';
+  const pages = Array.from({ length: 30 }, (_, n) => api + '/api/manga/truyenqq/image/reader-comic-123/1/' + (n + 1));
+  chapter.result.data.pages = pages;
+  open(1);
+  await waitFor(() => expect(stops.has(pages[0])).toBe(true));
+  fireEvent.click(screen.getByTestId('reader-image-17'));
+  expect(stops.get(pages[0])).toHaveBeenCalledTimes(1);
+  expect(stops.has(pages[18])).toBe(true);
+  fireEvent.click(screen.getByTestId('reader-image-18'));
+  expect(stops.get(pages[18])).not.toHaveBeenCalled();
+  expect(warm.mock.calls.filter(([urls]) => urls.includes(pages[19]))).toHaveLength(1);
+});
+
 it.each(['vertical', 'webtoon'] as const)('anchors mobile %s comments across late image loads until the reader takes over', async mode => {
   vi.stubGlobal('innerWidth', 390);
   useReaderStore.setState({ mode, showControls:true });

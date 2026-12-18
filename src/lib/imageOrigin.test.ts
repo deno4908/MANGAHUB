@@ -134,6 +134,39 @@ it('keeps the total image deadline even when bytes continue arriving', async () 
   expect(send).toHaveBeenCalledTimes(1);
 });
 
+it('recovers one of two stalled foreground images early and does not start parallel probes', async () => {
+  vi.useFakeTimers();
+  rememberImageOrigin(false);
+  const send = vi.fn().mockImplementationOnce(stalled).mockImplementationOnce(stalled)
+    .mockImplementation(async () => image());
+  vi.stubGlobal('fetch', send);
+  const first = fetchWithTimeout(url, { priority: 'high' });
+  const second = fetchWithTimeout(page, { priority: 'high' });
+  await vi.advanceTimersByTimeAsync(1799);
+  expect(send).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(await (await first).text()).toBe('bytes');
+  expect(send.mock.calls.map(call => call[0])).toEqual([url, page, backup]);
+  await vi.advanceTimersByTimeAsync(1200);
+  expect(await (await second).text()).toBe('bytes');
+  expect(send.mock.calls.map(call => call[0])).toEqual([url, page, backup, standbyPage]);
+});
+
+it('does not abandon a single slow visible image when its neighbor has already started downloading', async () => {
+  vi.useFakeTimers();
+  const send = vi.fn().mockImplementationOnce(async () => {
+    await new Promise(resolve => setTimeout(resolve, 2200));
+    return image();
+  }).mockImplementation(async () => image());
+  vi.stubGlobal('fetch', send);
+  const first = fetchWithTimeout(url, { priority: 'high' });
+  await fetchWithTimeout(page, { priority: 'high' });
+  await vi.advanceTimersByTimeAsync(2200);
+  expect(await (await first).text()).toBe('bytes');
+  expect(send).toHaveBeenCalledTimes(2);
+  expect(send.mock.calls[0][1].signal.aborted).toBe(false);
+});
+
 it('shares the early recovery slot between visible MangaDex and QQ images', async () => {
   vi.useFakeTimers();
   rememberImageOrigin(false);

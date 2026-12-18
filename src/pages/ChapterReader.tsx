@@ -13,7 +13,7 @@ import ChapterLoadState from '@/components/reader/ChapterLoadState';
 import type { ReadingHistory } from '@/lib/readingHistory';
 import { adaptMangaDetail, getChapterPageFallback } from '@/lib/adapters';
 import { getMangaDetailPath, normalizeMangaDexId } from '@/lib/mangaLinks';
-import { chapterQueryOptions } from '@/lib/chapterQuery';
+import { chapterQueryOptions, prepareReader } from '@/lib/chapterQuery';
 import { getPreferredMangaDexImageUrl, isMangaDexImageUrl } from '@/lib/mangaDexImages';
 import { incrementMangaViewsInQueryCache, invalidateMangaRealtimeQueries } from '@/lib/querySync';
 import { retainCachedCover, canCacheReaderImage, warmReaderImages } from '@/lib/coverCache';
@@ -269,7 +269,7 @@ const ChapterReader = ({ library }: { library?: LibraryReaderData } = {}) => {
   const readerRef = useRef<HTMLDivElement>(null);
   const autoScrollTimer = useRef<number>();
   const preloadedRef = useRef<Set<string>>(new Set());
-  const privatePreloads = useRef<Set<() => void>>(new Set());
+  const privatePreloads = useRef(new Map<string, () => void>());
   const prefetchTriggeredRef = useRef(false);
 
   useEffect(() => {
@@ -669,73 +669,54 @@ const ChapterReader = ({ library }: { library?: LibraryReaderData } = {}) => {
   useEffect(() => () => {
     privatePreloads.current.forEach(release => release());
     privatePreloads.current.clear();
+    preloadedRef.current.clear();
   }, [currentChapterId]);
-  useEffect(() => {
-    if (!pages.length) return;
-    const mode = imageLoadingMode;
-
-    const preloadImageUrl = (url: string, priority: 'high' | 'low') => {
-      if (!url || preloadedRef.current.has(url)) return;
-      preloadedRef.current.add(url);
-      url = getPreferredMangaDexImageUrl(url);
-      if (canCacheReaderImage(url)) {
-        privatePreloads.current.add(warmReaderImages([url], priority === 'high' ? 'near' : 'prefetch'));
-        return;
-      }
-      const img = new Image();
-      if (isPrivate) img.referrerPolicy = 'no-referrer';
-      img.fetchPriority = priority;
-      img.src = url;
-    };
-
-    const preloadUrls = (urls: string[], highPriorityCount = 0) => {
-      urls.forEach((url, index) => {
-        preloadImageUrl(url, index < highPriorityCount ? 'high' : 'low');
-      });
-    };
-
-    const eagerCount = mode === 'standard' ? 2 : 3;
-
-    // Keep bandwidth focused on the current reading area instead of queueing
-    // the whole chapter and delaying images the user is actively viewing.
-    preloadUrls(pages.slice(0, eagerCount), eagerCount);
-  }, [pages, imageLoadingMode, isPrivate]);
 
   const readingPage = store.mode === 'horizontal' ? store.currentPage : visiblePage;
   // ─── Preload pages around the currently visible page ───
   useEffect(() => {
     if (!pages.length) return;
-    // The initial effect already queues the first 2-3 pages. Wait until the
-    // reader advances before expanding the preload window.
-    if (readingPage === 0) return;
     const mode = imageLoadingMode;
     const horizontal = store.mode === 'horizontal';
     const connection = (navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
-    if (horizontal && (connection?.saveData || connection?.effectiveType?.includes('2g') ||
-        document.hidden || navigator.onLine === false)) return;
-    const AHEAD = horizontal ? (mode === 'aggressive' ? 2 : 1)
-      : mode === 'aggressive' ? 5 : mode === 'standard' ? 2 : 3;
+    if (connection?.saveData || connection?.effectiveType?.includes('2g') ||
+        document.hidden || navigator.onLine === false) return;
+    // Keep one more page ready on fast links under the same four-slot cap.
+    // A long jump should not wait behind obsolete preloads from earlier pages.
+    const fast = mode === 'preload' && !isPrivate && navigator.hardwareConcurrency > 2 &&
+      (!connection?.effectiveType || connection.effectiveType === '4g');
+    const AHEAD = horizontal ? (mode === 'aggressive' || fast ? 2 : 1)
+      : mode === 'aggressive' ? 5 : mode === 'standard' ? 2 : fast ? 4 : 3;
     const HIGH_PRIORITY_AHEAD = mode === 'aggressive' ? 3 : 2;
-    const start = readingPage + 1;
-    const end = Math.min(readingPage + AHEAD + 1, pages.length);
+    const start = readingPage === 0 ? 0 : readingPage + 1;
+    const initial = mode === 'standard' ? 2 : 3;
+    const end = Math.min(readingPage === 0 ? initial : readingPage + AHEAD + 1, pages.length);
+    const nearby = new Set(pages.slice(Math.max(0, readingPage - 2), end));
+    for (const [original, release] of privatePreloads.current) {
+      if (nearby.has(original)) continue;
+      release();
+      privatePreloads.current.delete(original);
+      preloadedRef.current.delete(original);
+    }
     const preloadImageUrl = (url: string, priority: 'high' | 'low') => {
       if (!url || preloadedRef.current.has(url)) return;
       preloadedRef.current.add(url);
+      const original = url;
       url = getPreferredMangaDexImageUrl(url);
       if (canCacheReaderImage(url)) {
-        privatePreloads.current.add(warmReaderImages([url], priority === 'high' ? 'near' : 'prefetch'));
+        privatePreloads.current.set(original, warmReaderImages([url], priority === 'high' ? 'near' : 'prefetch'));
         return;
       }
       const img = new Image();
-      if (isPrivate) img.referrerPolicy = 'no-referrer';
+      img.referrerPolicy = 'no-referrer';
       img.fetchPriority = priority;
       img.src = url;
     };
     for (let i = start; i < end; i++) {
       const url = pages[i];
-      preloadImageUrl(url, i <= readingPage + (horizontal ? 1 : HIGH_PRIORITY_AHEAD) ? 'high' : 'low');
+      preloadImageUrl(url, readingPage === 0 || i <= readingPage + (horizontal ? 1 : HIGH_PRIORITY_AHEAD) ? 'high' : 'low');
     }
-  }, [readingPage, store.mode, pages, imageLoadingMode, isPrivate]);
+  }, [readingPage, store.mode, pages, imageLoadingMode, isPrivate, currentChapterId]);
 
   // ─── Prepare the next chapter only when the reader is near the end ───
   const libraryOwner = library?.history.owner;
@@ -888,7 +869,7 @@ const ChapterReader = ({ library }: { library?: LibraryReaderData } = {}) => {
 
   const navigateChapter = (ch: ReaderChapter) => {
     if (library) return library.navigate(ch.id);
-    void queryClient.prefetchQuery(chapterQueryOptions(ch.id));
+    void prepareReader(queryClient, ch.id);
     navigate(`/chapter/${ch.id}`, {
       state: {
         mangaId: mangaDetailId,

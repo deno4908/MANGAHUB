@@ -1,7 +1,28 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { observeReaderPage, observeReaderRecovery } from './readerViewport';
+import { imageLookahead, observeReaderPage, observeReaderRecovery } from './readerViewport';
 
 afterEach(() => vi.unstubAllGlobals());
+
+it('starts loading ahead of the scroll on mobile and desktop without extending the area behind', () => {
+  vi.stubGlobal('navigator', { hardwareConcurrency: 6, connection: { effectiveType: '4g' } });
+  vi.stubGlobal('innerHeight', 844);
+  expect(imageLookahead(320)).toBe('320px 320px 844px 320px');
+  expect(imageLookahead(1000, true)).toBe('1000px 0px 2532px 0px');
+  vi.stubGlobal('innerHeight', 1800);
+  expect(imageLookahead(1000, true)).toBe('1000px 0px 3200px 0px');
+  expect(imageLookahead(400)).toBe('400px 400px 1200px 400px');
+});
+
+it('works without network information on Safari and honors data saver and 2G', () => {
+  vi.stubGlobal('innerHeight', 667);
+  vi.stubGlobal('navigator', {});
+  expect(imageLookahead(1000, true)).toBe('1000px 0px 2001px 0px');
+  for (const connection of [{ saveData: true }, { effectiveType: '2g' }]) {
+    vi.stubGlobal('navigator', { connection });
+    expect(imageLookahead(1000, true)).toBe('1000px 0px');
+    expect(imageLookahead(320)).toBe('320px');
+  }
+});
 
 it('shares two observers for a long mobile chapter and handles every entry in a batch', () => {
   const observers: Array<{ callback: IntersectionObserverCallback; observe: ReturnType<typeof vi.fn>;

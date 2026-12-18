@@ -6,6 +6,8 @@ import { normalizeMangaDexId } from './mangaLinks';
 import { retryAfterMs } from './retryAfter';
 const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:8000';
 const TTL = 2 * 60_000;
+const CARD_TTL = 8 * 60_000;
+const PAGE_TTL = 10 * 60_000;
 const MAX_BYTES = 24 * 1024 * 1024;
 const MAX_ENTRIES = 80;
 const MAX_ACTIVE = 10;
@@ -24,11 +26,55 @@ type Entry = {
   priority: CoverPriority;
   timeout: number;
   thumbnailId?: string;
+  borrowedUntil?: number;
+  pageIdentity?: string;
 };
 const entries = new Map<string, Entry>();
 const waiting: Entry[] = [];
 const active = new Set<Entry>();
 let bytes = 0;
+const decoding = new Map<string, HTMLImageElement>();
+
+// Decode only existing blob bytes. Never open another connection, pin a
+// decoded chapter, or do speculative decoding on a constrained device.
+async function decodeSoon(url: string) {
+  if (!url.startsWith('blob:') || decoding.has(url) || decoding.size >= 2 ||
+      document.hidden || navigator.hardwareConcurrency <= 2) return;
+  const network = (navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
+  if (network?.saveData || network?.effectiveType?.includes('2g')) return;
+  const image = new Image();
+  if (typeof image.decode !== 'function') return;
+  decoding.set(url, image);
+  try {
+    image.decoding = 'async';
+    image.src = url;
+    await image.decode();
+  } finally {
+    decoding.delete(url);
+  }
+}
+
+// MangaDex rotates delivery hosts. Only share content-addressed pages with
+// the same chapter hash, page hash and quality on the managed image proxy.
+function mangaDexPage(value: string): string | undefined {
+  if (!value.includes('/api/images/img?')) return;
+  try {
+    const proxy = new URL(value);
+    if (proxy.origin !== new URL(API_BASE).origin || proxy.pathname !== '/api/images/img' ||
+        proxy.username || proxy.password || !/^\?url=[^&]+$/.test(proxy.search)) return;
+    const src = new URL(proxy.searchParams.get('url') || '');
+    if (src.protocol !== 'https:' || src.port || src.username || src.password || src.search || src.hash ||
+        !/^[a-z0-9-]+\.mangadex\.network$/.test(src.hostname)) return;
+    if (/^\/data(?:-saver)?\/[a-f0-9]{32}\/[0-9]+-[a-f0-9]{64}\.(?:webp|png|jpe?g)$/i.test(src.pathname)) return src.pathname;
+  } catch { return; }
+}
+
+function lifetime(entry: Entry): number {
+  if (entry.pageIdentity || entry.key.startsWith(API_BASE + '/api/manga/truyenqq/image/')) return PAGE_TTL;
+  if (entry.thumbnailId || (entry.key.startsWith(API_BASE + '/api/manga/') &&
+      /\/(?:truyenqq\/cover|mangadex-cover)\/[^/?]+\?size=(?:256|512)$/.test(entry.key))) return CARD_TTL;
+  return TTL;
+}
 
 function mangaDexThumbnail(value: string, byId: boolean): string | undefined {
   try {
@@ -50,15 +96,25 @@ function mangaDexThumbnail(value: string, byId: boolean): string | undefined {
 }
 
 function sharedEntry(key: string): Entry | undefined {
+  if (!key || typeof key !== 'string') return;
   const exact = entries.get(key);
   if (exact) return exact;
+  const page = mangaDexPage(key);
+  if (page) {
+    for (const entry of entries.values()) {
+      if (entry.pageIdentity === page && !entry.controller.signal.aborted) return entry;
+    }
+    return;
+  }
+  if (!key.includes('/api/manga/mangadex-cover/')) return;
   const identity = mangaDexThumbnail(key, true);
   if (!identity) return;
   // A saved record may have only the manga ID. Prefer a ready thumbnail,
   // otherwise join the existing download for the same ID and size.
   // Explicit changed filenames always retain their separate cache identity.
   const candidates = [...entries.values()].reverse().filter(entry => entry.thumbnailId === identity);
-  return candidates.find(entry => entry.objectUrl && entry.expires > Date.now())
+  // A lookup by bare ID does not know whether a newer cover was published.
+  return candidates.find(entry => entry.objectUrl && (entry.borrowedUntil ?? 0) > Date.now())
     ?? candidates.find(entry => !entry.objectUrl && !entry.controller.signal.aborted);
 }
 
@@ -76,6 +132,8 @@ export function canCacheCover(value: string): boolean {
 function discard(entry: Entry) {
   if (entries.get(entry.key) === entry) entries.delete(entry.key);
   if (entry.objectUrl) {
+    decoding.get(entry.objectUrl)?.removeAttribute('src');
+    decoding.delete(entry.objectUrl);
     URL.revokeObjectURL(entry.objectUrl);
     bytes -= entry.bytes;
     entry.objectUrl = undefined;
@@ -119,8 +177,10 @@ function pump() {
         if (!blob.size || entry.controller.signal.aborted) throw new DOMException('Cover cancelled', 'AbortError');
         entry.objectUrl = URL.createObjectURL(blob);
         entry.bytes = blob.size;
-        entry.expires = Date.now() + TTL;
+        entry.expires = Date.now() + lifetime(entry);
+        if (entry.thumbnailId) entry.borrowedUntil = Date.now() + TTL;
         bytes += blob.size;
+        if (background(entry.priority) && blob.size <= 512 * 1024) void decodeSoon(entry.objectUrl).catch(() => {});
         entry.resolve(entry.objectUrl);
         prune();
       } catch (error) {
@@ -167,7 +227,8 @@ export function acquireCover(key: string, priority: CoverPriority = 'normal', ti
     let resolve!: Entry['resolve'], reject!: Entry['reject'];
     const promise = new Promise<string>((yes, no) => { resolve = yes; reject = no; });
     entry = { key, users: 0, controller: new AbortController(), started: false, promise, resolve, reject,
-      bytes: 0, expires: 0, priority, timeout, thumbnailId: mangaDexThumbnail(key, false) };
+      bytes: 0, expires: 0, priority, timeout, thumbnailId: mangaDexThumbnail(key, false),
+      pageIdentity: mangaDexPage(key) };
     entries.set(key, entry);
     waiting.push(entry);
   }
