@@ -171,6 +171,18 @@ it('shows a larger reader batch without downloading preloaded, duplicate or revi
   expect(new Set(vi.mocked(fetch).mock.calls.map(([url]) => url)).size).toBe(12);
 });
 
+it('prioritizes imminent pages without adding background slots or repeating their downloads', async () => {
+  const urls = [1, 2, 3, 4, 5].map(cover);
+  const stop = warmReaderImages(urls, 'near');
+  expect(fetch).toHaveBeenCalledTimes(4);
+  for (const [, options] of vi.mocked(fetch).mock.calls) expect(options?.priority).toBe('high');
+  const first = acquireReaderImage(urls[0], 'visible');
+  const fifth = acquireReaderImage(urls[4], 'visible');
+  await Promise.all([first.promise, fifth.promise]);
+  expect(fetch).toHaveBeenCalledTimes(5);
+  first.release(); fifth.release(); stop();
+});
+
 it('allows an in-flight image to transfer from a preload to its reader without restarting', async () => {
   const url = cover(7);
   const warm = acquireReaderImage(url, 'prefetch');

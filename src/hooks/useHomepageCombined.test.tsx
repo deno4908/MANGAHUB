@@ -41,7 +41,7 @@ it('starts fast-source covers before the slower catalog settles without publishi
   const { result } = renderHook(() => useHomepageCombined(), { wrapper });
   await waitFor(() => expect(covers.warmCovers).toHaveBeenCalledWith([
     expect.stringContaining('/api/manga/truyenqq/cover/book-123'),
-  ]));
+  ], 'near'));
   expect(result.current.data).toBeUndefined();
   await act(async () => pending.resolve(page('MDX ready', 'mangadex')));
   await waitFor(() => expect(result.current.data?.latestFeed).toHaveLength(2));
@@ -458,8 +458,10 @@ it('warms the small cards and correctly sized banner before the other source res
   const { result } = renderHook(() => useHomepageCombined(), { wrapper });
   await waitFor(() => expect(covers.warmCovers).toHaveBeenCalledWith([
     expect.stringContaining(encodeURIComponent(original + '.512.jpg')),
+  ], 'near'));
+  expect(covers.warmCovers).toHaveBeenCalledWith([
     expect.stringContaining(encodeURIComponent(original + '.256.jpg')),
-  ]));
+  ]);
   expect(result.current.data).toBeUndefined();
   await act(async () => pending.resolve(home('QQ ready')));
   await waitFor(() => expect(result.current.data?.latestFeed).toHaveLength(2));

@@ -12,8 +12,11 @@ const MAX_ACTIVE = 10;
 // Give visible grids more capacity without starting more speculative work.
 const MAX_PREFETCH_ACTIVE = 4;
 
-type CoverPriority = 'visible' | 'normal' | 'prefetch';
-const priorityOrder: Record<CoverPriority, number> = { visible: 0, normal: 1, prefetch: 2 };
+type CoverPriority = 'visible' | 'normal' | 'near' | 'prefetch';
+const priorityOrder: Record<CoverPriority, number> = { visible: 0, normal: 1, near: 2, prefetch: 3 };
+// A pending hero or next page can get an early browser priority hint,
+// but still has to fit inside the same four background slots.
+const background = (priority: CoverPriority) => priority === 'near' || priority === 'prefetch';
 type Entry = {
   key: string; users: number; controller: AbortController; started: boolean;
   promise: Promise<string>; resolve: (value: string) => void; reject: (reason: unknown) => void;
@@ -93,9 +96,9 @@ function pump() {
     // An image promoted into the viewport no longer occupies a background
     // slot. Count the current priorities, including active reader promotions.
     let prefetching = 0;
-    for (const job of active) if (job.priority === 'prefetch') prefetching++;
+    for (const job of active) if (background(job.priority)) prefetching++;
     const next = waiting.findIndex(entry => entry.controller.signal.aborted || !entry.users ||
-      entry.priority !== 'prefetch' || prefetching < MAX_PREFETCH_ACTIVE);
+      !background(entry.priority) || prefetching < MAX_PREFETCH_ACTIVE);
     if (next < 0) break;
     const entry = waiting.splice(next, 1)[0];
     if (entry.controller.signal.aborted || !entry.users) continue;
@@ -105,7 +108,8 @@ function pump() {
     void (async () => {
       try {
         const response = await fetchImageResponse(entry.key, { signal: entry.controller.signal,
-          priority: entry.priority === 'visible' ? 'high' : entry.priority === 'prefetch' ? 'low' : 'auto' }, entry.timeout);
+          priority: entry.priority === 'visible' || entry.priority === 'near' ? 'high' :
+            entry.priority === 'prefetch' ? 'low' : 'auto' }, entry.timeout);
         if (!response.ok || !response.headers.get('content-type')?.toLowerCase().startsWith('image/')) {
           throw Object.assign(new Error('Cover unavailable'), {
             retryAfterMs: retryAfterMs(response),
@@ -225,9 +229,9 @@ export function acquireReaderImage(url: string, priority: CoverPriority = 'norma
   return acquireCover(url, priority, 25_000);
 }
 
-export function warmReaderImages(urls: string[]): () => void {
+export function warmReaderImages(urls: string[], priority: 'near' | 'prefetch' = 'prefetch'): () => void {
   const resources = [...new Set(urls)].filter(canCacheReaderImage).slice(0, 6)
-    .map(url => acquireReaderImage(url, 'prefetch'));
+    .map(url => acquireReaderImage(url, priority));
   resources.forEach(resource => { void resource.promise.then(resource.release, resource.release); });
   return () => resources.forEach(resource => resource.release());
 }

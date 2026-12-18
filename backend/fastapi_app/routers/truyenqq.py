@@ -1,6 +1,7 @@
 """Source-aware QQ image routes. Clients select a comic/page, never an arbitrary URL."""
 import asyncio
 import hashlib
+import stat
 import time
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
@@ -30,19 +31,23 @@ def image_response(result):
 
 
 def _cached_image(key, request, ttl):
-    candidates = [IMAGE_CACHE_DIR / (key + ext) for ext in IMAGE_TYPES.values()]
-    existing = [path for path in candidates if path.is_file() and path.stat().st_size > 0
-                and time.time() - path.stat().st_mtime < ttl]
+    existing = []
+    now = time.time()
+    for ext in IMAGE_TYPES.values():
+        path = IMAGE_CACHE_DIR / (key + ext)
+        try:
+            info = path.stat()
+        except OSError:
+            continue
+        if stat.S_ISREG(info.st_mode) and info.st_size > 0 and now - info.st_mtime < ttl:
+            existing.append((path, info))
     if not existing:
         return None
-    path = max(existing, key=lambda entry: entry.stat().st_mtime_ns)
-    etag = images._etag_for_file(path)
-    headers = {"Cache-Control": "public, max-age=3600", "ETag": etag,
+    path, info = max(existing, key=lambda entry: entry[1].st_mtime_ns)
+    headers = {"Cache-Control": "public, max-age=3600",
                "Vercel-CDN-Cache-Control": "public, s-maxage=3600, stale-while-revalidate=86400",
                "X-Content-Type-Options": "nosniff", "X-Cache": "HIT"}
-    if request.headers.get("if-none-match") == etag:
-        return Response(status_code=304, headers=headers)
-    return FileResponse(path, media_type=images.EXT_CONTENT_TYPE[path.suffix], headers=headers)
+    return images._serve_cached_file(path, info, request, images.EXT_CONTENT_TYPE[path.suffix], headers)
 
 
 async def _read_cached_image(key, request, ttl):
@@ -52,9 +57,11 @@ async def _read_cached_image(key, request, ttl):
 
 
 async def _serve_image(identity, request, loader, ttl, *, stale_ttl=None):
+    started = time.perf_counter()
     key = "qq-v1-" + hashlib.sha256(identity.encode()).hexdigest()
     cached = await _read_cached_image(key, request, ttl)
     if cached is not None:
+        images._log_slow_image(request, key, "HIT", started)
         return cached
     if stale_ttl:
         stale = await _read_cached_image(key, request, stale_ttl)

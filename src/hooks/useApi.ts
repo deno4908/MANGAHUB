@@ -228,8 +228,11 @@ function warmHomepageCovers(items: Manga[], signal: AbortSignal, showMature: boo
   const urls = hero ? visible.slice(0, 2).map(item => item.source === 'mangadex' ? resolveSavedMangaCover(item.id, item.cover, item.coverProxy, 512).primary : item.cover)
     : [...visible.slice(0, 1).map(item => item.source === 'mangadex' ? resolveSavedMangaCover(item.id, item.cover, item.coverProxy, 512).primary : item.cover),
        ...visible.slice(0, 3).map(item => item.source !== 'uploaded' ? resolveSavedMangaCover(item.id, item.cover, item.coverProxy, 256).primary : item.cover)];
-  const release = warmCovers([...new Set(urls)]);
-  signal.addEventListener('abort', release, { once: true });
+  const unique = [...new Set(urls)];
+  if (!unique.length) return;
+  const releaseFirst = warmCovers(unique.slice(0, 1), 'near');
+  const releaseRest = unique.length > 1 ? warmCovers(unique.slice(1)) : undefined;
+  signal.addEventListener('abort', () => { releaseFirst(); releaseRest?.(); }, { once: true });
 }
 
 /** Publish one initial snapshot; recover missing sources without blocking it. */
