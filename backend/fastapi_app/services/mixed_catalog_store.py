@@ -105,6 +105,11 @@ class CatalogStore:
             if not self.page_scope:
                 db.execute("""CREATE INDEX IF NOT EXISTS card_identities
                     ON cards(source,id,json_extract(payload,'$.aliases'))""")
+                # Selection building needs only these fields and the rowid.
+                # The identity index alone caused a random payload-table read
+                # for every title on a cold, memory-constrained VPS.
+                db.execute("""CREATE INDEX IF NOT EXISTS card_browse
+                    ON cards(source,id,updated,sort_title,status,year,mature,search)""")
 
     @contextmanager
     def connection(self):
@@ -304,8 +309,9 @@ class CatalogStore:
                 token = uuid4().hex
                 db.execute("INSERT INTO selections(token,filter_key,created,expires,total,revision) VALUES(?,?,?,?,?,?)",
                     (token, key, now, now + 900, 0, revision))
+                source = "cards c" + (" INDEXED BY card_browse" if not self.page_scope else "")
                 total = db.execute("INSERT INTO selected SELECT ?,row_number() OVER (ORDER BY " + _ORDERS[sort] +
-                    ")-1,c.card_key FROM cards c LEFT JOIN statistics s ON s.source=c.source AND s.id=c.id" + where,
+                    ")-1,c.card_key FROM " + source + " LEFT JOIN statistics s ON s.source=c.source AND s.id=c.id" + where,
                     [token, *args]).rowcount
                 db.execute("UPDATE selections SET total=? WHERE token=?", (total, token))
                 db.execute("DELETE FROM selections WHERE token NOT IN(SELECT token FROM selections ORDER BY created DESC LIMIT 8)")

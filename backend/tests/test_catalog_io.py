@@ -1,11 +1,36 @@
 import asyncio
 import threading
+from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar
 
 from fastapi_app.services.catalog_io import run_catalog_io
 from fastapi_app.services import mixed_browse, truyenqq_service
 from fastapi_app.services.mixed_catalog_store import CatalogStore
+
+
+def test_cold_catalog_selection_uses_a_covering_index_without_reading_each_payload(monkeypatch, tmp_path):
+    store = CatalogStore(tmp_path / "catalog.sqlite3")
+    store.replace_source("truyenqq", [{"id": "book", "title": "Book", "raw": {"description": "x" * 20000}}], "qq")
+    store.replace_source("mangadex", [], "mdx")
+    statements = []
+    connection = store.page_connection
+
+    @contextmanager
+    def trace():
+        with connection() as db:
+            db.set_trace_callback(statements.append)
+            yield db
+
+    monkeypatch.setattr(store, "page_connection", trace)
+    for keyword in ("", "book"):
+        assert len(store.page(keyword=keyword)["items"]) == 1
+    inserts = [query for query in statements if query.startswith("INSERT INTO selected SELECT")]
+    assert len(inserts) == 2
+    with store.connection() as db:
+        for query in inserts:
+            plan = " ".join(row["detail"] for row in db.execute("EXPLAIN QUERY PLAN " + query))
+            assert "COVERING INDEX card_browse" in plan
 
 
 def test_catalog_reads_do_not_wait_for_a_blocked_background_executor(monkeypatch, tmp_path):
