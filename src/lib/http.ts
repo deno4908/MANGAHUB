@@ -1,5 +1,46 @@
-import { failedImageHost, imageOriginRoute, rememberImageOrigin } from './imageOrigin';
+import { canSwitchImageEarly, failedImageHost, imageOriginRoute, rememberImageOrigin } from './imageOrigin';
 import { bootstrapOriginRoute } from './bootstrapOrigin';
+
+type NetworkInfo = Partial<EventTarget> & { type?: string; saveData?: boolean; effectiveType?: string };
+
+// This watcher exists only until the first response headers. It never sends
+// probes or restarts a download that is already receiving data.
+function watchConnection(leg: AbortController, image: ReturnType<typeof imageOriginRoute>, priority?: RequestInit['priority']) {
+  const started = Date.now();
+  const connection = typeof navigator === 'undefined' ? undefined :
+    (navigator as Navigator & { connection?: NetworkInfo }).connection;
+  const initialType = connection?.type;
+  const resume = (event: Event) => {
+    if (event.type === 'pageshow' && !(event as PageTransitionEvent).persisted) return;
+    // Some phones roam without an offline/online pair. Ignore normal changes
+    // in bandwidth or RTT on the same interface.
+    if (event.type === 'change' && (!connection?.type || connection.type === initialType ||
+        connection.type === 'none' || connection.type === 'unknown')) return;
+    if (Date.now() - started >= 1_000 && (!image || canSwitchImageEarly(image.preferBackup))) leg.abort();
+  };
+  if (initialType && initialType !== 'unknown') connection?.addEventListener?.('change', resume);
+  if (typeof window !== 'undefined') {
+    window.addEventListener?.('online', resume);
+    window.addEventListener?.('pageshow', resume);
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  if (image?.qqPage && !connection?.saveData && !connection?.effectiveType?.endsWith('2g')) {
+    const check = () => {
+      if (leg.signal.aborted) return;
+      if (canSwitchImageEarly(image.preferBackup)) leg.abort();
+      else if (Date.now() - started < 5_000) timer = setTimeout(check, 1_000);
+    };
+    timer = setTimeout(check, priority === 'low' ? 4_000 : 3_000);
+  }
+  return () => {
+    clearTimeout(timer);
+    connection?.removeEventListener?.('change', resume);
+    if (typeof window !== 'undefined') {
+      window.removeEventListener?.('online', resume);
+      window.removeEventListener?.('pageshow', resume);
+    }
+  };
+}
 
 /** Complete API responses within a deadline, respecting caller cancellation. */
 export async function fetchWithTimeout(url: string, options: RequestInit, timeoutMs = 30_000): Promise<Response> {
@@ -14,8 +55,10 @@ export async function fetchWithTimeout(url: string, options: RequestInit, timeou
     const route = imageRoute || localRead;
     const first = route?.preferBackup ? route.backup : url;
     let canRetryFailure = true;
+    let receivedImage = false;
     const send = async (target: string) => {
       canRetryFailure = true;
+      receivedImage = false;
       const leg = route ? new AbortController() : controller;
       const stopLeg = () => leg.abort(controller.signal.reason);
       if (route) {
@@ -35,8 +78,16 @@ export async function fetchWithTimeout(url: string, options: RequestInit, timeou
         legTimer = setTimeout(() => leg.abort(), Math.min(idleMs, timeoutMs));
       };
       progress();
+      const stopWatching = route && target === first && timeoutMs > 4_000
+        ? watchConnection(leg, imageRoute, options.priority)
+        : undefined;
       try {
-        const response = await fetch(target, { credentials: 'include', ...options, signal: leg.signal });
+        let response: Response;
+        try {
+          response = await fetch(target, { credentials: 'include', ...options, signal: leg.signal });
+        } finally {
+          stopWatching?.();
+        }
         // The library consumer owns the body deadline and cancellation. Let it
         // paint each card without buffering the rest of the grid here.
         if (response.ok && response.headers.get('Content-Type')?.startsWith('application/x-ndjson')) {
@@ -60,6 +111,8 @@ export async function fetchWithTimeout(url: string, options: RequestInit, timeou
             }
             // All bytes arrived within the deadline. Pass them to the caller
             // without copying every image into another contiguous JS buffer.
+            receivedImage = !!imageRoute && response.ok && chunks.length > 0 &&
+              !!response.headers.get('Content-Type')?.startsWith('image/');
             bytes = new ReadableStream({
               start(stream) {
                 for (const chunk of chunks) stream.enqueue(chunk);
@@ -85,15 +138,16 @@ export async function fetchWithTimeout(url: string, options: RequestInit, timeou
       // Only fixed, application-owned GET/HEAD endpoints can be retried.
       retried = true;
       response = await send(route.preferBackup ? route.primary : route.backup);
-      if (imageRoute && response.ok && response.headers.get('Content-Type')?.startsWith('image/')) rememberImageOrigin(!route.preferBackup);
+      if (imageRoute && receivedImage) rememberImageOrigin(!route.preferBackup);
     }
     if (imageRoute && route && !retried && failedImageHost(response) && !controller.signal.aborted) {
       const original = response;
       try {
         const alternative = await send(route.preferBackup ? route.primary : route.backup);
-        if (alternative.ok && alternative.headers.get('Content-Type')?.startsWith('image/')) {
+        if (receivedImage || (options.method?.toUpperCase() === 'HEAD' && alternative.ok &&
+            alternative.headers.get('Content-Type')?.startsWith('image/'))) {
           await original.body?.cancel();response = alternative;
-          rememberImageOrigin(!route.preferBackup);
+          if (receivedImage) rememberImageOrigin(!route.preferBackup);
         } else await alternative.body?.cancel();
       } catch { /* Preserve the original response and its diagnostics. */ }
     }

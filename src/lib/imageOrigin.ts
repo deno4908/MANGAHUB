@@ -2,8 +2,41 @@
 // subsequent images to the owned standby; healthy images need no extra probe.
 const PRIMARY = 'https://api.mangahub.art';
 const BACKUP = 'https://standby.mangahub.art';
+const ALT_UNTIL = 'mh:image-alt-until:v1';
+const PREFERENCE_MS = 60_000;
 let preferenceUntil = 0;
 let preferBackup = false;
+let nextEarlySwitch = 0;
+
+function onStandby() {
+  return typeof window !== 'undefined' && window.location.origin === BACKUP;
+}
+
+function preferredBackup(now: number) {
+  const local = onStandby();
+  if (!preferenceUntil) {
+    // A reload during a brief outage should keep the last working route.
+    // Only a timestamp is persisted. Both destinations remain hard-coded.
+    preferenceUntil = -1;
+    try {
+      const until = Number(window.sessionStorage.getItem(ALT_UNTIL));
+      if (until > now && until <= now + PREFERENCE_MS) {
+        preferenceUntil = until;
+        preferBackup = !local;
+      }
+    } catch { /* Storage can be unavailable in private tabs. */ }
+  }
+  return now < preferenceUntil ? preferBackup : local;
+}
+
+// Let just one stalled page try the other connection early. Other pending
+// pages can follow once that connection has actually delivered an image.
+export function canSwitchImageEarly(fromBackup: boolean, now = Date.now()) {
+  if (preferredBackup(now) !== fromBackup) return true;
+  if (nextEarlySwitch > now) return false;
+  nextEarlySwitch = now + 3_000;
+  return true;
+}
 
 export function isOriginImage(url: URL): boolean {
   return url.pathname === '/api/images/img' ||
@@ -17,14 +50,19 @@ export function imageOriginRoute(value: string, method = 'GET', now = Date.now()
     const alternate = new URL(url);alternate.host = new URL(BACKUP).host;
     // A reader already on standby should use its local image proxy directly.
     // Keep explicit failure recovery in either direction, without health probes.
-    const onStandby = typeof window !== 'undefined' && window.location.origin === BACKUP;
-    return { primary: url.href, backup: alternate.href, preferBackup: now < preferenceUntil ? preferBackup : onStandby };
+    return { primary: url.href, backup: alternate.href, preferBackup: preferredBackup(now),
+      qqPage: url.pathname.startsWith('/api/manga/truyenqq/image/') };
   } catch { return null; }
 }
 
 export function rememberImageOrigin(backup: boolean) {
   preferBackup = backup;
-  preferenceUntil = Date.now() + 60_000;
+  preferenceUntil = Date.now() + PREFERENCE_MS;
+  nextEarlySwitch = 0;
+  try {
+    if (backup === onStandby()) window.sessionStorage.removeItem(ALT_UNTIL);
+    else window.sessionStorage.setItem(ALT_UNTIL, String(preferenceUntil));
+  } catch { /* The in-memory preference still works. */ }
 }
 
 export function failedImageHost(response: Response) {
