@@ -59,6 +59,7 @@ _lock = threading.Lock()
 _executor = ThreadPoolExecutor(max_workers=5, thread_name_prefix="qq-adapter")
 _image_executor = ThreadPoolExecutor(max_workers=12, thread_name_prefix="qq-images")
 _reader_executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="qq-reader")
+_manifest_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="qq-manifest")
 _card_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="qq-card-chapter")
 _cover_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="qq-cover")
 _cover_source_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="qq-cover-source")
@@ -884,6 +885,14 @@ async def _load_chapter_manifest(slug, number):
     return manifest
 
 
+async def _manifest_cache_read(key):
+    # Every uncached image needs this small lookup. Avoid queueing it behind
+    # catalog DB reads or the reader pool's remote chapter fetches.
+    return await asyncio.get_running_loop().run_in_executor(
+        _manifest_executor, copy_context().run, _json_cached, key
+    )
+
+
 @coalesce_reads(scope=_source_job_scope)
 async def get_chapter_manifest(slug, number):
     """Keep a reading session alive when the fresh source cache expires.
@@ -892,10 +901,10 @@ async def get_chapter_manifest(slug, number):
     reused. Refresh the last valid manifest in the background, never per image.
     """
     key = f"truyenqq:chapter-manifest:v1:{slug}:{number}"
-    cached = await asyncio.to_thread(_json_cached, key)
+    cached = await _manifest_cache_read(key)
     if isinstance(cached, dict) and cached.get('images') and cached.get('url'):
         return cached
-    stale = await asyncio.to_thread(_json_cached, key + ':last-good')
+    stale = await _manifest_cache_read(key + ':last-good')
     if not isinstance(stale, dict) or not stale.get('images') or not stale.get('url'):
         return await _load_chapter_manifest(slug, number)
     retry_key = key + ':refresh:' + str(int(_source_read_scope()))

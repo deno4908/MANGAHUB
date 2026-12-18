@@ -98,8 +98,9 @@ class StandbyNavigationTests(unittest.TestCase):
         cls.nginx.wait(timeout=5)
         cls.nginx.stderr.close()
 
-    def request(self, path='/', method='GET', accept='text/html', trusted=True, body=None):
+    def request(self, path='/', method='GET', accept='text/html', trusted=True, body=None, extra=None):
         headers = {'Host': 'standby.mangahub.art', 'Accept': accept}
+        headers.update(extra or {})
         if trusted:
             headers['X-MangaHub-Origin-Secret'] = 'ORIGIN_SECRET_PLACEHOLDER'
         connection = http.client.HTTPConnection('127.0.0.1', self.port, timeout=3)
@@ -109,6 +110,16 @@ class StandbyNavigationTests(unittest.TestCase):
             return response.status, dict(response.getheaders()), response.read()
         finally:
             connection.close()
+
+    def test_worker_preflight_keeps_the_standby_origin_gate(self):
+        before = len(self.backend_calls)
+        headers = {'Origin': 'https://mangahub.art', 'Access-Control-Request-Method': 'GET',
+                   'Access-Control-Request-Headers': 'authorization'}
+        self.assertEqual(self.request('/api/history', 'OPTIONS', trusted=False, extra=headers)[0], 404)
+        status, response, body = self.request('/api/history', 'OPTIONS', extra=headers)
+        self.assertEqual((status, body, len(self.backend_calls)), (204, b'', before))
+        self.assertEqual(response['Access-Control-Allow-Origin'], headers['Origin'])
+        self.assertEqual(self.request('/__mh_preflight')[0], 404)
 
     def test_document_get_and_head_still_work(self):
         for method in ['GET', 'HEAD']:

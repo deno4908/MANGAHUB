@@ -35,9 +35,10 @@ _auth_cache: dict[str, tuple[float, dict]] = {}
 _profile_cache: dict[str, tuple[float, dict]] = {}
 _cleanup_counter = 0
 _auth_read_executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="auth-read")
+_ticket_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="auth-ticket")
 
 
-async def _run_auth_read(load, *args):
+async def _run_auth_read(load, *args, ticket=False):
     # Every image still checks the shared revocation ledger. Keep that read
     # out of the general catalog/metadata queue instead of caching its verdict.
     queued_at = perf_counter()
@@ -54,7 +55,10 @@ async def _run_auth_read(load, *args):
                 # Passive server timings only; never log credentials or users.
                 logger.warning('Auth read timing operation=%s queue_ms=%.1f read_ms=%.1f',
                                operation, (started - queued_at) * 1000, (finished - started) * 1000)
-    return await asyncio.get_running_loop().run_in_executor(_auth_read_executor, read)
+    # A live profile can wait for a remote provider. Keep capacity available
+    # for the local Redis revocation check even while all profile workers wait.
+    pool = _ticket_executor if ticket else _auth_read_executor
+    return await asyncio.get_running_loop().run_in_executor(pool, read)
 
 
 def _as_utc_datetime(value):
@@ -351,7 +355,7 @@ def _ticket_read(authorization):
 
 @coalesce_reads
 async def _shared_ticket_read(authorization):
-    return await _run_auth_read(_ticket_read, authorization)
+    return await _run_auth_read(_ticket_read, authorization, ticket=True)
 
 
 @coalesce_reads
@@ -359,7 +363,7 @@ async def _shared_capability_read(capability):
     # Cookie/header reads use the same in-flight sharing as bearer reads.
     # Completed verdicts are never cached: the next read rechecks revocation.
     # The coalescer gives every request its own copy of the verified record.
-    return await _run_auth_read(access_tickets.decode, capability)
+    return await _run_auth_read(access_tickets.decode, capability, ticket=True)
 
 
 async def get_current_user(authorization: str = Header(None)):
