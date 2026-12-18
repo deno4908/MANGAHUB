@@ -27,6 +27,7 @@ export function needsCanonicalTitle(identifier: string, value: unknown): boolean
 }
 
 export function applyCardMetadata(manga: Manga, metadata: CardMetadata): Manga {
+  const cover = metadata.cover_url ? resolveSavedMangaCover(metadata.id, metadata.cover_url) : undefined;
   const latest = metadata.chapters_latest?.[0];
   const chapterId = latest?.chapter_api_data?.split('/').pop();
   const chapters = chapterId && !manga.chapters?.length ? [{ id: chapterId, mangaId: manga.id,
@@ -34,8 +35,8 @@ export function applyCardMetadata(manga: Manga, metadata: CardMetadata): Manga {
     pages: [], uploadDate: latest?.updatedAt || '', scanlationGroup: '' }] : manga.chapters;
   return { ...manga, title: metadata.title, source: metadata.source, slug: metadata.slug,
     chapterAvailability: manga.chapterAvailability === 'unavailable' ? undefined : manga.chapterAvailability,
-    cover: metadata.cover_url ? resolveSavedMangaCover(metadata.id, metadata.cover_url).primary : manga.cover,
-    coverProxy: metadata.cover_url ? resolveSavedMangaCover(metadata.id, metadata.cover_url).fallback : manga.coverProxy,
+    cover: cover?.primary ?? manga.cover,
+    coverProxy: cover?.fallback ?? manga.coverProxy,
     genres: metadata.genres?.length ? metadata.genres : manga.genres,
     tags: metadata.tags?.length ? metadata.tags : manga.tags,
     contentRating: metadata.content_rating || manga.contentRating, chapters };

@@ -1,8 +1,9 @@
 import { act, cleanup, renderHook } from '@testing-library/react';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { ReactNode } from 'react';
 import { mangaApi } from '@/lib/api';
+import * as covers from '@/lib/coverCache';
 import { mixedBrowseOptions, mixedFilters } from '@/lib/mixedBrowse';
 import { useMixedBrowsePrefetch } from './useMixedBrowsePrefetch';
 
@@ -18,6 +19,67 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); client.clear(); vi.useRealTimers(); vi.restoreAllMocks(); });
 const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>;
+
+it('prepares DCN page two when the directory count arrives and reuses it on tap', async () => {
+  const hook = renderHook(({ pages }) => useMixedBrowsePrefetch(true, mixedFilters(), true, pages, 'owner', true),
+    { wrapper, initialProps: { pages: [] as number[] } });
+  await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+  expect(mangaApi.getMixedBrowse).not.toHaveBeenCalled();
+  hook.rerender({ pages: [2, 3] });
+  await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+  expect(mangaApi.getMixedBrowse).toHaveBeenCalledWith(expect.objectContaining({ page: 2, libraryScope: 'damconuong' }));
+  act(() => hook.result.current(2));
+  await client.fetchQuery(mixedBrowseOptions(client, mixedFilters(), true, 2, 'owner', true));
+  await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+  expect(mangaApi.getMixedBrowse).toHaveBeenCalledTimes(1);
+});
+
+it('joins a jump from the last page and drops the previous speculative request', async () => {
+  const hook = renderHook(() => useMixedBrowsePrefetch(true, mixedFilters(), true, [], 'owner', true), { wrapper });
+  vi.mocked(mangaApi.getMixedBrowse).mockImplementationOnce(() => new Promise(() => {}));
+  act(() => hook.result.current(9));
+  act(() => { hook.result.current(3); hook.result.current(3); });
+  expect(vi.mocked(mangaApi.getMixedBrowse).mock.calls[0][0].signal?.aborted).toBe(true);
+  await client.fetchQuery(mixedBrowseOptions(client, mixedFilters(), true, 3, 'owner', true));
+  expect(mangaApi.getMixedBrowse).toHaveBeenCalledTimes(2);
+});
+
+it('keeps a pending DCN download when the destination page subscribes', async () => {
+  let finish!: () => void;
+  vi.mocked(mangaApi.getMixedBrowse).mockImplementationOnce(() => new Promise(resolve => {
+    finish = () => resolve({ data: { items: [], params: { pagination: {
+      currentPage: 6, totalItemsPerPage: 24, totalItems: 240,
+    } } } });
+  }));
+  const hook = renderHook(({ page }) => {
+    const options = mixedBrowseOptions(client, mixedFilters(), true, page, 'owner', true);
+    const query = useQuery({ ...options, enabled: page === 6 });
+    return useMixedBrowsePrefetch(page === 5 || query.isSuccess, mixedFilters(), true, [page + 1], 'owner', true);
+  }, { wrapper, initialProps: { page: 5 } });
+  act(() => hook.result.current(6));
+  hook.rerender({ page: 6 });
+  expect(vi.mocked(mangaApi.getMixedBrowse).mock.calls[0][0].signal?.aborted).toBe(false);
+  await act(async () => { finish(); await vi.advanceTimersByTimeAsync(10); });
+  expect(mangaApi.getMixedBrowse).toHaveBeenCalledTimes(1);
+});
+
+it('only warms the first shared grid thumbnails and skips private CDN images', async () => {
+  const warm = vi.spyOn(covers, 'warmCovers').mockReturnValue(() => {});
+  const options = mixedBrowseOptions(client, mixedFilters(), true, 2, 'owner');
+  const id = '5272da37-6c69-4ecc-a1e0-d25db7b3e80f';
+  client.setQueryData([...options.queryKey], { currentPage: 2, items: [
+    { id: 'book-123', source: 'truyenqq' }, { id, source: 'mangadex' },
+    { id: 'dcn-x', source: 'damconuong', cover: 'https://private.example/cover.jpg' },
+    { id: 'upload', source: 'uploaded' }, { id: 'book-456', source: 'truyenqq' },
+  ] });
+  renderHook(() => useMixedBrowsePrefetch(true, mixedFilters(), true, [2, 3], 'owner'), { wrapper });
+  await act(async () => { await vi.advanceTimersByTimeAsync(800); });
+  expect(warm).toHaveBeenCalledWith([
+    expect.stringContaining('/truyenqq/cover/book-123?size=256'),
+    expect.stringContaining('/mangadex-cover/' + id + '?size=256'),
+  ]);
+  expect(mangaApi.getMixedBrowse).not.toHaveBeenCalled();
+});
 
 it('opens DCN from a fresh complete Home window without mixing users, widgets or sort orders', async () => {
   const items = Array.from({ length: 24 }, (_, i) => ({

@@ -5,7 +5,7 @@ import { Star, Eye, Clock, ArrowRight } from 'lucide-react';
 import { Manga } from '@/types/manga';
 import { mangaApi } from '@/lib/api';
 import { mangaDetailOptions } from '@/hooks/useApi';
-import { resolveSavedMangaCover } from '@/lib/savedManga';
+import { resolveCardCover } from '@/lib/savedManga';
 import { MANGADEX_FAST_CHAPTER_LIMIT } from '@/lib/mangaDetailQuery';
 import { getMangaDetailPath, getMangaSource, normalizeMangaDexId } from '@/lib/mangaLinks';
 import OptimizedImage from '@/components/ui/OptimizedImage';
@@ -20,6 +20,7 @@ interface MangaCardProps {
   index?: number;
   variant?: 'default' | 'horizontal' | 'compact';
   animateEntrance?: boolean;
+  deferCover?: boolean;
 }
 
 const statusVi: Record<string, string> = { ongoing: 'Đang ra', completed: 'Hoàn thành', hiatus: 'Sắp ra mắt', cancelled: 'Đã huỷ' };
@@ -184,7 +185,7 @@ function MangaCard(props: MangaCardProps) {
   return props.manga.source === 'damconuong' ? <PrivateCard {...props} /> : <PublicCard {...props} />;
 }
 
-const CardView = ({ manga, owner, index = 0, variant = 'default', animateEntrance = true }: MangaCardProps & { owner?: string }) => {
+const CardView = ({ manga, owner, index = 0, variant = 'default', animateEntrance = true, deferCover }: MangaCardProps & { owner?: string }) => {
   const displayTags = owner && manga.libraryCardTags?.length
     ? [...new Set([...manga.genres, ...manga.libraryCardTags])] : manga.genres;
   const lastChapter = manga.releaseChapter || pickLatestChapter(manga.chapters);
@@ -197,11 +198,11 @@ const CardView = ({ manga, owner, index = 0, variant = 'default', animateEntranc
     : chapterDisplay(lastChapter, manga.status, isMangaDexItem);
   const chapterMetaLabel = chapterTime ? `${chapterLabel} - ${chapterTime}` : chapterLabel;
   const safeCoverFallback = String(manga.coverProxy || '').trim() || DEFAULT_CARD_COVER_FALLBACK;
-  const mangaDexCover = owner ? { primary: manga.cover, fallback: safeCoverFallback } : resolveSavedMangaCover(manga.id, manga.cover, manga.coverProxy, 256);
+  const mangaDexCover = owner ? { primary: manga.cover, fallback: safeCoverFallback } : resolveCardCover(manga);
   const coverSrc = isMangaDexItem || isOTruyenItem ? mangaDexCover.primary : manga.cover;
   const coverFallbackSrc = isMangaDexItem || isOTruyenItem ? mangaDexCover.fallback : safeCoverFallback;
   const coverFallbackDelayMs = isMangaDexItem ? 8000 : isOTruyenItem ? 10_000 : undefined;
-  const coverPriority = variant === 'horizontal' ? index < 3 : index < 4;
+  const coverPriority = !deferCover && (variant === 'horizontal' ? index < 3 : index < 4);
   const coverMaxRetries = isMangaDexItem || isOTruyenItem ? 2 : 1;
   const detailLinkState = owner ? undefined : { previewManga: manga };
   const detailPath = owner ? libraryPath(manga.id) : getMangaDetailPath(manga.id);

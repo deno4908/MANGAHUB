@@ -1,6 +1,8 @@
-import { useEffect } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { mixedBrowseOptions, type MixedBrowseFilters } from '@/lib/mixedBrowse';
+import { warmCovers } from '@/lib/coverCache';
+import { resolveCardCover } from '@/lib/savedManga';
 
 type Connection = { saveData?: boolean; effectiveType?: string };
 export function allowBrowsePrefetch() {
@@ -12,18 +14,62 @@ export function allowBrowsePrefetch() {
 export function useMixedBrowsePrefetch(enabled: boolean, filters: MixedBrowseFilters, mature: boolean, pages: number[], owner = '', onlyLibrary = false, fromHome = false) {
   const client = useQueryClient();
   const filterKey = JSON.stringify(filters);
-  const cacheKey = owner ? JSON.stringify([owner, onlyLibrary, filters]) : filterKey;
-  const namespace = owner ? 'private-browse' : 'manga';
   const pagesKey = pages.join(',');
+  const intent = useRef<(target: number) => void>();
+  const onIntent = useCallback((target: number) => intent.current?.(target), []);
   useEffect(() => {
-    if (!enabled || !pagesKey || (owner && filters.search) || !allowBrowsePrefetch()) return;
+    if (!enabled || !allowBrowsePrefetch()) return;
     let stopped = false;
     let timer: ReturnType<typeof setTimeout>;
     let idle = 0;
+    let intended = 0;
+    let warmed = 0;
+    let release: (() => void) | undefined;
     const owned = new Set<number>();
-    // One small JSON page at a time; no DOM/image decoding or automatic source
-    // retry. Native images continue using their existing loader and limits.
-    const numbers = pagesKey.split(',').map(Number).filter(n => n > 0).slice(0, navigator.hardwareConcurrency <= 2 ? 1 : 2);
+    const small = navigator.hardwareConcurrency <= 2;
+    const numbers = pagesKey.split(',').map(Number).filter(n => n > 0).slice(0, small ? 1 : 2);
+    const adjacent = numbers[0];
+    const optionsFor = (page: number) => mixedBrowseOptions(client, JSON.parse(filterKey), mature, page, owner, onlyLibrary);
+    const cancelUnused = (except?: number) => {
+      for (const page of owned) {
+        if (page === except) continue;
+        void client.cancelQueries({ queryKey: optionsFor(page).queryKey, exact: true,
+          predicate: query => query.getObserversCount() === 0 });
+        owned.delete(page);
+      }
+    };
+    const read = async (page: number) => {
+      const options = optionsFor(page);
+      if (client.getQueryState(options.queryKey)?.fetchStatus !== 'fetching') owned.add(page);
+      await client.prefetchQuery({ ...options, retry: false });
+      if (stopped || fromHome || onlyLibrary || !allowBrowsePrefetch() ||
+          page !== (intended || adjacent) || page === warmed) return;
+      const data = client.getQueryData(options.queryKey);
+      if (!data || data.currentPage !== page) return;
+      const urls = data.items.slice(0, small ? 2 : 4)
+        .filter(item => item.source !== 'damconuong' && item.source !== 'uploaded')
+        .map(item => resolveCardCover(item).primary);
+      if (urls.length) {
+        warmed = page;
+        release?.();
+        release = warmCovers(urls);
+      }
+    };
+    // Join the foreground query on click, including arbitrary jumps and Back
+    // from the last page. A deliberate intent supersedes the scheduled pages.
+    if (!fromHome) intent.current = target => {
+      if (!allowBrowsePrefetch() || !Number.isInteger(target) || target < 1 || intended === target) return;
+      if (warmed && warmed !== target) {
+        release?.();
+        release = undefined;
+        warmed = 0;
+      }
+      cancelUnused(target);
+      intended = target;
+      numbers.length = 0;
+      clearTimeout(timer);
+      void read(target);
+    };
     const idleWindow = window as Window & { requestIdleCallback?: (fn: (deadline: { timeRemaining(): number }) => void) => number;
       cancelIdleCallback?: (id: number) => void };
     const next = () => {
@@ -40,13 +86,12 @@ export function useMixedBrowsePrefetch(enabled: boolean, filters: MixedBrowseFil
         return !(owner && scope === 'private-library' && user === owner &&
           (kind === 'card' || kind === 'count' || kind === 'updates' || kind === 'preview'));
       } });
-      if (busy > 0) { timer = setTimeout(schedule, fromHome && numbers[0] === 1 ? 400 : 1500); return; }
+      if (busy > 0) { timer = setTimeout(schedule, fromHome || adjacent > 1 ? 400 : 1500); return; }
       const page = numbers.shift()!;
       if (fromHome && page === 1) {
         void import('@/pages/MixedBrowseManga').catch(() => {});
       }
-      owned.add(page);
-      void client.prefetchQuery({ ...mixedBrowseOptions(client, JSON.parse(filterKey), mature, page, owner, onlyLibrary), retry: false })
+      void read(page)
         .finally(() => { if (!stopped && numbers.length) timer = setTimeout(schedule, 1500); });
     };
     const schedule = () => {
@@ -57,24 +102,29 @@ export function useMixedBrowsePrefetch(enabled: boolean, filters: MixedBrowseFil
       });
       else next();
     };
-    timer = setTimeout(schedule, fromHome ? 350 : owner && !onlyLibrary && filters.sort === 'popular' ? 1200 : 3500);
+    if (numbers.length && !(owner && filters.search)) {
+      timer = setTimeout(schedule, fromHome || onlyLibrary ? 350 : adjacent > 1 ? 600 :
+        owner && filters.sort === 'popular' ? 1200 : 3500);
+    }
     const hidden = () => {
       if (document.visibilityState !== 'visible') {
-        void client.cancelQueries({ predicate: query => query.queryKey[0] === namespace && query.queryKey[1] === 'mixed-browse-v1'
-          && query.queryKey[2] === cacheKey && query.queryKey[3] === mature && owned.has(Number(query.queryKey[4]))
-          && query.getObserversCount() === 0 });
+        release?.();
+        intended = warmed = 0;
+        cancelUnused();
       }
     };
     document.addEventListener('visibilitychange', hidden);
     return () => {
+      intent.current = undefined;
       stopped = true; clearTimeout(timer); idleWindow.cancelIdleCallback?.(idle);
       document.removeEventListener('visibilitychange', hidden);
-      void client.cancelQueries({ predicate: query => query.queryKey[0] === namespace && query.queryKey[1] === 'mixed-browse-v1'
-        && query.queryKey[2] === cacheKey && query.queryKey[3] === mature && owned.has(Number(query.queryKey[4]))
-        // The lazy route may mount after Home unmounts. Let it join the
-        // current first-page request instead of cancelling and restarting.
-        && !(fromHome && query.queryKey[4] === 1 && document.visibilityState === 'visible')
-        && query.getObserversCount() === 0 });
+      // React cleans up the previous page before subscribing to the next.
+      // Give the destination this commit to adopt both JSON and thumbnails.
+      queueMicrotask(() => {
+        release?.();
+        cancelUnused(fromHome && document.visibilityState === 'visible' ? 1 : undefined);
+      });
     };
-  }, [client, enabled, filterKey, mature, pagesKey, namespace, cacheKey, owner, onlyLibrary, fromHome]);
+  }, [client, enabled, filterKey, mature, pagesKey, owner, onlyLibrary, fromHome]);
+  return onIntent;
 }

@@ -85,7 +85,10 @@ const OptimizedImage = memo(({
     return isNoCoverSrc(raw) ? themedFallbackSrc : raw;
   })();
 
-  const cachedInitialSrc = loadedCache.has(normalizedSrc)
+  // Prefetch may have the bytes before any <img> has decoded them. Prefer
+  // that primary over a previously loaded fallback, even before intersection.
+  const warmPrimary = cacheCover && cachedCover(normalizedSrc);
+  const cachedInitialSrc = warmPrimary || loadedCache.has(normalizedSrc)
     ? normalizedSrc
     : (normalizedFallbackSrc && loadedCache.has(normalizedFallbackSrc) ? normalizedFallbackSrc : normalizedSrc);
   // A previously decoded private URL is not a browser cache hit once its
@@ -96,7 +99,7 @@ const OptimizedImage = memo(({
   const [activeSrc, setActiveSrc]   = useState(cachedInitialSrc);
   const [loaded, setLoaded]         = useState(alreadyCached);
   const [error, setError]           = useState(false);
-  const [inView, setInView]         = useState(priority || alreadyCached);
+  const [inView, setInView]         = useState(priority || alreadyCached || !!warmPrimary);
   const [retryCount, setRetryCount] = useState(0);
   const [needsRecover, setNeedsRecover] = useState(false);
   const [recoverAttempts, setRecoverAttempts] = useState(0);
@@ -114,6 +117,7 @@ const OptimizedImage = memo(({
       : (isRemoteUrl(normalizedSrc) ? 10_000 : 0);
 
   const containerRef = useRef<HTMLDivElement>(null);
+  const onScreen = useRef(false);
   const imageRef = useRef<HTMLImageElement>(null);
   const loadedRef = useRef(alreadyCached);
   const previousSrc = useRef<string>();
@@ -129,6 +133,11 @@ const OptimizedImage = memo(({
     if (typeof IntersectionObserver === 'undefined') { setInView(true); setVisible(true); return; }
     const observer = new IntersectionObserver(
       ([entry]) => {
+        // The observer includes a lookahead margin. Use the actual viewport
+        // for the first fetch hint without forcing a synchronous layout.
+        const rect = entry.boundingClientRect;
+        onScreen.current = entry.isIntersecting && !!rect && rect.bottom > 0 && rect.top < window.innerHeight
+          && rect.right > 0 && rect.left < window.innerWidth;
         setVisible(entry.isIntersecting);
         if (entry.isIntersecting) setInView(true);
       },
@@ -195,12 +204,9 @@ const OptimizedImage = memo(({
     // already recovering). Updating that URL must not restart the primary.
     if (previousSrc.current === normalizedSrc) return;
     previousSrc.current = normalizedSrc;
-    const cachedSrc = loadedCache.has(normalizedSrc)
-      ? normalizedSrc
-      : (normalizedFallbackSrc && loadedCache.has(normalizedFallbackSrc) ? normalizedFallbackSrc : normalizedSrc);
+    const cachedSrc = cachedInitialSrc;
     setActiveSrc(cachedSrc);
-    const cached = loadedCache.has(cachedSrc) &&
-      (!(cacheCover && canCacheCover(cachedSrc)) || !!cachedCover(cachedSrc));
+    const cached = alreadyCached;
     loadedRef.current = cached;
     setLoaded(cached);
     setError(false);
@@ -208,8 +214,8 @@ const OptimizedImage = memo(({
     setNeedsRecover(false);
     setRecoverAttempts(0);
     setRetryAfterAt(0);
-    if (cached) setInView(true);
-  }, [normalizedSrc, normalizedFallbackSrc]);
+    if (cached || warmPrimary) setInView(true);
+  }, [normalizedSrc, cachedInitialSrc, alreadyCached, warmPrimary]);
 
   useEffect(() => {
     if (!isNoCoverSrc(activeSrc)) return;
@@ -281,8 +287,9 @@ const OptimizedImage = memo(({
   useEffect(() => {
     if (!inView || error || !useCoverCache) return;
     let mounted = true;
-    const resource = acquireCover(activeSrc, priority ? 'visible' : 'normal');
-    const stop = resource.queued && !priority && containerRef.current && typeof IntersectionObserver !== 'undefined'
+    const urgent = priority || onScreen.current;
+    const resource = acquireCover(activeSrc, urgent ? 'visible' : 'normal');
+    const stop = resource.queued && !urgent && containerRef.current && typeof IntersectionObserver !== 'undefined'
       ? watchQueuedCover(containerRef.current, () => resource.promote('visible')) : undefined;
     void resource.promise.then(url => {
       if (!mounted) return;
@@ -472,7 +479,7 @@ const OptimizedImage = memo(({
           src={imgSrc}
           alt={alt}
           className={cn('w-full h-full', className)}
-          loading={priority || visible ? 'eager' : 'lazy'}
+          loading={priority || visible || useCoverCache ? 'eager' : 'lazy'}
           decoding="async"
           fetchPriority={priority ? 'high' : 'auto'}
           referrerPolicy="no-referrer"

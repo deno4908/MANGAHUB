@@ -1757,7 +1757,7 @@ const Index = () => {
           {isTrendingLoading
             ? <SkeletonGrid count={12} />
             : popularDisplay.length
-              ? <MangaGrid manga={popularDisplay} maxItems={HOME_POPULAR_LIMIT} lazyBatch={false} animateEntrance={false} />
+              ? <MangaGrid manga={popularDisplay} maxItems={HOME_POPULAR_LIMIT} lazyBatch={false} animateEntrance={false} deferCovers />
               : <div className="py-8 text-center text-sm text-muted-foreground">
                 <p>{isTrendingError ? 'Chưa tải được bảng xếp hạng. Vui lòng thử lại.' : 'Chưa có truyện trong bảng xếp hạng.'}</p>
                 {isTrendingError && <button className="mt-3 text-primary" onClick={() => void refetchTrending()}>Thử lại bảng xếp hạng</button>}
@@ -1767,11 +1767,11 @@ const Index = () => {
         <Section title="Đánh giá cao" link="/manga?sort=rating">
           {isTopRatedSectionLoading
             ? <SkeletonGrid />
-            : <MangaGrid manga={topRatedDisplay} maxItems={6} lazyBatch={false} animateEntrance={false} />}
+            : <MangaGrid manga={topRatedDisplay} maxItems={6} lazyBatch={false} animateEntrance={false} deferCovers />}
         </Section>
 
         <Section title="Mới thêm gần đây" link="/manga">
-          {isHomeSynchronizedLoading ? <SkeletonGrid /> : <MangaGrid manga={latestHomeDisplay.slice(0, 6)} lazyBatch={false} animateEntrance={false} />}
+          {isHomeSynchronizedLoading ? <SkeletonGrid /> : <MangaGrid manga={latestHomeDisplay.slice(0, 6)} lazyBatch={false} animateEntrance={false} deferCovers />}
         </Section>
 
         <section>

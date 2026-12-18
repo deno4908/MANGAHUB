@@ -18,7 +18,7 @@ import {
 } from "@/lib/api";
 import { useUserStore } from "@/store/userStore";
 import { useCanonicalMangaRecords } from "@/hooks/useCardMetadata";
-import { isLegacySavedManga, resolveSavedMangaCover } from "@/lib/savedManga";
+import { isLegacySavedManga, resolveCardCover, resolveSavedMangaCover } from "@/lib/savedManga";
 import {
   adaptMangaDetail,
   adaptListData,
@@ -227,7 +227,7 @@ function warmHomepageCovers(items: Manga[], signal: AbortSignal, showMature: boo
   // 512px banner. Source requests still publish only a complete latest feed.
   const urls = hero ? visible.slice(0, 2).map(item => item.source === 'mangadex' ? resolveSavedMangaCover(item.id, item.cover, item.coverProxy, 512).primary : item.cover)
     : [...visible.slice(0, 1).map(item => item.source === 'mangadex' ? resolveSavedMangaCover(item.id, item.cover, item.coverProxy, 512).primary : item.cover),
-       ...visible.slice(0, 3).map(item => item.source !== 'uploaded' ? resolveSavedMangaCover(item.id, item.cover, item.coverProxy, 256).primary : item.cover)];
+       ...visible.slice(0, 3).map(item => item.source !== 'uploaded' ? resolveCardCover(item).primary : item.cover)];
   const unique = [...new Set(urls)];
   if (!unique.length) return;
   const releaseFirst = warmCovers(unique.slice(0, 1), 'near');

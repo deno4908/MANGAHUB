@@ -12,6 +12,24 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+it('renders a preloaded page synchronously and does not issue a second image request', async () => {
+  vi.stubGlobal('IntersectionObserver', class { observe() {} unobserve() {} disconnect() {} });
+  vi.stubGlobal('URL', class extends URL {
+    static createObjectURL = vi.fn(() => 'blob:warm-page');
+    static revokeObjectURL = vi.fn();
+  });
+  const src = (import.meta.env.VITE_API_URL || 'http://localhost:8000') + '/api/manga/truyenqq/image/warm-123/1/2';
+  const fetchPage = vi.spyOn(transport, 'fetchImageResponse').mockResolvedValue(
+    new Response('image', { headers: { 'Content-Type': 'image/jpeg' } }));
+  const warm = acquireReaderImage(src, 'near');
+  await warm.promise;
+  warm.release();
+  render(<ReaderImage src={src} alt="Warm" index={1} imageFit="width" pageGap={0} priority />);
+  expect(screen.getByRole('img')).toHaveAttribute('src', 'blob:warm-page');
+  await act(async () => {});
+  expect(fetchPage).toHaveBeenCalledTimes(1);
+});
+
 it('uses the proxy for subsequent MangaDex pages after the same CDN host fails', async () => {
   vi.useFakeTimers();
   vi.stubGlobal('IntersectionObserver', class { observe() {} unobserve() {} disconnect() {} });

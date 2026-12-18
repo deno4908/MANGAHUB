@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { clearCoverCache } from '@/lib/coverCache';
+import { acquireCover, clearCoverCache } from '@/lib/coverCache';
 
 import OptimizedImage from '@/components/ui/OptimizedImage';
 import { ImageFailureContext } from './ImageFailureContext';
@@ -101,6 +101,36 @@ describe('managed MangaDex cover recovery', () => {
     await Promise.resolve();
     vi.unstubAllGlobals();
     vi.useRealTimers();
+  });
+
+  it('renders a warmed blob before the first observer notification without another fetch', async () => {
+    vi.stubGlobal('IntersectionObserver', class { observe() {} disconnect() {} });
+    vi.mocked(fetch).mockResolvedValue(response());
+    const resource = acquireCover(source, 'prefetch');
+    const url = await resource.promise;
+    resource.release();
+    render(<OptimizedImage src={source} alt="Already warm" />);
+    const image = screen.getByRole('img');
+    expect(image).toHaveAttribute('src', url);
+    expect(image).toHaveAttribute('loading', 'eager');
+    await act(async () => {});
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('dispatches on-screen thumbnails ahead of those inside only the lazy margin', async () => {
+    vi.stubGlobal('IntersectionObserver', class {
+      constructor(private callback: (entries: unknown[]) => void) {}
+      observe(target: Element) {
+        const top = target === target.parentElement?.firstElementChild ? 40 : window.innerHeight + 40;
+        this.callback([{ target, isIntersecting: true, boundingClientRect: { top, bottom: top + 100, left: 10, right: 110 } }]);
+      }
+      disconnect() {}
+    });
+    vi.mocked(fetch).mockImplementation(async () => response());
+    render(<><OptimizedImage src={source + '-onscreen'} alt="Visible" />
+      <OptimizedImage src={source + '-outside'} alt="Below" /></>);
+    await act(async () => {});
+    expect(vi.mocked(fetch).mock.calls.map(call => call[1]?.priority)).toEqual(['high', 'auto']);
   });
 
   it('gives the next open slot to a visible cover ahead of offscreen cards', async () => {

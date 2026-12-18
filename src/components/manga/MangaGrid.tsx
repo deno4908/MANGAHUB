@@ -17,6 +17,7 @@ interface MangaGridProps {
   batchDelayMs?: number;
   maxItems?: number;
   animateEntrance?: boolean;
+  deferCovers?: boolean;
 }
 
 const MANGADEX_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -123,6 +124,7 @@ const MangaGrid = React.forwardRef<HTMLDivElement, MangaGridProps>(
     batchDelayMs = 180,
     maxItems,
     animateEntrance = true,
+    deferCovers = false,
   }, ref) => {
     const showMatureContent = useSettingsStore((s) => s.settings.privacy.showMatureContent);
     const verifiedManga = useCanonicalMangaRecords(manga, { requireQQMatch: true, fillMissingCovers: true });
@@ -163,7 +165,7 @@ const MangaGrid = React.forwardRef<HTMLDivElement, MangaGridProps>(
           {title && <h2 className="text-lg font-comic tracking-wide mb-3">{title}</h2>}
           <div className="space-y-0.5">
             {renderItems.map((m, i) => (
-              <MangaCard key={m.id} manga={m} index={i} variant="horizontal" animateEntrance={animateEntrance} />
+              <MangaCard key={m.id} manga={m} index={i} variant="horizontal" animateEntrance={animateEntrance} deferCover={deferCovers} />
             ))}
           </div>
         </div>
@@ -176,7 +178,7 @@ const MangaGrid = React.forwardRef<HTMLDivElement, MangaGridProps>(
           {title && <h2 className="text-lg font-comic tracking-wide mb-3">{title}</h2>}
           <div className="space-y-0">
             {renderItems.map((m, i) => (
-              <MangaCard key={m.id} manga={m} index={i} variant="compact" animateEntrance={animateEntrance} />
+              <MangaCard key={m.id} manga={m} index={i} variant="compact" animateEntrance={animateEntrance} deferCover={deferCovers} />
             ))}
           </div>
         </div>
@@ -192,7 +194,7 @@ const MangaGrid = React.forwardRef<HTMLDivElement, MangaGridProps>(
         {title && <h2 className="text-lg font-comic tracking-wide mb-3">{title}</h2>}
         <div className={`grid ${gridCols} gap-3 md:gap-4 items-stretch`}>
           {renderItems.map((m, i) => (
-            <MangaCard key={m.id} manga={m} index={i} animateEntrance={animateEntrance} />
+            <MangaCard key={m.id} manga={m} index={i} animateEntrance={animateEntrance} deferCover={deferCovers} />
           ))}
         </div>
       </div>
