@@ -757,6 +757,57 @@ test('a cold connection can read the saved daily decision without performing hea
   assert.deepEqual(calls,['/internal/router-health','/']);
 });
 
+test('unexpected router errors stay private and never replay a write or bypass the country gate',async t=>{
+  const errors=t.mock.method(console,'error',()=>{});
+  const send=t.mock.fn(async()=>{throw new Error('sensitive backend data');});
+  const worker=createStandbyWorker(send);
+  const r=await worker.fetch(request('auth.mangahub.art','/auth/refresh',{
+    method:'POST',body:'sensitive request data',headers:{'CF-Ray':'aabbccddeeff0011-SIN'}
+  }),{FAILOVER_ENABLED:'false'},{});
+  assert.equal(r.status,503);
+  assert.equal(send.mock.callCount(),1);
+  assert.equal(r.headers.get('cache-control'),'no-store');
+  const gate=createStandbyWorker(send,Date.now,()=>{throw new Error('sensitive gate data');});
+  assert.equal((await gate.fetch(request('standby.mangahub.art','/manga'),env,{})).status,503);
+  assert.equal(send.mock.callCount(),1);
+  const recorded=JSON.stringify(errors.mock.calls.map(call=>call.arguments));
+  assert.match(recorded,/aabbccddeeff0011/);
+  assert.doesNotMatch(recorded+await r.text(),/sensitive/);
+});
+
+test('a stalled shared snapshot cannot hang simultaneous standby navigations or overwrite a later decision', {timeout:3500}, async()=>{
+  const jobs=[], calls=[];
+  let clock=1000, reads=0, release;
+  const snapshot=(ok,checkedAt)=>Response.json({checkedAt,
+    primary:Object.fromEntries(['mangahub.art','api.mangahub.art','auth.mangahub.art'].map(host=>[host,{ok}])),
+    backup:{ok:true,capacity:true}});
+  const worker=createStandbyWorker(async input=>{
+    const url=new URL(typeof input==='string'?input:input.url);
+    if(url.pathname==='/internal/router-health'){
+      reads++;
+      if(reads===1) return new Promise(resolve=>{release=resolve;});
+      return snapshot(true,clock-100);
+    }
+    calls.push(url.hostname);
+    return new Response('standby');
+  },()=>clock);
+  const open=()=>worker.fetch(request('standby.mangahub.art','/manga?source=all',{headers:{accept:'text/html'}}),
+    {...env,DAILY_HEALTH_SHARED:'true'},{waitUntil:p=>jobs.push(p)});
+  const responses=await Promise.all([open(),open()]);
+  assert.deepEqual(await Promise.all(responses.map(r=>r.text())),['standby','standby']);
+  assert.equal(reads,1);
+  assert.equal((await open()).status,200);
+  assert.equal(reads,1);
+  clock+=61_000;
+  assert.equal((await open()).status,307);
+  release(snapshot(false,clock));
+  await Promise.all(jobs);
+  const next=await open();
+  assert.equal(next.headers.get('location'),'https://mangahub.art/manga?source=all');
+  assert.equal(reads,2);
+  assert.deepEqual(calls,Array(3).fill('standby.example'));
+});
+
 test('returns standby navigation to Vercel when the next saved daily decision confirms recovery',async()=>{
   let clock=1000,healthy=false;
   const calls=[];

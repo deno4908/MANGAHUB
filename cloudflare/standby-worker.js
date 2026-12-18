@@ -118,13 +118,15 @@ export function createStandbyWorker(send = fetch, now = Date.now, countryGate = 
       return { ...value, backup: { ...value.backup, milliseconds, frontendMilliseconds: milliseconds } };
     } catch { return null; }
   }
-  async function refresh(s, env) {
+  function refresh(s, env) {
     if (s.pending) return s.pending;
-    s.pending = (async () => {
+    const job = (async () => {
       // Production reads the single daily result. Direct measurement
       // is reserved for isolated operator drills/tests, never ordinary readers.
-      const snapshot = env.DAILY_HEALTH_SHARED === 'true' ? await readSnapshot(env)
-        : env.HEALTH_PROBE_MODE === 'operator' ? await measure(env) : null;
+      const snapshot = await (env.DAILY_HEALTH_SHARED === 'true' ? readSnapshot(env)
+        : env.HEALTH_PROBE_MODE === 'operator' ? measure(env) : null);
+      // A late result from an abandoned read cannot update a newer decision.
+      if (s.pending !== job) return;
       if (validSnapshot(snapshot) && snapshot.checkedAt > (s.checkedAt ?? -1)) {
         s.primary = Object.fromEntries([FRONT, API, AUTH].map(host => [host, {
           ...snapshot.primary[host], ok: (s.failures[host] ?? -1) >= snapshot.checkedAt ? false : snapshot.primary[host].ok,
@@ -138,8 +140,25 @@ export function createStandbyWorker(send = fetch, now = Date.now, countryGate = 
         s.backup.frontendMilliseconds = snapshot.backup.frontendMilliseconds;
       }
       s.expires = now() + (env.DAILY_HEALTH_SHARED === 'true' || !snapshot ? SHARED_READ_TTL : TTL);
-    })().finally(() => { s.pending = undefined; });
-    return s.pending;
+    })().finally(() => { if (s.pending === job) s.pending = undefined; });
+    s.pending = job;
+    return job;
+  }
+  async function boundedSnapshot(s, job) {
+    // A shared read belongs to the request that started it. Its abort timer
+    // can disappear with that request. Each waiter needs a local deadline.
+    let timer;
+    const deadline = new Promise(resolve => {
+      timer = setTimeout(() => {
+        if (s.pending === job) {
+          s.pending = undefined;
+          s.expires = now() + SHARED_READ_TTL;
+        }
+        resolve();
+      }, 1600);
+    });
+    try { await Promise.race([job, deadline]); }
+    finally { clearTimeout(timer); }
   }
   function bucket(request) {
     const cookie = request.headers.get('cookie') || '';
@@ -253,7 +272,7 @@ export function createStandbyWorker(send = fetch, now = Date.now, countryGate = 
     }
     return new Response(JSON.stringify({ detail: 'Dịch vụ tạm thời không khả dụng. Vui lòng thử lại.' }), { status: 503, headers });
   }
-  return {
+  const router = {
     async fetch(request, env, ctx) {
       const incoming = new URL(request.url), host = incoming.hostname;
       // Operator-only fixed health targets. Never proxy caller-selected URLs,
@@ -337,7 +356,8 @@ export function createStandbyWorker(send = fetch, now = Date.now, countryGate = 
       b.test = !!env.STANDBY_TEST_IP && request.headers.get('CF-Connecting-IP') === env.STANDBY_TEST_IP &&
         until > now() && until <= now() + 15 * 60_000;
       if (now() >= s.expires) {
-        const job = refresh(s, env);
+        const read = refresh(s, env);
+        const job = env.DAILY_HEALTH_SHARED === 'true' ? boundedSnapshot(s, read) : read;
         // Load the saved decision before selecting an origin for a mutation. Never
         // repeat a submitted write, even after a network error or a 5xx.
         // A source service binding starts without a routing lease. Select its
@@ -346,8 +366,9 @@ export function createStandbyWorker(send = fetch, now = Date.now, countryGate = 
         // This owned frontend always uses backup below, including preflights
         // and writes. Reading the saved health file cannot change that choice;
         // keep it in the background instead of adding a cold Sydney round trip.
-        if (!standbyReader && (!SAFE(request.method) || b.test || host===STANDBY || incoming.pathname==='/api/site-access')) await job;
-        else ctx.waitUntil(job);
+        const mustWait = !standbyReader && (!SAFE(request.method) || b.test || host===STANDBY || incoming.pathname==='/api/site-access');
+        if (!mustWait || env.DAILY_HEALTH_SHARED === 'true') ctx?.waitUntil(job);
+        if (mustWait) await job;
       }
       const frontend = [FRONT, STANDBY].includes(host);
       const navigation = frontend && SAFE(request.method) && request.headers.get('accept')?.includes('text/html') &&
@@ -443,6 +464,18 @@ export function createStandbyWorker(send = fetch, now = Date.now, countryGate = 
         }
         return publicResponse(retry, request, b);
       } catch { return response ? publicResponse(response, request, b) : unavailable(request); }
+    },
+  };
+  return {
+    async fetch(request, env, ctx) {
+      try { return await router.fetch(request, env, ctx); }
+      catch (error) {
+        // Never replay a request, bypass the country gate, or log credentials.
+        const ray = request.headers.get('cf-ray')?.match(/^[a-f0-9]{16,32}/i)?.[0];
+        const frame = String(error?.stack || '').match(/\.js:(\d+:\d+)/)?.[1];
+        console.error('standby-router exception', {ray, frame, type: error instanceof TypeError ? 'TypeError' : 'Error'});
+        return unavailable(request);
+      }
     },
   };
 }
