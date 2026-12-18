@@ -218,3 +218,64 @@ def test_mangadex_detail_overlaps_source_views_and_overrides(monkeypatch, generi
     assert result["slug"] == ID and result["chapters"] == [{"id": "example"}]
     assert result["local_view_count"] == result["views"] == result["view_count"] == 81
     assert result["is_featured"]
+
+
+def test_slow_public_metadata_does_not_hold_chapters_or_trigger_false_backfill(monkeypatch):
+    gate = threading.Event()
+    slug = "catalog-title-12345"
+    class DB:
+        def table(self, name):
+            class Query:
+                def __getattr__(self, attr):
+                    return lambda *args, **kwargs: self
+
+                def execute(self):
+                    gate.wait(2)
+                    return SimpleNamespace(data=[])
+            return Query()
+
+    def slow_views(*args):
+        gate.wait(2)
+        return 7
+
+    monkeypatch.setattr(manga, "_DETAIL_METADATA_WAIT", 0.04)
+    monkeypatch.setattr(manga, "_get_hidden_slugs", AsyncMock(return_value={}))
+    monkeypatch.setattr(manga, "_detail_upload", AsyncMock(return_value=None))
+    monkeypatch.setattr(manga, "_fetch_override_rows_by_slugs", AsyncMock(return_value={}))
+    monkeypatch.setattr(manga, "_sum_manga_views", slow_views)
+    monkeypatch.setattr(manga, "get_supabase", Mock(side_effect=AssertionError("unverified first-seen write")))
+    monkeypatch.setattr(qq, "get_manga_detail", AsyncMock(return_value={"data": {"item": {
+        "slug": slug, "source": "truyenqq", "chapters": [{"server_data": [{"chapter_name": "1",
+            "chapter_api_data": "/api/manga/chapter/qq--catalog-title-12345--1"}]}]}}}))
+    monkeypatch.setattr(manga.mangadex_service, "get_manga_detail",
+                        AsyncMock(return_value={"manga": {"chapters": [{"id": "example"}]}}))
+
+    async def run():
+        db = DB()
+        try:
+            qq_result, md_result = await asyncio.wait_for(asyncio.gather(
+                manga.manga_detail(slug, db), manga.mangadex_detail(ID, "100", "vi", "", db)), 1)
+            assert md_result["manga"]["chapters"] == [{"id": "example"}]
+            chapter = qq_result["data"]["item"]["chapters"][0]["server_data"][0]
+            assert chapter["chapter_name"] == "1" and "first_seen_at" not in chapter
+            manga.get_supabase.assert_not_called()
+        finally:
+            gate.set()
+
+    asyncio.run(run())
+
+
+def test_concurrent_detail_stats_share_one_read_per_public_client():
+    async def run():
+        db = object()
+        loader = Mock(return_value=57)
+        assert await asyncio.gather(*(manga._detail_stat(db, ("md-views", ID), loader) for _ in range(4))) == [57] * 4
+        assert await manga._detail_stat(db, ("md-views", ID), loader) == 57
+        loader.assert_called_once()
+        assert await manga._detail_stat(object(), ("md-views", ID), lambda: 19) == 19
+        from fastapi_app.services import public_reads
+        key = ("first-seen", ID)
+        assert await manga._detail_stat(db, key, lambda: [1], ttl=0) == [1]
+        assert ("detail-stat", db, key) not in public_reads._values
+        assert await manga._detail_stat(db, key, lambda: [1, 2], ttl=0) == [1, 2]
+    asyncio.run(run())

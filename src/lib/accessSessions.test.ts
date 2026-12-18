@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { authApi, clearTokens, FORCE_SITE_ACCESS_EVENT, setTokens, siteAccessApi } from './api';
+import { authApi, clearTokens, FORCE_SITE_ACCESS_EVENT, getAccessToken, mangaApi, setSiteAccessRestricted, setTokens, siteAccessApi } from './api';
 
-afterEach(() => { clearTokens({ broadcast: false }); vi.unstubAllGlobals(); vi.clearAllMocks(); });
+afterEach(() => { setSiteAccessRestricted(false); clearTokens({ broadcast: false }); vi.unstubAllGlobals(); vi.clearAllMocks(); });
 
 it('restores the session on one explicit transient provider error without another reload', async () => {
   vi.useFakeTimers();
@@ -18,6 +18,48 @@ it('restores the session on one explicit transient provider error without anothe
     expect((await result).ok).toBe(true);
     expect(send).toHaveBeenCalledTimes(2);
   } finally { vi.useRealTimers(); }
+});
+
+it('backs off after slow provider responses, including forced restore, and keeps the current session', async () => {
+  vi.useFakeTimers();
+  try {
+    setTokens('old', undefined, { broadcast: false });
+    const timeout = () => new Promise<Response>(resolve => setTimeout(() =>
+      resolve(Response.json({ code: 'AUTH_PROVIDER_TEMPORARY' }, { status: 503 })), 5000));
+    const send = vi.fn().mockImplementationOnce(timeout).mockImplementationOnce(timeout)
+      .mockResolvedValueOnce(Response.json({ session: { access_token: 'restored' } }));
+    vi.stubGlobal('fetch', send);
+    const restore = () => authApi.refreshDetailed({ force: true });
+    const first = restore();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect((await first).retryInMs).toBe(3000);
+    expect((await restore()).ok).toBe(false);
+    expect(send).toHaveBeenCalledOnce();
+    expect(getAccessToken()).toBe('old');
+    await vi.advanceTimersByTimeAsync(3000);
+    const second = restore();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect((await second).retryInMs).toBe(6000);
+    await vi.advanceTimersByTimeAsync(6000);
+    expect((await restore()).ok).toBe(true);
+    expect(send).toHaveBeenCalledTimes(3);
+  } finally { vi.useRealTimers(); }
+});
+
+it('uses a still-valid token for catalog reads but renews a nearly expired one first', async () => {
+  setSiteAccessRestricted(true);
+  const token = (seconds: number) => 'example.' + btoa(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + seconds })) + '.test';
+  const send = vi.fn(async (url: string) => Response.json(url.endsWith('/auth/refresh') ?
+    { session: { access_token: 'new-token' } } : { data: {} }));
+  vi.stubGlobal('fetch', send);
+  setTokens(token(180), undefined, { broadcast: false });
+  await mangaApi.getDetail('test-123');
+  expect(send).toHaveBeenCalledOnce();
+  setTokens(token(25), undefined, { broadcast: false });
+  await mangaApi.getDetail('test-124');
+  expect(send.mock.calls.map(([url]) => new URL(url).pathname)).toEqual([
+    '/api/manga/detail/test-123', '/auth/refresh', '/api/manga/detail/test-124',
+  ]);
 });
 
 it.each([401, 403, 429, 503])('does not repeat a generic %s refresh failure', async status => {

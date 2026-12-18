@@ -37,6 +37,10 @@ async def cached_public_read(key, loader, default, *, ttl=15, wait_seconds=1.0, 
                     return default
                 value = previous[1] if previous else default
                 lifetime = 10
+            # Coalesce simultaneous reads without retaining large chapter
+            # timestamp arrays after their callers have gone away.
+            if lifetime <= 0:
+                return value
             _values[key] = (time.monotonic() + lifetime, deepcopy(value))
             _values.move_to_end(key)
             while len(_values) > 128:

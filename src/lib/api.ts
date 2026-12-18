@@ -44,6 +44,8 @@ try {
 let accessToken: string | null = null;
 let refreshInFlight: Promise<boolean> | null = null;
 let refreshBlockedUntil = 0;
+let providerRetryAt = 0;
+let providerFailures = 0;
 let lastRefreshFailureHard = false;
 let lastRefreshFailureMessage = "";
 let hardRefreshFailureCount = 0;
@@ -144,6 +146,7 @@ getAuthTokenChannel();
 
 export function setTokens(access: string, _refresh?: string, options: { broadcast?: boolean } = {}) {
   accessToken = access;
+  providerRetryAt = providerFailures = 0;
   setSharedSessionHint(true);
   refreshBlockedUntil = 0;
   lastRefreshFailureHard = false;
@@ -169,6 +172,7 @@ export function clearTokens(
   } = {},
 ) {
   accessToken = null;
+  providerRetryAt = providerFailures = 0;
   setSharedSessionHint(false);
   refreshBlockedUntil = 0;
   lastRefreshFailureHard = false;
@@ -539,11 +543,11 @@ function parseJwtExp(token: string): number | null {
   }
 }
 
-function shouldRefreshBeforeRequest(token: string): boolean {
+function shouldRefreshBeforeRequest(token: string, buffer = 5 * 60): boolean {
   const exp = parseJwtExp(token);
   if (!exp) return false;
   const now = Math.floor(Date.now() / 1000);
-  return exp - now <= 5 * 60;
+  return exp - now <= buffer;
 }
 
 function isHardRefreshFailure(message: string): boolean {
@@ -671,11 +675,15 @@ async function apiFetchResponse(url: string, options: ApiRequestInit = {}): Prom
   const sessionAwareRequest = isKnownSessionRequest(url);
 
   const isRefreshRequest = /\/auth\/refresh(?:\?|$)/.test(url);
+  // The normal session keepalive renews in the background. A still-valid
+  // catalog GET need not wait behind it. Keep the server's 401 handling and
+  // the full pre-refresh window for changes, access checks and account data.
+  const catalogRead = requestMethod === "GET" && url.startsWith(API_BASE + "/api/manga/");
   if (
     !isRefreshRequest &&
     !skipAuth &&
     accessToken &&
-    shouldRefreshBeforeRequest(accessToken)
+    shouldRefreshBeforeRequest(accessToken, catalogRead ? 45 : 300)
   ) {
     await refreshAccessToken();
   }
@@ -923,6 +931,7 @@ type AuthRefreshResult = {
   ok: boolean;
   data?: any;
   banned?: boolean;
+  retryInMs?: number;
 };
 
 async function performAuthRefresh(options: AuthRefreshOptions = {}): Promise<AuthRefreshResult> {
@@ -936,6 +945,7 @@ async function performAuthRefresh(options: AuthRefreshOptions = {}): Promise<Aut
   }
   return withRefreshLock(async () => {
     try {
+      if (providerRetryAt > Date.now()) return { ok: false, retryInMs: providerRetryAt - Date.now() };
       if (!force && accessToken && !shouldRefreshBeforeRequest(accessToken)) {
         return { ok: true };
       }
@@ -946,6 +956,7 @@ async function performAuthRefresh(options: AuthRefreshOptions = {}): Promise<Aut
       }
 
       for (let attempt = 0; attempt < REFRESH_RETRYABLE_ATTEMPTS; attempt += 1) {
+        const started = Date.now();
         const response = await authRawResponse("/auth/refresh", {
           method: "POST",
           body: JSON.stringify({ access_token: accessToken || "" }),
@@ -977,14 +988,19 @@ async function performAuthRefresh(options: AuthRefreshOptions = {}): Promise<Aut
           markRefreshFailure(message, false);
           // Only the provider's explicit transient response qualifies. Never
           // replay a lost POST or a rate-limit, revocation or access denial.
-          if (attempt === 0 && hasSessionHint()) {
+          const cooldown = retryAfterMs(response);
+          if (!providerFailures && !cooldown && Date.now() - started < 2000 && attempt === 0 && hasSessionHint()) {
             const before = accessToken;
             await sleep(REFRESH_RETRYABLE_DELAY_MS);
             if (accessToken && accessToken !== before && !shouldRefreshBeforeRequest(accessToken)) return { ok: true };
             if (hasSessionHint()) continue;
           }
-          setRefreshRetryableBackoff();
-          return { ok: false, data };
+          // A slow provider timeout is already a long wait. Back off across
+          // restoration attempts, including the startup force-refresh path.
+          const retryInMs = Math.max(cooldown, Math.min(15_000, 3_000 * 2 ** Math.min(3, providerFailures++)));
+          providerRetryAt = Date.now() + retryInMs;
+          refreshBlockedUntil = Math.max(refreshBlockedUntil, providerRetryAt);
+          return { ok: false, data, retryInMs };
         }
         if (response.status === 409 || data?.requires_retry) {
           markRefreshFailure(message, false);

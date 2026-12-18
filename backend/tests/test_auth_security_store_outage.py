@@ -149,16 +149,19 @@ def test_refresh_and_reuse_recovery_both_enforce_store_cutover(monkeypatch, reus
 
 
 def test_transient_provider_failure_preserves_session_and_returns_specific_status(monkeypatch):
-    refresh = Mock(side_effect=routes.AuthRetryableError('provider unavailable', 503))
+    refresh = Mock(side_effect=routes.AuthRetryableError('private-provider-detail', 503))
     monkeypatch.setattr(routes, '_refresh_session_singleflight', refresh)
-    app = Flask(__name__)
-    app.config.update(TESTING=True, RATELIMIT_ENABLED=False)
-    flask_app.limiter.init_app(app)
-    app.register_blueprint(routes.auth_bp, url_prefix='/auth')
+    # Include the production after_request sanitizer, not only the blueprint.
+    monkeypatch.setattr(flask_app, "ensure_security_redis_available", lambda: None)
+    monkeypatch.setattr(redis_runtime, "security_cutover", lambda: 0)
+    app = flask_app.create_app()
+    app.config.update(TESTING=True)
+    monkeypatch.setattr(flask_app.limiter, "enabled", False)
     response = app.test_client().post('/auth/refresh', json={'refresh_token': 'test-only'}, headers={
         'Origin': config.FRONTEND_URL, 'X-MangaHub-CSRF': '1'})
     assert response.status_code == 503
     assert response.json['code'] == 'AUTH_PROVIDER_TEMPORARY'
+    assert 'private-provider-detail' not in response.get_data(as_text=True)
     assert 'session' not in response.json and not response.json.get('requires_relogin')
     assert not response.headers.getlist('Set-Cookie')
     refresh.assert_called_once()
