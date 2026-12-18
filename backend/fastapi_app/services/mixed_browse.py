@@ -18,6 +18,7 @@ import time
 from serverless_runtime import create_task
 from fastapi_app.services.mixed_catalog_store import CatalogPreparing, CatalogStore, slug
 from fastapi_app.services.request_coalescing import coalesce_reads
+from fastapi_app.services.catalog_io import run_catalog_io
 
 logger = logging.getLogger(__name__)
 _sync_lock = threading.Lock()
@@ -307,18 +308,18 @@ def genre_groups(values):
 async def page(*, db, hidden, catalog=None, **options):
     from fastapi_app.services import mangadex_service as mdx, truyenqq_service as qq
     ranked = options.get('sort', 'popular') in ('popular', 'rating')
-    target, deferred, stats = await asyncio.to_thread(_prepare_page, ranked or bool(options.get('snapshot')))
+    target, deferred, stats = await run_catalog_io(_prepare_page, ranked or bool(options.get('snapshot')))
     if not stats:
         await _read_statistics(db)
     # Moderation is applied before pagination and bound to each selection.
-    aliases = await asyncio.to_thread(alias_lookup) if hidden else {}
+    aliases = await run_catalog_io(alias_lookup) if hidden else {}
     hidden_ids = {aliases[key][1] for key in hidden if key in aliases} | set(hidden)
     options['hidden'] = sorted(hidden_ids)
     options['genres'] = genre_groups(options.get('genres', []))
     if hasattr(catalog, "mixed_page"):
         result = await catalog.mixed_page(target, options)
     else:
-        result = await asyncio.to_thread((catalog or target).page, **options)
+        result = await run_catalog_io((catalog or target).page, **options)
     # Let the requested window finish before scheduling competing writers.
     if deferred:
         _schedule_index_sync()
@@ -340,13 +341,13 @@ async def page(*, db, hidden, catalog=None, **options):
     keys = [f'mangadex:cover-url:v2:{mid}{suffix}' for mid in visible_mdx for suffix in ('', ':stale')]
     if keys and hints:
         cover_refs, _ = await asyncio.gather(
-            asyncio.to_thread(mdx.cache.get_many, keys),
-            asyncio.to_thread(qq._store_cover_hints, hints),
+            run_catalog_io(mdx.cache.get_many, keys),
+            run_catalog_io(qq._store_cover_hints, hints),
         )
     else:
-        cover_refs = await asyncio.to_thread(mdx.cache.get_many, keys) if keys else {}
+        cover_refs = await run_catalog_io(mdx.cache.get_many, keys) if keys else {}
         if hints:
-            await asyncio.to_thread(qq._store_cover_hints, hints)
+            await run_catalog_io(qq._store_cover_hints, hints)
     items = []
     for index, card in enumerate(result['items']):
         if card.get('source') == 'damconuong' and catalog is not None:

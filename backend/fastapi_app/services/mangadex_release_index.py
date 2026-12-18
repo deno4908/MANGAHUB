@@ -20,6 +20,7 @@ from pathlib import Path
 from threading import RLock
 
 from redis.exceptions import RedisError
+from fastapi_app.services.catalog_io import run_catalog_io
 from redis_runtime import client_for, security_url
 from serverless_runtime import create_task
 from fastapi_app.services.mangadex_index_mirror import read_blob
@@ -253,7 +254,7 @@ async def page_rows(*, page, limit, ratings, excluded, tags, statuses, keyword, 
                     release_state=None):
     # A fresh first page can adopt new releases; later pages stay on the
     # immutable version they started browsing so their titles do not overlap.
-    state = release_state if release_state is not None else await asyncio.to_thread(_state, "" if page == 1 else snapshot)
+    state = release_state if release_state is not None else await run_catalog_io(_state, "" if page == 1 else snapshot)
     if not state:
         request_refresh()
         raise IndexBuilding()
@@ -281,12 +282,12 @@ async def page_rows(*, page, limit, ratings, excluded, tags, statuses, keyword, 
                         base["version"] = state["base_version"]
                         client.set(base_key, _pack(base), nx=True, ex=SNAPSHOT_TTL + 60)
                     client.set(PREFIX + key, _pack(manifest), nx=True, ex=SNAPSHOT_TTL)
-                await asyncio.to_thread(publish)
+                await run_catalog_io(publish)
             except RedisError:
                 pass
             _remember(key, state, SNAPSHOT_TTL)
     statistics = state["statistics"] if "statistics" in state else (statistics or {})
-    return await asyncio.to_thread(_select_page, state, page, limit, ratings, excluded, tags,
+    return await run_catalog_io(_select_page, state, page, limit, ratings, excluded, tags,
         statuses, keyword, sort, year, min_rating, statistics, original_languages)
 
 
