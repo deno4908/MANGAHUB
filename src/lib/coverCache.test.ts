@@ -296,6 +296,73 @@ it('holds new image jobs only during a real reload and resumes them on cancel or
   } finally { cleanup?.(); }
 });
 
+it('frees sockets during reload before headers and mid-body, then resumes shared readers if cancelled', async () => {
+  const navigation = new EventTarget();
+  vi.stubGlobal('navigation', navigation);
+  const cleanup = watchReaderReload();
+  try {
+    const ready = acquireCover(cover(1));
+    const previous = await ready.promise;
+    const signals: AbortSignal[] = [];
+    vi.mocked(fetch).mockImplementationOnce((_, options) => new Promise((_, reject) => {
+      const signal = options!.signal!;
+      signals.push(signal);
+      signal.addEventListener('abort', () => reject(signal.reason));
+    })).mockImplementationOnce(async (_, options) => {
+      const signal = options!.signal!;
+      signals.push(signal);
+      return new Response(new ReadableStream({
+        start(controller) {
+          controller.enqueue(new Uint8Array([1]));
+          signal.addEventListener('abort', () => controller.error(signal.reason));
+        },
+      }), { headers: { 'Content-Type': 'image/jpeg' } });
+    });
+    const qq = origin + '/api/manga/truyenqq/image/book-123/2/1';
+    const first = acquireReaderImage(qq, 'visible');
+    const duplicate = acquireReaderImage(qq, 'visible');
+    const md = acquireReaderImage(origin + '/api/images/img?url=page', 'near');
+    await new Promise(resolve => setTimeout(resolve, 0));
+    window.dispatchEvent(new Event('beforeunload'));
+    expect(signals).toHaveLength(2);
+    expect(signals.every(signal => signal.aborted)).toBe(true);
+    const next = acquireCover(cover(2));
+    await vi.waitFor(() => expect(first.queued && md.queued && next.queued).toBe(true));
+    expect(fetch).toHaveBeenCalledTimes(3);
+    expect(cachedCover(cover(1))).toBe(previous);
+    navigation.dispatchEvent(new Event('navigateerror'));
+    expect(await first.promise).toBe(await duplicate.promise);
+    await Promise.all([md.promise, next.promise]);
+    expect(fetch).toHaveBeenCalledTimes(6);
+    [ready, first, duplicate, md, next].forEach(job => job.release());
+  } finally { cleanup(); }
+});
+
+it('stops an in-flight batch and never restarts its orphaned members after access loss', async () => {
+  const eligible = vi.spyOn(transport, 'batchCard').mockImplementation(key => 'q:' + key.split('/').pop());
+  const cleanup = watchReaderReload();
+  try {
+    let outgoing!: AbortSignal;
+    vi.mocked(fetch).mockImplementation((_, options) => new Promise((_, reject) => {
+      outgoing = options!.signal!;
+      outgoing.addEventListener('abort', () => reject(outgoing.reason));
+    }));
+    const jobs = [1, 2, 3].map(i => acquireCover(cover(i), 'near'));
+    const result = Promise.allSettled(jobs.map(job => job.promise));
+    await Promise.resolve();
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(String(vi.mocked(fetch).mock.calls[0][0])).toContain('/api/images/cover-batch?');
+    window.dispatchEvent(new Event('beforeunload'));
+    expect(outgoing.aborted).toBe(true);
+    jobs[0].release();
+    clearCoverCache();
+    cleanup();
+    expect((await result).every(row => row.status === 'rejected')).toBe(true);
+    expect(fetch).toHaveBeenCalledOnce();
+    jobs.forEach(job => job.release());
+  } finally { cleanup(); eligible.mockRestore(); }
+});
+
 it('limits competing work while opening the first QQ page on a slow phone and restores normal capacity', async () => {
   vi.stubGlobal('innerWidth', 390);
   recordImageDownload('slow',0,3600);

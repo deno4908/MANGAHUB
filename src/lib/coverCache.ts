@@ -220,7 +220,19 @@ async function complete(entry: Entry, response: Response, sentAt: number) {
   return entry.objectUrl;
 }
 
+// When the browser cancels navigation, existing owners still expect the
+// same promise. Only a reload interruption may resume a transport this way.
+const interrupted = new WeakSet<AbortController>();
 function fail(entry: Entry, error: unknown) {
+  if (interrupted.has(entry.controller) && entry.users && entries.get(entry.key) === entry) {
+    entry.started = false;
+    entry.controller = new AbortController();
+    entry.queuedAt = performance.now();
+    waiting.push(entry);
+    // The old transport's finally must release its slot before a retry.
+    queueMicrotask(() => pump());
+    return;
+  }
   discard(entry);
   entry.reject(error);
 }
@@ -239,7 +251,10 @@ function startPacket(group: Entry[]) {
     return {
       key, signal: entry.controller.signal,
       priority: entry.priority === 'visible' ? 'high' as const : 'low' as const,
-      reject: (error: unknown) => fail(entry, error),
+      reject: (error: unknown) => {
+        entry.card = key;
+        fail(entry, error);
+      },
       resolve: (response: Response | null) => {
         if (response) {
           void complete(entry, response, sentAt).then(url => {
@@ -275,6 +290,14 @@ export function watchReaderReload() {
   const pause = () => {
     window.clearTimeout(reloadTimer);
     reloadTimer = window.setTimeout(resume, 8_000);
+    // Stopping the queue alone leaves already-sent images occupying every
+    // socket/stream. Abort just managed image reads, including packet members.
+    // Leave ready blobs, caller promises, auth and progress writes intact.
+    for (const entry of entries.values()) {
+      if (!entry.started || entry.objectUrl || entry.controller.signal.aborted) continue;
+      interrupted.add(entry.controller);
+      entry.controller.abort();
+    }
   };
   const navigate = (event: Event) => {
     const { navigationType, signal } = event as Event & { navigationType: string; signal?: AbortSignal };

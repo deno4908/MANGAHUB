@@ -15,6 +15,7 @@ const recent = new Map<string, Timing>();
 let pending = '';
 let worst = 0;
 let nextReport = 0;
+let checkedReload = false;
 let averageNetwork = 0;
 let lead = 0;
 const listeners = new Set<() => void>();
@@ -94,7 +95,27 @@ export function recordImageDemand(url: string) {
   if (value) value.ready = performance.now();
 }
 
+// A slow reload can occur before the new document has any JavaScript.
+// Sample it once on an existing owned image GET. Navigation timings use
+// the browser-to-edge protocol, which the origin's HTTP log cannot see.
+function slowReload() {
+  if (!import.meta.env.PROD || checkedReload || typeof document === 'undefined' || document.hidden) return;
+  checkedReload = true;
+  let nav: PerformanceNavigationTiming | undefined;
+  try {
+    nav = performance.getEntriesByType?.('navigation')?.[0] as PerformanceNavigationTiming | undefined;
+  } catch { return; }
+  if (nav?.type !== 'reload' || nav.responseStart < 1200 || !nav.requestStart) return;
+  const protocol = nav.nextHopProtocol === 'http/1.1' ? 'h1' :
+    ['h2', 'h3'].includes(nav.nextHopProtocol) ? nav.nextHopProtocol : 'x';
+  const times = [nav.requestStart, nav.domainLookupEnd - nav.domainLookupStart,
+    nav.connectEnd - nav.connectStart, nav.responseStart - nav.requestStart];
+  if (!times.every(Number.isFinite)) return;
+  return ['r1', protocol, window.innerWidth <= 768 ? 'm' : 'd', ...times.map(ms)].join('.');
+}
+
 export function withImageTiming(url: string) {
+  if (!pending) pending = slowReload() || '';
   if (!pending || performance.now() < nextReport) return url;
   const target = new URL(url);
   target.searchParams.set('mh_t', pending);
