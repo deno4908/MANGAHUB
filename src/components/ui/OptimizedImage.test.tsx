@@ -104,7 +104,7 @@ describe('managed MangaDex cover recovery', () => {
   });
 
   it('renders a warmed blob before the first observer notification without another fetch', async () => {
-    vi.stubGlobal('IntersectionObserver', class { observe() {} disconnect() {} });
+    vi.stubGlobal('IntersectionObserver', class { observe() {} unobserve() {} disconnect() {} });
     vi.mocked(fetch).mockResolvedValue(response());
     const resource = acquireCover(source, 'prefetch');
     const url = await resource.promise;
@@ -124,13 +124,14 @@ describe('managed MangaDex cover recovery', () => {
         const top = target === target.parentElement?.firstElementChild ? 40 : window.innerHeight + 40;
         this.callback([{ target, isIntersecting: true, boundingClientRect: { top, bottom: top + 100, left: 10, right: 110 } }]);
       }
+      unobserve() {}
       disconnect() {}
     });
     vi.mocked(fetch).mockImplementation(async () => response());
     render(<><OptimizedImage src={source + '-onscreen'} alt="Visible" />
       <OptimizedImage src={source + '-outside'} alt="Below" /></>);
     await act(async () => {});
-    expect(vi.mocked(fetch).mock.calls.map(call => call[1]?.priority)).toEqual(['high', 'auto']);
+    expect(vi.mocked(fetch).mock.calls.map(call => call[1]?.priority)).toEqual(['high', 'low']);
   });
 
   it('starts native mobile card covers one screen early without a second fetch or remount on scroll', () => {
@@ -186,7 +187,7 @@ describe('managed MangaDex cover recovery', () => {
   });
 
   it('adopts a pending second row before intersection and does not restart it on page change', async () => {
-    vi.stubGlobal('IntersectionObserver', class { observe() {} disconnect() {} });
+    vi.stubGlobal('IntersectionObserver', class { observe() {} unobserve() {} disconnect() {} });
     let finish!: () => void;
     vi.mocked(fetch).mockImplementation(() => new Promise(resolve => { finish = () => resolve(response()); }));
     const job = acquireCover(source + '-row2', 'prefetch');
@@ -216,13 +217,12 @@ describe('managed MangaDex cover recovery', () => {
     vi.mocked(fetch).mockImplementation(() => new Promise(resolve => finish.push(() => resolve(response()))));
     render(<>{Array.from({ length: 12 }, (_, index) =>
       <OptimizedImage key={index} src={source + index} alt={'Cover ' + index} />)}</>);
-    expect(fetch).toHaveBeenCalledTimes(10);
-    expect(targets).toHaveLength(2);
-    enter(targets[1]);
-    await act(async () => finish[0]());
-    expect(vi.mocked(fetch).mock.calls[10]).toEqual([source + '11', expect.objectContaining({ priority: 'high' })]);
-    await act(async () => finish.slice(1).forEach(done => done()));
-    await act(async () => finish[11]());
+    expect(fetch).toHaveBeenCalledTimes(4);
+    expect(targets).toHaveLength(12);
+    enter(targets[11]);
+    expect(vi.mocked(fetch).mock.calls[4]).toEqual([source + '11', expect.objectContaining({ priority: 'high' })]);
+    vi.mocked(fetch).mockImplementation(async () => response());
+    await act(async () => finish.forEach(done => done()));
     expect(fetch).toHaveBeenCalledTimes(12);
   });
 

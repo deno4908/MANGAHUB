@@ -1,8 +1,9 @@
-import { useState, useRef, useEffect, useCallback, useContext, memo } from 'react';
+import { useState, useRef, useEffect, useLayoutEffect, useCallback, useContext, memo } from 'react';
 import { ImageFailureContext } from './ImageFailureContext';
 import { acquireCover, cachedCover, canCacheCover, invalidateCover, pendingCover } from '@/lib/coverCache';
 import { imageLookahead } from '@/lib/readerViewport';
 import { nativeCoverState } from '@/lib/nativeCoverWarmup';
+import { recordImageDemand, recordImagePaint } from '@/lib/imageTiming';
 import { motion } from 'framer-motion';
 import { ImageOff, RefreshCw } from 'lucide-react';
 import { useThemeStore } from '@/store/themeStore';
@@ -238,6 +239,7 @@ const OptimizedImage = memo(({
 
   // ── Visible <img> handlers ─────────────────────────────────────────────────
   const handleLoad = useCallback(() => {
+    recordImagePaint(activeSrc);
     if (!isNoCoverSrc(activeSrc)) {
       loadedCache.add(activeSrc);
       setRetryAfterAt(0);
@@ -301,8 +303,8 @@ const OptimizedImage = memo(({
     if (!inView || error || !useCoverCache) return;
     let mounted = true;
     const urgent = priority || onScreen.current;
-    const resource = acquireCover(activeSrc, urgent ? 'visible' : distant.current ? 'prefetch' : 'normal');
-    const stop = (resource.queued || distant.current) && !urgent && containerRef.current && typeof IntersectionObserver !== 'undefined'
+    const resource = acquireCover(activeSrc, urgent ? 'visible' : distant.current ? 'prefetch' : 'near');
+    const stop = !urgent && containerRef.current && typeof IntersectionObserver !== 'undefined'
       ? watchQueuedCover(containerRef.current, () => resource.promote('visible')) : undefined;
     void resource.promise.then(url => {
       if (!mounted) return;
@@ -441,6 +443,10 @@ const OptimizedImage = memo(({
     ? (coverResource?.source === activeSrc && coverResource.attempt === retryCount
       ? coverResource.url : cachedCover(activeSrc))
     : remoteSrc;
+
+  useLayoutEffect(() => {
+    if (useCoverCache && inView && imgSrc) recordImageDemand(activeSrc);
+  }, [useCoverCache, inView, imgSrc, activeSrc]);
 
   // A completed private blob can miss the browser load/error event after a tab
   // resumes. Reveal decoded bytes directly; only a genuinely stalled decode

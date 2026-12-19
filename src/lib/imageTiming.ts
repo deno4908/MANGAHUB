@@ -1,0 +1,78 @@
+// Bounded performance numbers only. Carry a slow image's timings on the next
+// existing image request, never a beacon, timer, source URL or account value.
+type Timing = { queued: number; network: number; ready: number; kind: string };
+const recent = new Map<string, Timing>();
+let pending = '';
+let worst = 0;
+let nextReport = 0;
+let averageNetwork = 0;
+let lead = 0;
+const listeners = new Set<() => void>();
+
+function changed() {
+  for (const callback of listeners) {
+    try { callback(); } catch { /* Optional lookahead must never fail a downloaded image. */ }
+  }
+}
+
+export function imageNetworkLead() { return lead; }
+export function subscribeImageNetwork(callback: () => void) {
+  listeners.add(callback);
+  return () => { listeners.delete(callback); };
+}
+
+function updateLead(network: number) {
+  averageNetwork = averageNetwork ? averageNetwork * .65 + network * .35 : network;
+  const next = averageNetwork >= 2500 ? 8 : averageNetwork >= 1200 ? 6 : 0;
+  if (next === lead) return;
+  lead = next;
+  changed();
+}
+
+function kind(url: string) {
+  if (url.includes('/truyenqq/image/')) return 'qp';
+  if (url.includes('/truyenqq/cover/')) return 'qc';
+  return url.includes('data-saver') || url.includes('%2Fdata%2F') ? 'mp' : 'mc';
+}
+const ms = (value: number) => Math.min(999999, Math.max(0, Math.round(value)));
+
+export function recordImageDownload(url: string, queued: number, network: number) {
+  if (!document.hidden) updateLead(ms(network));
+  if (!import.meta.env.PROD || document.hidden) return;
+  recent.delete(url);
+  recent.set(url, { queued: ms(queued), network: ms(network), ready: performance.now(), kind: kind(url) });
+  while (recent.size > 32) recent.delete(recent.keys().next().value!);
+}
+
+export function recordImagePaint(url: string) {
+  const value = recent.get(url);
+  if (!value) return;
+  recent.delete(url);
+  if (document.hidden) return;
+  const paint = ms(performance.now() - value.ready);
+  const total = value.queued + value.network + paint;
+  if (total < 1200 || total < worst) return;
+  worst = total;
+  pending = `v1.${value.kind}.${window.innerWidth <= 768 ? 'm' : 'd'}.${value.queued}.${value.network}.${paint}`;
+}
+
+// A prefetch can finish seconds before its img mounts. Do not mistake that
+// intentional head start for a slow browser decode.
+export function recordImageDemand(url: string) {
+  const value = recent.get(url);
+  if (value) value.ready = performance.now();
+}
+
+export function withImageTiming(url: string) {
+  if (!pending || performance.now() < nextReport) return url;
+  const target = new URL(url);
+  target.searchParams.set('mh_t', pending);
+  pending = ''; worst = 0; nextReport = performance.now() + 20000;
+  return target.href;
+}
+
+export function clearImageTiming() {
+  recent.clear(); pending = ''; worst = 0; nextReport = 0;
+  averageNetwork = 0;
+  if (lead) { lead = 0; changed(); }
+}

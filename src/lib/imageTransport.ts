@@ -1,6 +1,7 @@
 import { getAccessToken, getQQRecoveryAuthorization, isSiteAccessRestricted } from './api';
 import { fetchWithTruyenQQRelay } from './truyenqqRelay';
 import { fetchWithTimeout } from './http';
+import { withImageTiming } from './imageTiming';
 
 const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:8000';
 
@@ -16,12 +17,13 @@ export function isProtectedImage(value: string): boolean {
 export function fetchImageResponse(url: string, options: RequestInit = {}, timeout = 25_000): Promise<Response> {
   const headers = new Headers(options.headers);
   const owned = isProtectedImage(url);
+  const target = owned ? withImageTiming(url) : url;
   if (!owned) headers.delete('Authorization');
   if (owned && isSiteAccessRestricted() && getAccessToken()) {
     headers.set('Authorization', `Bearer ${getAccessToken()}`);
   }
   const request = { ...options, headers, credentials: owned ? 'include' as const : 'omit' as const, referrerPolicy: 'no-referrer' as const };
   return owned && new URL(url, window.location.origin).pathname.startsWith('/api/manga/truyenqq/')
-    ? fetchWithTruyenQQRelay(url, request, timeout, getQQRecoveryAuthorization)
-    : fetchWithTimeout(url, request, timeout);
+    ? fetchWithTruyenQQRelay(target, request, timeout, getQQRecoveryAuthorization)
+    : fetchWithTimeout(target, request, timeout);
 }

@@ -1,8 +1,9 @@
-import { useState, useRef, useEffect, useCallback, memo } from 'react';
+import { useState, useRef, useEffect, useLayoutEffect, useCallback, memo } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { getMangaDexImageFallback, getPreferredMangaDexImageUrl, rememberMangaDexImageFailure } from '@/lib/mangaDexImages';
 import { acquireReaderImage, cachedCover, canCacheReaderImage, invalidateCover } from '@/lib/coverCache';
 import { observeReaderPage, observeReaderRecovery } from '@/lib/readerViewport';
+import { recordImageDemand, recordImagePaint } from '@/lib/imageTiming';
 
 interface ReaderImageProps {
   src: string;
@@ -43,10 +44,11 @@ const ReaderImage = memo(({ src, alt, index, imageFit, pageGap, onVisible, prior
     return !!rect && rect.bottom >= -1000 && rect.top <= window.innerHeight + 1000;
   }, []);
   const completeImage = useCallback((image: HTMLImageElement) => {
+    recordImagePaint(src);
     setNaturalSize({ w:image.naturalWidth, h:image.naturalHeight });setLoaded(true);
     // The decoded element keeps its pixels after the shared blob is released.
     resourceRef.current?.release();resourceRef.current=undefined;
-  }, []);
+  }, [src]);
 
   useEffect(() => {
     const el = imgRef.current;
@@ -184,6 +186,10 @@ const ReaderImage = memo(({ src, alt, index, imageFit, pageGap, onVisible, prior
   // above still acquires the same blob and owns its lifetime until load.
   const imageSrc = !managed ? url : download?.key === key ? download.url :
     inView && !waiting && !error ? cachedCover(url) : undefined;
+
+  useLayoutEffect(() => {
+    if (managed && imageSrc) recordImageDemand(url);
+  }, [managed, imageSrc, url]);
 
   return (
     <div ref={imgRef} data-reader-page={index} style={{ marginBottom: `${pageGap}px` }} className="relative w-full min-w-0 max-w-full overflow-hidden">
