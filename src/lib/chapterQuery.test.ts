@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { QueryClient } from '@tanstack/react-query';
-import { chapterQueryOptions, prepareNextChapter, prepareReader } from './chapterQuery';
+import { chapterQueryOptions, prepareNextChapter, prepareReader, scheduleQQStart } from './chapterQuery';
 import * as cache from './coverCache';
 import { mangaApi, uploadApi } from './api';
 import { loadMangaDexChapterPages } from './mangaDexImages';
@@ -12,6 +12,35 @@ vi.mock('./mangaDexImages', async importOriginal => ({
 const id = 'qq--reader-book-123--2';
 const valid = { data: { item: { chapter_image: [{ image_file: '/api/manga/truyenqq/image/reader-book-123/2/1' }] } } };
 afterEach(() => { cache.clearCoverCache(); vi.restoreAllMocks(); vi.resetAllMocks(); vi.useRealTimers(); vi.unstubAllGlobals(); });
+
+it('prepares just one confirmed QQ start on detail and shares both downloads when opening', async () => {
+  vi.useFakeTimers();
+  const client = new QueryClient();
+  vi.stubGlobal('URL', class extends URL {
+    static createObjectURL = () => 'blob:detail';
+    static revokeObjectURL = vi.fn();
+  });
+  const transport = await import('./imageTransport');
+  const fetchPage = vi.spyOn(transport, 'fetchImageResponse').mockImplementation(async () =>
+    new Response('bytes', { headers: { 'Content-Type':'image/jpeg' } }));
+  vi.mocked(mangaApi.getChapter).mockResolvedValue(valid);
+  try {
+    scheduleQQStart(client, id)?.();
+    expect(scheduleQQStart(client, 'not-qq')).toBeUndefined();
+    vi.stubGlobal('navigator', {onLine:true, connection:{saveData:true}});
+    expect(scheduleQQStart(client,id)).toBeUndefined();
+    vi.stubGlobal('navigator', {onLine:true, connection:{effectiveType:'4g'}});
+    await vi.advanceTimersByTimeAsync(500);
+    expect(mangaApi.getChapter).not.toHaveBeenCalled();
+    const leave = scheduleQQStart(client, id);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(fetchPage).toHaveBeenCalledOnce();
+    leave?.();
+    await prepareReader(client, id);
+    expect(mangaApi.getChapter).toHaveBeenCalledOnce();
+    expect(fetchPage).toHaveBeenCalledOnce();
+  } finally { client.clear(); }
+});
 
 it('overlaps a QQ image with a cold manifest and shares the original transfer on reader mount', async () => {
   const client = new QueryClient();

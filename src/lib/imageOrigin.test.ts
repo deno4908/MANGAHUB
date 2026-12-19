@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { fetchWithTimeout } from './http';
 import { imageOriginRoute, rememberImageOrigin } from './imageOrigin';
+import { clearImageTiming, recordImageDownload } from './imageTiming';
 const url = 'https://api.mangahub.art/api/images/img?url=https%3A%2F%2Fuploads.mangadex.org%2Fpage.jpg';
 const backup = url.replace('api.mangahub.art', 'standby.mangahub.art');
 const image = () => new Response('bytes', { headers: { 'Content-Type': 'image/jpeg' } });
@@ -132,6 +133,28 @@ it('keeps the total image deadline even when bytes continue arriving', async () 
   const pending = expect(fetchWithTimeout(url, {}, 25_000)).rejects.toMatchObject({name:'AbortError'});
   await vi.advanceTimersByTimeAsync(25_000);await pending;
   expect(send).toHaveBeenCalledTimes(1);
+});
+
+it('does not restart a 3.4s mobile image on a measured slow path and still recovers a stalled one', async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal('innerWidth', 390);
+  recordImageDownload('fixture', 0, 3200);
+  const send = vi.fn().mockImplementationOnce(async (_url, options) => {
+    await new Promise(resolve => setTimeout(resolve, 3400));
+    if (options.signal.aborted) throw options.signal.reason;
+    return image();
+  }).mockImplementationOnce(stalled).mockImplementation(async () => image());
+  vi.stubGlobal('fetch', send);
+  try {
+    const first = fetchWithTimeout(page, {priority:'high'});
+    await vi.advanceTimersByTimeAsync(3400);
+    expect((await first).ok).toBe(true);
+    expect(send).toHaveBeenCalledOnce();
+    const second = fetchWithTimeout(url, {priority:'high'});
+    await vi.advanceTimersByTimeAsync(4500);
+    expect((await second).ok).toBe(true);
+    expect(send.mock.calls.map(v => v[0])).toEqual([page,url,backup]);
+  } finally { clearImageTiming(); }
 });
 
 it('keeps healthy mobile image requests on one connection during radio and TLS queueing', async () => {

@@ -14,6 +14,7 @@ import type { ReadingHistory } from '@/lib/readingHistory';
 import { adaptMangaDetail, getChapterPageFallback } from '@/lib/adapters';
 import { getMangaDetailPath, normalizeMangaDexId } from '@/lib/mangaLinks';
 import { prepareNextChapter, prepareReader } from '@/lib/chapterQuery';
+import { imageNetworkLead } from '@/lib/imageTiming';
 import { getPreferredMangaDexImageUrl, warmMangaDexPage } from '@/lib/mangaDexImages';
 import { incrementMangaViewsInQueryCache, invalidateMangaRealtimeQueries } from '@/lib/querySync';
 import { retainCachedCover, canCacheReaderImage, warmReaderImages, prioritizeReaderImages } from '@/lib/coverCache';
@@ -733,8 +734,12 @@ const ChapterReader = ({ library }: { library?: LibraryReaderData } = {}) => {
   useEffect(() => {
     if (imageLoadingMode === 'standard' || document.hidden || navigator.onLine === false) return;
     if (prefetchTriggeredRef.current || !nextChapter || totalPages === 0) return;
-    const pagesFromEnd = isPrivate ? 2 : imageLoadingMode === 'aggressive' ||
-      (totalPages >= 18 && parseQQChapter(nextChapter.id)) ? 5 : 3;
+    const normalMargin = imageLoadingMode === 'aggressive' ? 5 : 3;
+    // Give a slow QQ chapter lookup an earlier start without fetching extra
+    // pages or starting at the top of a short chapter.
+    const pagesFromEnd = isPrivate ? 2 : parseQQChapter(nextChapter.id)
+      ? Math.max(normalMargin, totalPages >= 18 ? 5 : 0, Math.min(imageNetworkLead(), Math.floor(totalPages / 3)))
+      : normalMargin;
     if (readingPage < Math.max(1, totalPages - pagesFromEnd) || readingPage >= totalPages) return;
     if (store.mode === 'horizontal' && readingPage !== useReaderStore.getState().currentPage) return;
     if (isPrivate) {

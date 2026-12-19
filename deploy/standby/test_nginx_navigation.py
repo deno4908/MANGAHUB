@@ -40,7 +40,7 @@ class StandbyNavigationTests(unittest.TestCase):
                 value = {'method': self.command, 'path': self.path, 'body': body.decode()}
                 cls.backend_calls.append(value)
                 data = json.dumps(value).encode()
-                self.send_response(405 if self.path == '/auth/unsupported' else 200)
+                self.send_response(405 if self.path in ['/auth/unsupported', '/api/images/unsupported'] else 200)
                 self.send_header('Content-Type', 'application/json')
                 self.send_header('Content-Length', str(len(data)))
                 self.end_headers()
@@ -130,6 +130,15 @@ class StandbyNavigationTests(unittest.TestCase):
                     self.assertEqual(headers.get('Cache-Control'), 'private, no-store')
                     if method == 'HEAD':
                         self.assertFalse(body)
+
+    def test_image_server_timing_only_reports_numeric_durations_for_successful_images(self):
+        for path in ['/api/manga/truyenqq/image/book-123/4/1', '/api/images/img?url=fixture',
+                     '/api/images/cover-batch?c=one&c=two']:
+            status, headers, _ = self.request(path, accept='image/*')
+            self.assertEqual(status, 200)
+            self.assertRegex(headers.get('Server-Timing', ''), r'^app;dur=[0-9]{4,6}$')
+        for path in ['/', '/api/images/unsupported', '/api/manga/chapter/qq--book-123--4']:
+            self.assertNotIn('Server-Timing', self.request(path)[1])
 
     def test_document_post_returns_spa_without_a_redirect_or_upstream(self):
         before = len(self.backend_calls)

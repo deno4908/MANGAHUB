@@ -1,6 +1,6 @@
 // Bounded performance numbers only. Carry a slow image's timings on the next
 // existing image request, never a beacon, timer, source URL or account value.
-type Timing = { queued: number; network: number; ready: number; kind: string; wait?: number };
+type Timing = { queued: number; network: number; ready: number; kind: string; wait?: number; app?: number };
 // The transport buffers the body to enforce an idle deadline. Preserve when
 // the final headers arrived, including any wait for a previous failed leg.
 const headerTimes = new WeakMap<Response, number>();
@@ -46,11 +46,16 @@ function kind(url: string) {
 }
 const ms = (value: number) => Math.min(999999, Math.max(0, Math.round(value)));
 
-export function recordImageDownload(url: string, queued: number, network: number, wait?: number) {
-  if (!document.hidden) updateLead(ms(network));
+export function recordImageDownload(url: string, queued: number, network: number, wait?: number, serverTiming?: string | null) {
+  const raw = serverTiming?.match(/(?:^|,)\s*app;dur=(\d{1,6})(?:\s*,|$)/)?.[1];
+  const app = raw && wait !== undefined && Number(raw) <= wait + 2 ? ms(Number(raw)) : undefined;
+  // Slow source HTML is a one-off cost on a cold QQ chapter. It should not
+  // reduce network capacity for all the pages that follow it.
+  if (!document.hidden) updateLead(ms(network - (app ?? 0)));
   if (!import.meta.env.PROD || document.hidden) return;
   recent.delete(url);
-  recent.set(url, { queued: ms(queued), network: ms(network), ready: performance.now(), kind: kind(url),
+  const first = app !== undefined && /\/truyenqq\/image\/[^/]+\/[^/]+\/1(?:\?|$)/.test(url);
+  recent.set(url, { queued: ms(queued), network: ms(network), ready: performance.now(), kind: first ? 'qf' : kind(url), app,
     wait: wait === undefined ? undefined : ms(Math.min(network, wait)) });
   while (recent.size > 32) recent.delete(recent.keys().next().value!);
 }
@@ -65,7 +70,8 @@ export function recordImagePaint(url: string) {
   if (total < 1200 || total < worst) return;
   worst = total;
   const metric = `${value.kind}.${window.innerWidth <= 768 ? 'm' : 'd'}.${value.queued}.${value.network}.${paint}`;
-  pending = value.wait === undefined ? 'v1.' + metric : 'v2.' + metric + '.' + value.wait;
+  pending = value.wait === undefined ? 'v1.' + metric : value.app === undefined
+    ? 'v2.' + metric + '.' + value.wait : 'v3.' + metric + '.' + value.wait + '.' + value.app;
 }
 
 // Native CDN images never go through fetchImageResponse. Use the browser's

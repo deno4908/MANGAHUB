@@ -101,7 +101,10 @@ export async function deliverCovers(jobs: CoverJob[], auth: string) {
       }
       const job = jobs[i];
       if (!waiting.delete(job)) continue;
-      const response = new Response(body, { headers: { 'Content-Type': types[parts[i][0]] } });
+      const headers = new Headers({ 'Content-Type': types[parts[i][0]] });
+      const timing = result.headers.get('Server-Timing');
+      if (timing) headers.set('Server-Timing', timing);
+      const response = new Response(body, { headers });
       markImageHeaders(response, headersAt);
       job.resolve(response);
     }

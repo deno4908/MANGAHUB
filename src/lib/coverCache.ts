@@ -207,7 +207,8 @@ async function complete(entry: Entry, response: Response, sentAt: number) {
   }
   const blob = await response.blob();
   if (!blob.size || entry.controller.signal.aborted) throw new DOMException('Cover cancelled', 'AbortError');
-  recordImageDownload(entry.key, sentAt - entry.queuedAt, performance.now() - sentAt, imageHeaderWait(response, sentAt));
+  recordImageDownload(entry.key, sentAt - entry.queuedAt, performance.now() - sentAt,
+    imageHeaderWait(response, sentAt), response.headers.get('Server-Timing'));
   entry.objectUrl = URL.createObjectURL(blob);
   entry.bytes = blob.size;
   entry.expires = Date.now() + lifetime(entry);
@@ -258,22 +259,70 @@ function startPacket(group: Entry[]) {
   void fetchCachedCovers(jobs).finally(() => { packets--; pump(); });
 }
 
+let reloadTimer: number | undefined;
+
+// Chrome can keep the old document alive until the new response arrives.
+// Browser-initiated reloads can skip the Navigation API's navigate event.
+// Neither listener prevents navigation or interferes with history writes.
+export function watchReaderReload() {
+  const navigation = (window as Window & { navigation?: EventTarget }).navigation;
+  const resume = () => {
+    if (reloadTimer === undefined) return;
+    window.clearTimeout(reloadTimer);
+    reloadTimer = undefined;
+    pump();
+  };
+  const pause = () => {
+    window.clearTimeout(reloadTimer);
+    reloadTimer = window.setTimeout(resume, 8_000);
+  };
+  const navigate = (event: Event) => {
+    const { navigationType, signal } = event as Event & { navigationType: string; signal?: AbortSignal };
+    if (navigationType !== 'reload' || event.defaultPrevented || signal?.aborted) return;
+    pause();
+    signal?.addEventListener('abort', resume, { once: true });
+  };
+  navigation?.addEventListener('navigate', navigate);
+  navigation?.addEventListener('navigateerror', resume);
+  window.addEventListener('beforeunload', pause);
+  window.addEventListener('pageshow', resume);
+  return () => {
+    navigation?.removeEventListener('navigate', navigate);
+    navigation?.removeEventListener('navigateerror', resume);
+    window.removeEventListener('beforeunload', pause);
+    window.removeEventListener('pageshow', resume);
+    resume();
+  };
+}
+
 function pump(flush = false) {
-  while (active.size + packets < MAX_ACTIVE && waiting.length) {
+  if (reloadTimer !== undefined) return;
+  // A larger lookahead should queue work, not flood a slow radio. Resume
+  // normal throughput automatically when recent transfers become fast again.
+  const lead = imageNetworkLead();
+  const phone = window.innerWidth <= 768;
+  const congested = lead >= 8 || (phone && lead > 0);
+  const limit = congested ? (phone ? 5 : 7) : MAX_ACTIVE;
+  while (active.size + packets < limit && waiting.length) {
     // An image promoted into the viewport no longer occupies a background
     // slot. Count the current priorities, including active reader promotions.
     let prefetching = packets;
-    for (const job of active) if (background(job.priority)) prefetching++;
+    let opening = false;
+    for (const job of active) {
+      if (background(job.priority)) prefetching++;
+      if (job.firstQQ && job.priority === 'visible' && job.users) opening = true;
+    }
+    const backgroundLimit = opening && (phone || congested) ? 1 : congested ? 2 : MAX_PREFETCH_ACTIVE;
     // On a slow connection reserve one slot for a newly opened chapter.
     // Never interrupt an active download to make room for the first page.
-    const reserve = imageNetworkLead() > 0 && active.size + packets === MAX_ACTIVE - 1;
+    const reserve = lead > 0 && active.size + packets === limit - 1;
     // Pick the first eligible job at the best priority in a single pass.
     // Sorting the whole queue on every viewport change costs time on phones.
     let next = -1, best = Infinity;
     for (let i = 0; i < waiting.length; i++) {
       const candidate = waiting[i];
       if (reserve && !(candidate.reader && candidate.priority === 'visible')) continue;
-      if (prefetching >= MAX_PREFETCH_ACTIVE && background(candidate.priority)) continue;
+      if (prefetching >= backgroundLimit && background(candidate.priority)) continue;
       if (packets >= 2 && candidate.card && batchEnabled() && background(candidate.priority)) continue;
       // A freshly opened QQ chapter takes the first free slot even while the
       // last screen's images are still handing over. Respect background caps.
@@ -316,7 +365,7 @@ function pump(flush = false) {
     void (async () => {
       try {
         const response = await fetchImageResponse(entry.key, { signal: entry.controller.signal,
-          priority: entry.priority === 'visible' || entry.reader && entry.priority === 'near' ? 'high' :
+          priority: entry.priority === 'visible' || entry.reader && entry.priority === 'near' && !opening ? 'high' :
             background(entry.priority) ? 'low' : 'auto' }, entry.timeout);
         const objectUrl = await complete(entry, response, sentAt);
         entry.resolve(objectUrl);

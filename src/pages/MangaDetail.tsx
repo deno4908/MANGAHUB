@@ -1,7 +1,7 @@
 import { useParams, Link, useNavigate, useLocation } from 'react-router-dom';
 import { useMangaDetail, useIsBookmarked, useIsFollowing, useToggleBookmark, useToggleFollow, useMangaReadingHistory, useRateManga } from '@/hooks/useApi';
 import { resolveResumeChapter } from '@/lib/readingHistory';
-import { prepareReader } from '@/lib/chapterQuery';
+import { prepareReader, scheduleQQStart } from '@/lib/chapterQuery';
 import { MANGADEX_FAST_CHAPTER_LIMIT } from '@/lib/mangaDetailQuery';
 import { useUserStore } from '@/store/userStore';
 import { useSettingsStore } from '@/store/settingsStore';
@@ -344,8 +344,7 @@ const MangaDetail = () => {
     enabled: !!detailReadySlug && canUseUserMangaState && !!manga,
   });
   const qc = useQueryClient();
-  // Start the reader's exact query on navigation, while its JS and transition
-  // are still loading. No requests on hover, touch start, or scrolling.
+  // Adopt the confirmed primary read or start a different chapter on navigation.
   const startChapterLoad = (id: string) => {
     if (!id) return;
     void import('./ChapterReader').catch(() => {});
@@ -656,6 +655,34 @@ const MangaDetail = () => {
     setMangaDexGroupId('');
   }, [mangaDexGroupId, mangaDexGroupOptions]);
 
+  const latestHistory = readingHistory.data;
+  const resumeChapter = resolveResumeChapter(latestHistory, mergedChapters, detailReadySlug);
+  const savedChapterUnavailable = !!latestHistory && !resumeChapter;
+
+  // Deduplicate chapters by number (same logic as ChapterList) — keep first/primary per number
+  const dedupedChapters = (() => {
+    const byNumber = [...visibleChapters].sort((a, b) => (a.number ?? 0) - (b.number ?? 0));
+    const seen = new Map<number, typeof visibleChapters[0]>();
+    for (const ch of byNumber) {
+      const num = ch.number ?? 0;
+      if (!seen.has(num)) seen.set(num, ch);
+    }
+    return Array.from(seen.values());
+  })();
+
+  // First chapter = chapter with the smallest number (sorted ascending)
+  const firstChapter = dedupedChapters[0];
+
+  // "Đọc ngay": go to saved progress if any, otherwise always start from chapter 1
+  const startChapter = resumeChapter || firstChapter;
+  const preloadEnabled = useSettingsStore(s => s.settings.reader?.imageLoading !== 'standard');
+  const prepareId = preloadEnabled && !isMangaDex && fetchedManga && canUseUserMangaState &&
+    readingHistory.isSuccess && !readingHistory.isFetching && !savedChapterUnavailable &&
+    (!latestHistory || latestHistory.page <= 1) ? startChapter?.id : undefined;
+  useEffect(() => {
+    if (prepareId) return scheduleQQStart(qc, prepareId);
+  }, [qc, prepareId]);
+
   if (isLoading) {
     return <MangaDetailLoader />;
   }
@@ -739,26 +766,6 @@ const MangaDetail = () => {
     );
   }
 
-  const latestHistory = readingHistory.data;
-  const resumeChapter = resolveResumeChapter(latestHistory, mergedChapters, detailReadySlug);
-  const savedChapterUnavailable = !!latestHistory && !resumeChapter;
-
-  // Deduplicate chapters by number (same logic as ChapterList) — keep first/primary per number
-  const dedupedChapters = (() => {
-    const byNumber = [...visibleChapters].sort((a, b) => (a.number ?? 0) - (b.number ?? 0));
-    const seen = new Map<number, typeof visibleChapters[0]>();
-    for (const ch of byNumber) {
-      const num = ch.number ?? 0;
-      if (!seen.has(num)) seen.set(num, ch);
-    }
-    return Array.from(seen.values());
-  })();
-
-  // First chapter = chapter with the smallest number (sorted ascending)
-  const firstChapter = dedupedChapters[0];
-
-  // "Đọc ngay": go to saved progress if any, otherwise always start from chapter 1
-  const startChapter = resumeChapter || firstChapter;
   const chapterMap = Object.fromEntries(
     manga.chapters.map((ch) => [ch.id, `Chương ${ch.number}`])
   );

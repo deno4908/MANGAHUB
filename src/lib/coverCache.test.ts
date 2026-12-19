@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { recordImageDownload } from './imageTiming';
 import * as transport from './imageTransport';
-import { acquireCover, acquireReaderImage, cachedCover, canCacheCover, clearCoverCache, invalidateCover, prioritizeReaderImages, retainCachedCover, warmCovers, warmReaderImages } from './coverCache';
+import { acquireCover, acquireReaderImage, cachedCover, canCacheCover, clearCoverCache, invalidateCover, prioritizeReaderImages, retainCachedCover, warmCovers, warmReaderImages, watchReaderReload } from './coverCache';
 const origin = import.meta.env.VITE_API_URL || 'http://localhost:8000';
 const cover = (id: number) => `${origin}/api/manga/truyenqq/cover/book-${id}`;
 const image = () => new Response(new Blob(['bytes'], { type: 'image/jpeg' }), { headers: { 'content-type': 'image/jpeg' } });
@@ -264,6 +264,56 @@ it('cancels only an unused request and never caches HTTP or non-image errors', a
   expect(cachedCover(cover(2))).toBeUndefined();
   vi.mocked(fetch).mockResolvedValueOnce(new Response('<html>maintenance</html>', { headers: { 'content-type': 'text/html' } }));
   const html = acquireCover(cover(3)); await expect(html.promise).rejects.toThrow(); html.release();
+});
+
+it('holds new image jobs only during a real reload and resumes them on cancel or timeout', async () => {
+  vi.useFakeTimers();
+  const nav = new EventTarget();
+  const controller = new AbortController();
+  vi.stubGlobal('navigation', nav);
+  const cleanup = watchReaderReload();
+  const reload = () => nav.dispatchEvent(Object.assign(new Event('navigate'), {
+    navigationType: 'reload', signal: controller.signal,
+  }));
+  try {
+    nav.dispatchEvent(Object.assign(new Event('navigate'), { navigationType: 'push' }));
+    const first = acquireCover(cover(1));
+    await first.promise;
+    reload();
+    const next = acquireCover(cover(2));
+    expect(next.queued).toBe(true);
+    controller.abort();
+    await next.promise;
+    const leaving = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(leaving);
+    expect(leaving.defaultPrevented).toBe(false);
+    const third = acquireCover(cover(3));
+    expect(third.queued).toBe(true);
+    await vi.advanceTimersByTimeAsync(8000);
+    await third.promise;
+    expect(fetch).toHaveBeenCalledTimes(3);
+    [first, next, third].forEach(job => job.release());
+  } finally { cleanup?.(); }
+});
+
+it('limits competing work while opening the first QQ page on a slow phone and restores normal capacity', async () => {
+  vi.stubGlobal('innerWidth', 390);
+  recordImageDownload('slow',0,3600);
+  const finish: Array<() => void> = [];
+  vi.mocked(fetch).mockImplementation(() => new Promise(resolve => { finish.push(() => resolve(image())); }));
+  const page = (n: number) => origin + '/api/manga/truyenqq/image/book-123/2/' + n;
+  const first = acquireReaderImage(page(1), 'visible');
+  const background = [2,3,4,5].map(n => acquireReaderImage(page(n), 'near'));
+  expect(vi.mocked(fetch).mock.calls.map(call => call[1]?.priority)).toEqual(['high','low']);
+  const visible = [6,7,8,9].map(n => acquireReaderImage(page(n), 'visible'));
+  expect(fetch).toHaveBeenCalledTimes(5);
+  expect(visible[3].queued).toBe(true);
+  vi.mocked(fetch).mockImplementation(async () => image());
+  finish.forEach(done => done());
+  const jobs = [first, ...background, ...visible];
+  await Promise.all(jobs.map(job => job.promise));
+  expect(fetch).toHaveBeenCalledTimes(jobs.length);
+  jobs.forEach(job => job.release());
 });
 
 it('limits active downloads and aborts queued covers after leaving a page', async () => {
