@@ -15,7 +15,11 @@ export async function prepareReader(client: QueryClient, id: string) {
   if (state?.status !== 'success' || state.isInvalidated || !state.data?.pages.length) return;
   const connection = (navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
   const limit = connection?.saveData || connection?.effectiveType?.includes('2g') ? 1 : 2;
-  warmReaderImages(state.data.pages.slice(0, limit), 'near');
+  // Navigation has already started. Do not put the first visible page behind
+  // the four speculative slots from the screen we are leaving. The remaining
+  // page keeps its background priority and shares the same request on mount.
+  warmReaderImages(state.data.pages.slice(0, 1), 'visible');
+  if (limit > 1) warmReaderImages(state.data.pages.slice(1, limit), 'prefetch');
 }
 
 export function chapterQueryOptions(chapterId?: string) {

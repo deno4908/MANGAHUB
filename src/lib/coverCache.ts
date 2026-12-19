@@ -335,7 +335,7 @@ export function prioritizeReaderImages(urls: string[]) {
   }
 }
 
-export function warmReaderImages(urls: string[], priority: 'near' | 'prefetch' = 'prefetch'): () => void {
+export function warmReaderImages(urls: string[], priority: 'visible' | 'near' | 'prefetch' = 'prefetch'): () => void {
   const resources = [...new Set(urls)].filter(canCacheReaderImage).slice(0, 6)
     .map(url => acquireReaderImage(url, priority));
   resources.forEach(resource => { void resource.promise.then(resource.release, resource.release); });

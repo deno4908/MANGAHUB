@@ -268,6 +268,28 @@ it('prioritizes imminent pages without adding background slots or repeating thei
   first.release(); fifth.release(); stop();
 });
 
+it('starts the first navigated reader page while four background downloads are still active', async () => {
+  const finish: Array<() => void> = [];
+  vi.mocked(fetch).mockImplementation(() => new Promise(resolve => { finish.push(() => resolve(image())); }));
+  const oldPage = warmCovers([0, 1, 2, 3].map(cover));
+  expect(fetch).toHaveBeenCalledTimes(4);
+  const firstUrl = origin + '/api/manga/truyenqq/image/book-123/1/1';
+  const followingUrl = origin + '/api/manga/truyenqq/image/book-123/1/2';
+  const first = warmReaderImages([firstUrl], 'visible');
+  const following = warmReaderImages([followingUrl], 'prefetch');
+  expect(fetch).toHaveBeenCalledTimes(5);
+  expect(vi.mocked(fetch).mock.calls[4][0]).toBe(firstUrl);
+  expect(vi.mocked(fetch).mock.calls[4][1]?.priority).toBe('high');
+  finish.splice(0).forEach(done => done());
+  await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(6));
+  finish.splice(0).forEach(done => done());
+  await vi.waitFor(() => expect(cachedCover(followingUrl)).toBeDefined());
+  const reader = acquireReaderImage(firstUrl, 'visible');
+  await reader.promise;
+  expect(fetch).toHaveBeenCalledTimes(6);
+  reader.release(); first(); following(); oldPage();
+});
+
 it('allows an in-flight image to transfer from a preload to its reader without restarting', async () => {
   const url = cover(7);
   const warm = acquireReaderImage(url, 'prefetch');
