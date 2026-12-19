@@ -12,7 +12,10 @@ const state = vi.hoisted(() => ({
   loadUser: vi.fn().mockResolvedValue(undefined), logout: vi.fn().mockResolvedValue(undefined), fetchNotifications: vi.fn().mockResolvedValue(undefined),
 }));
 vi.mock("@/store/userStore", () => ({ useUserStore: (select?: (value: typeof state) => unknown) => select ? select(state) : state }));
-vi.mock("@/store/settingsStore", () => ({ useSettingsStore: (select: (value: unknown) => unknown) => select({ loadSettings: vi.fn().mockResolvedValue(undefined) }) }));
+vi.mock("@/store/settingsStore", () => ({ useSettingsStore: (select: (value: unknown) => unknown) => select({
+  settings: { privacy: { showMatureContent: false } },
+  loadSettings: vi.fn().mockResolvedValue(undefined),
+}) }));
 vi.mock("@/hooks/useCatalogUpdates", () => ({ CatalogUpdates: () => <div data-testid="catalog-stream" /> }));
 vi.mock("@/lib/api", async importOriginal => {
   const actual = await importOriginal<typeof import("@/lib/api")>();
