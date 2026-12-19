@@ -4,6 +4,27 @@ import { fetchWithTimeout } from './http';
 
 afterEach(() => { clearImageTiming();vi.restoreAllMocks();vi.unstubAllEnvs();vi.unstubAllGlobals();vi.useRealTimers(); });
 
+it.each([
+  ['reload', 4621, 'http/1.1', 'r1.h1.m.4619.0.0.2'],
+  ['reload', 6050, 'h3', 'r1.h3.m.4619.0.0.1431'],
+  ['navigate', 6050, 'h3', null],
+  ['reload', 300, 'h2', null],
+])('reports only slow reload durations once on an existing image request (%s, %d ms)', async (type, responseStart, nextHopProtocol, expected) => {
+  vi.resetModules();
+  const timing = await import('./imageTiming');
+  vi.stubEnv('PROD', true);
+  vi.stubGlobal('innerWidth', 390);
+  const navigation = vi.fn(() => [{
+    type, name: 'https://standby.mangahub.art/chapter/example', nextHopProtocol,
+    requestStart: 4619, responseStart, domainLookupStart: 0, domainLookupEnd: 0, connectStart: 0, connectEnd: 0,
+  }]);
+  vi.stubGlobal('performance', {getEntriesByType: navigation, now: () => 6000});
+  const url = 'https://standby.mangahub.art/api/images/img?url=page';
+  expect(new URL(timing.withImageTiming(url)).searchParams.get('mh_t')).toBe(expected);
+  expect(timing.withImageTiming(url)).toBe(url);
+  expect(navigation).toHaveBeenCalledOnce();
+});
+
 it('separates final header latency from body transfer even when the transport buffers the image', async () => {
   vi.useFakeTimers();
   vi.stubEnv('PROD',true);
