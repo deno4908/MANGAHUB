@@ -1,7 +1,35 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { imageLookahead, observeReaderPage, observeReaderRecovery } from './readerViewport';
+import { clearImageTiming, recordImageDownload } from './imageTiming';
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => { clearImageTiming();vi.unstubAllGlobals(); });
+
+it('extends only pages not yet queued when real image delivery is slow, and retains data saver', () => {
+  const observers: any[] = [];
+  vi.stubGlobal('innerWidth',390);vi.stubGlobal('innerHeight',844);
+  vi.stubGlobal('navigator',{hardwareConcurrency:8,connection:{effectiveType:'4g'}});
+  vi.stubGlobal('IntersectionObserver', class {
+    observe=vi.fn();unobserve=vi.fn();disconnect=vi.fn();
+    constructor(public callback: IntersectionObserverCallback, public options: IntersectionObserverInit) { observers.push(this); }
+  });
+  const first=document.createElement('div'), next=document.createElement('div');
+  const ready=vi.fn(), upcoming=vi.fn();
+  const stopFirst=observeReaderPage(first,{near:ready,visible:vi.fn()});
+  const stopNext=observeReaderPage(next,{near:upcoming,visible:vi.fn()});
+  try {
+    observers[0].callback([{target:first,isIntersecting:true}]);
+    recordImageDownload('slow-image',0,4000);
+    expect(observers).toHaveLength(3);
+    expect(observers[2].options.rootMargin).toBe('1000px 0px 6752px 0px');
+    expect(observers[2].observe.mock.calls).toEqual([[next]]);
+    observers[2].callback([{target:next,isIntersecting:true}]);
+    expect(ready).toHaveBeenCalledTimes(1);expect(upcoming).toHaveBeenCalledTimes(1);
+    vi.stubGlobal('navigator',{hardwareConcurrency:8,connection:{effectiveType:'4g',saveData:true}});
+    expect(imageLookahead(1000,true)).toBe('1000px 0px');
+  } finally { stopFirst();stopNext(); }
+  recordImageDownload('slower-image',0,10000);
+  expect(observers).toHaveLength(3);
+});
 
 it('starts loading ahead of the scroll on mobile and desktop without extending the area behind', () => {
   vi.stubGlobal('navigator', { hardwareConcurrency: 6, connection: { effectiveType: '4g' } });

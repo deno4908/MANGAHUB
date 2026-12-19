@@ -4,6 +4,7 @@ import { fetchImageResponse, isProtectedImage } from './imageTransport';
 import { clearQQRecovery } from './truyenqqRelay';
 import { normalizeMangaDexId } from './mangaLinks';
 import { retryAfterMs } from './retryAfter';
+import { clearImageTiming, recordImageDownload } from './imageTiming';
 const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:8000';
 const TTL = 2 * 60_000;
 const CARD_TTL = 8 * 60_000;
@@ -27,6 +28,8 @@ type Entry = {
   objectUrl?: string; bytes: number; expires: number;
   priority: CoverPriority;
   timeout: number;
+  queuedAt: number;
+  reader: boolean;
   thumbnailId?: string;
   borrowedUntil?: number;
   pageIdentity?: string;
@@ -183,13 +186,14 @@ function pump() {
     const entry = waiting.splice(next, 1)[0];
     if (entry.controller.signal.aborted || !entry.users) continue;
     entry.started = true;
+    const sentAt = performance.now();
     active.add(entry);
     const timer = window.setTimeout(() => entry.controller.abort(), entry.timeout);
     void (async () => {
       try {
         const response = await fetchImageResponse(entry.key, { signal: entry.controller.signal,
-          priority: entry.priority === 'visible' || entry.priority === 'near' ? 'high' :
-            entry.priority === 'prefetch' ? 'low' : 'auto' }, entry.timeout);
+          priority: entry.priority === 'visible' || entry.reader && entry.priority === 'near' ? 'high' :
+            background(entry.priority) ? 'low' : 'auto' }, entry.timeout);
         if (!response.ok || !response.headers.get('content-type')?.toLowerCase().startsWith('image/')) {
           throw Object.assign(new Error('Cover unavailable'), {
             retryAfterMs: retryAfterMs(response),
@@ -197,6 +201,7 @@ function pump() {
         }
         const blob = await response.blob();
         if (!blob.size || entry.controller.signal.aborted) throw new DOMException('Cover cancelled', 'AbortError');
+        recordImageDownload(entry.key, sentAt - entry.queuedAt, performance.now() - sentAt);
         entry.objectUrl = URL.createObjectURL(blob);
         entry.bytes = blob.size;
         entry.expires = Date.now() + lifetime(entry);
@@ -249,19 +254,20 @@ export function invalidateCover(value: string) {
   if (entry?.objectUrl) discard(entry);
 }
 
-export function acquireCover(key: string, priority: CoverPriority = 'normal', timeout = 15_000) {
+export function acquireCover(key: string, priority: CoverPriority = 'normal', timeout = 15_000, reader = false) {
   let entry = sharedEntry(key);
   if (entry?.objectUrl && entry.expires <= Date.now() && !entry.users) { discard(entry); entry = sharedEntry(key); }
   if (!entry) {
     let resolve!: Entry['resolve'], reject!: Entry['reject'];
     const promise = new Promise<string>((yes, no) => { resolve = yes; reject = no; });
     entry = { key, users: 0, controller: new AbortController(), started: false, promise, resolve, reject,
-      bytes: 0, expires: 0, priority, timeout, thumbnailId: mangaDexThumbnail(key, false),
+      bytes: 0, expires: 0, priority, timeout, reader, queuedAt: performance.now(), thumbnailId: mangaDexThumbnail(key, false),
       pageIdentity: mangaDexPage(key) };
     entries.set(key, entry);
     waiting.push(entry);
   }
   const current = entry;
+  if (reader) current.reader = true;
   if (priorityOrder[priority] < priorityOrder[current.priority]) current.priority = priority;
   current.users++;
   // Touch the entry so eviction favors images from older pages.
@@ -294,6 +300,7 @@ export function acquireCover(key: string, priority: CoverPriority = 'normal', ti
 }
 
 export function clearCoverCache() {
+  clearImageTiming();
   clearQQRecovery();
   for (const entry of entries.values()) {
     entry.controller.abort();
@@ -316,7 +323,7 @@ export function canCacheReaderImage(url: string) {
 }
 
 export function acquireReaderImage(url: string, priority: CoverPriority = 'normal') {
-  return acquireCover(url, priority, 25_000);
+  return acquireCover(url, priority, 25_000, true);
 }
 
 // A fast scroll can leave skipped pages in the one-shot observer queue.
