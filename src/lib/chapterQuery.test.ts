@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { QueryClient } from '@tanstack/react-query';
-import { chapterQueryOptions, prepareReader } from './chapterQuery';
+import { chapterQueryOptions, prepareNextChapter, prepareReader } from './chapterQuery';
 import * as cache from './coverCache';
 import { mangaApi, uploadApi } from './api';
 import { loadMangaDexChapterPages } from './mangaDexImages';
@@ -38,6 +38,53 @@ it('overlaps a QQ image with a cold manifest and shares the original transfer on
     expect(await reader.promise).toEqual('blob:qq-test');
     reader.release();
     expect(fetchPage).toHaveBeenCalledOnce();
+  } finally { client.clear(); }
+});
+
+it('starts one imminent QQ image before the next list returns and adopts it on an early click', async () => {
+  const client = new QueryClient();
+  const first = (import.meta.env.VITE_API_URL || 'http://localhost:8000') + valid.data.item.chapter_image[0].image_file;
+  vi.stubGlobal('URL', class extends URL {
+    static createObjectURL = () => 'blob:next-first';
+    static revokeObjectURL = vi.fn();
+  });
+  const transport = await import('./imageTransport');
+  let finishImage!: (response: Response) => void;
+  const fetchPage = vi.spyOn(transport, 'fetchImageResponse').mockImplementation(() =>
+    new Promise(resolve => { finishImage = resolve; }));
+  let finishManifest!: (data: typeof valid) => void;
+  vi.mocked(mangaApi.getChapter).mockReturnValueOnce(new Promise(resolve => { finishManifest = resolve; }));
+  try {
+    let current = true;
+    const prefetch = prepareNextChapter(client, id, () => current);
+    expect(fetchPage).toHaveBeenCalledWith(first, expect.objectContaining({ priority: 'high' }), 25000);
+    current = false;
+    const opening = prepareReader(client, id);
+    finishManifest(valid);
+    await Promise.all([prefetch, opening]);
+    const reader = cache.acquireReaderImage(first, 'visible');
+    finishImage(new Response('bytes', { headers: { 'Content-Type': 'image/jpeg' } }));
+    expect(await reader.promise).toBe('blob:next-first');
+    reader.release();
+    expect(mangaApi.getChapter).toHaveBeenCalledOnce();
+    expect(fetchPage).toHaveBeenCalledOnce();
+  } finally { client.clear(); }
+});
+
+it('releases a denied or mismatched QQ next page and never uses it instead of the manifest', async () => {
+  const client = new QueryClient();
+  const release = vi.fn();
+  const warm = vi.spyOn(cache, 'warmReaderImages').mockReturnValue(release);
+  vi.mocked(mangaApi.getChapter).mockRejectedValueOnce(Object.assign(new Error('denied'), { status: 403 }));
+  try {
+    await prepareNextChapter(client, id, () => true);
+    expect(release).toHaveBeenCalledOnce();
+    expect(warm).toHaveBeenCalledOnce();
+    vi.mocked(mangaApi.getChapter).mockResolvedValueOnce({ data: { item: {
+      chapter_image: [{ image_file: '/api/manga/truyenqq/image/reader-book-123/2/2' }],
+    } } });
+    await prepareNextChapter(client, id, () => false);
+    expect(warm).toHaveBeenCalledOnce();
   } finally { client.clear(); }
 });
 

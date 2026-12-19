@@ -1,6 +1,7 @@
 // Private, bounded, in-memory cover bytes. Never persist account assets or use a
 // shared CDN cache; SiteAccessGate and logout discard this cache on access loss.
-import { fetchImageResponse, isProtectedImage } from './imageTransport';
+import { batchEnabled, maxBatch } from './coverBatch';
+import { batchCard, fetchCachedCovers, fetchImageResponse, isProtectedImage } from './imageTransport';
 import { clearQQRecovery } from './truyenqqRelay';
 import { normalizeMangaDexId } from './mangaLinks';
 import { retryAfterMs } from './retryAfter';
@@ -31,6 +32,8 @@ type Entry = {
   timeout: number;
   queuedAt: number;
   reader: boolean;
+  firstQQ: boolean;
+  card?: string;
   thumbnailId?: string;
   borrowedUntil?: number;
   pageIdentity?: string;
@@ -196,15 +199,74 @@ function prune() {
   }
 }
 
-function pump() {
-  while (active.size < MAX_ACTIVE && waiting.length) {
+async function complete(entry: Entry, response: Response, sentAt: number) {
+  if (!response.ok || !response.headers.get('content-type')?.toLowerCase().startsWith('image/')) {
+    throw Object.assign(new Error('Cover unavailable'), {
+      retryAfterMs: retryAfterMs(response),
+    });
+  }
+  const blob = await response.blob();
+  if (!blob.size || entry.controller.signal.aborted) throw new DOMException('Cover cancelled', 'AbortError');
+  recordImageDownload(entry.key, sentAt - entry.queuedAt, performance.now() - sentAt, imageHeaderWait(response, sentAt));
+  entry.objectUrl = URL.createObjectURL(blob);
+  entry.bytes = blob.size;
+  entry.expires = Date.now() + lifetime(entry);
+  if (entry.thumbnailId) entry.borrowedUntil = Date.now() + TTL;
+  bytes += blob.size;
+  if ((background(entry.priority) || entry.firstQQ) && blob.size <= 512 * 1024) {
+    void decodeSoon(entry.objectUrl).catch(() => {});
+  }
+  return entry.objectUrl;
+}
+
+function fail(entry: Entry, error: unknown) {
+  discard(entry);
+  entry.reject(error);
+}
+
+// Count a packet as one connection. Cache misses go back through the ordinary
+// scheduler once, so even an empty cache cannot fan out into unlimited GETs.
+let packets = 0;
+let flushScheduled = false;
+function startPacket(group: Entry[]) {
+  const sentAt = performance.now();
+  packets++;
+  const jobs = group.map(entry => {
+    entry.started = true;
+    const key = entry.card!;
+    entry.card = undefined;
+    return {
+      key, signal: entry.controller.signal,
+      priority: entry.priority === 'visible' ? 'high' as const : 'low' as const,
+      reject: (error: unknown) => fail(entry, error),
+      resolve: (response: Response | null) => {
+        if (response) {
+          void complete(entry, response, sentAt).then(url => {
+            entry.resolve(url);
+            prune();
+          }, error => fail(entry, error));
+        } else if (entry.controller.signal.aborted || !entry.users) {
+          fail(entry, new DOMException('Cover cancelled', 'AbortError'));
+        } else {
+          entry.started = false;
+          waiting.push(entry);
+          pump();
+        }
+      },
+    };
+  });
+  void fetchCachedCovers(jobs).finally(() => { packets--; pump(); });
+}
+
+function pump(flush = false) {
+  while (active.size + packets < MAX_ACTIVE && waiting.length) {
     // An image promoted into the viewport no longer occupies a background
     // slot. Count the current priorities, including active reader promotions.
-    let prefetching = 0;
+    let prefetching = packets;
     for (const job of active) if (background(job.priority)) prefetching++;
     // On a slow connection reserve one slot for a newly opened chapter.
     // Never interrupt an active download to make room for the first page.
-    const reserve = imageNetworkLead() > 0 && active.size === MAX_ACTIVE - 1;
+    const reserve = imageNetworkLead() > 0 && active.size + packets === MAX_ACTIVE - 1;
     // Pick the first eligible job at the best priority in a single pass.
     // Sorting the whole queue on every viewport change costs time on phones.
     let next = -1, best = Infinity;
@@ -212,7 +274,11 @@ function pump() {
       const candidate = waiting[i];
       if (reserve && !(candidate.reader && candidate.priority === 'visible')) continue;
       if (prefetching >= MAX_PREFETCH_ACTIVE && background(candidate.priority)) continue;
-      const rank = priorityOrder[candidate.priority] * 2 + Number(!candidate.reader);
+      if (packets >= 2 && candidate.card && batchEnabled() && background(candidate.priority)) continue;
+      // A freshly opened QQ chapter takes the first free slot even while the
+      // last screen's images are still handing over. Respect background caps.
+      const rank = priorityOrder[candidate.priority] * 3 +
+        (candidate.firstQQ ? 0 : candidate.reader ? 1 : 2);
       if (rank >= best) continue;
       next = i;
       best = rank;
@@ -221,6 +287,28 @@ function pump() {
     if (next < 0) break;
     const entry = waiting.splice(next, 1)[0];
     if (entry.controller.signal.aborted || !entry.users) continue;
+    // Start the first visible cover immediately, including on a cold VPS.
+    // Gather other eligible cards from this render before opening connections.
+    if (entry.card && batchEnabled() && (background(entry.priority) || active.size || packets)) {
+      if (!flush) {
+        waiting.splice(next, 0, entry);
+        if (!flushScheduled) {
+          flushScheduled = true;
+          queueMicrotask(() => { flushScheduled = false; pump(true); });
+        }
+        return;
+      }
+      if (packets < 2) {
+        const group = [entry];
+        for (let i = 0; i < waiting.length && group.length < maxBatch;) {
+          const other = waiting[i];
+          if (other.card && background(other.priority) === background(entry.priority)) {
+            group.push(waiting.splice(i, 1)[0]);
+          } else i++;
+        }
+        if (group.length > 1) { startPacket(group); continue; }
+      }
+    }
     entry.started = true;
     const sentAt = performance.now();
     active.add(entry);
@@ -230,25 +318,11 @@ function pump() {
         const response = await fetchImageResponse(entry.key, { signal: entry.controller.signal,
           priority: entry.priority === 'visible' || entry.reader && entry.priority === 'near' ? 'high' :
             background(entry.priority) ? 'low' : 'auto' }, entry.timeout);
-        if (!response.ok || !response.headers.get('content-type')?.toLowerCase().startsWith('image/')) {
-          throw Object.assign(new Error('Cover unavailable'), {
-            retryAfterMs: retryAfterMs(response),
-          });
-        }
-        const blob = await response.blob();
-        if (!blob.size || entry.controller.signal.aborted) throw new DOMException('Cover cancelled', 'AbortError');
-        recordImageDownload(entry.key, sentAt - entry.queuedAt, performance.now() - sentAt, imageHeaderWait(response, sentAt));
-        entry.objectUrl = URL.createObjectURL(blob);
-        entry.bytes = blob.size;
-        entry.expires = Date.now() + lifetime(entry);
-        if (entry.thumbnailId) entry.borrowedUntil = Date.now() + TTL;
-        bytes += blob.size;
-        if (background(entry.priority) && blob.size <= 512 * 1024) void decodeSoon(entry.objectUrl).catch(() => {});
-        entry.resolve(entry.objectUrl);
+        const objectUrl = await complete(entry, response, sentAt);
+        entry.resolve(objectUrl);
         prune();
       } catch (error) {
-        discard(entry);
-        entry.reject(error);
+        fail(entry, error);
       } finally {
         window.clearTimeout(timer);
         active.delete(entry);
@@ -297,7 +371,9 @@ export function acquireCover(key: string, priority: CoverPriority = 'normal', ti
     let resolve!: Entry['resolve'], reject!: Entry['reject'];
     const promise = new Promise<string>((yes, no) => { resolve = yes; reject = no; });
     entry = { key, users: 0, controller: new AbortController(), started: false, promise, resolve, reject,
-      bytes: 0, expires: 0, priority, demands: new Map(), timeout, reader, queuedAt: performance.now(), thumbnailId: mangaDexThumbnail(key, false),
+      bytes: 0, expires: 0, priority, demands: new Map(), timeout, reader, queuedAt: performance.now(),
+      firstQQ: reader && key.startsWith(API_BASE + '/api/manga/truyenqq/image/') && key.endsWith('/1'),
+      card: reader ? undefined : batchCard(key), thumbnailId: mangaDexThumbnail(key, false),
       pageIdentity: mangaDexPage(key) };
     entries.set(key, entry);
     waiting.push(entry);
@@ -396,8 +472,8 @@ export function acquireReaderImage(url: string, priority: CoverPriority = 'norma
 }
 
 // A fast scroll can leave skipped pages in the one-shot observer queue.
-// Reorder existing jobs only. The stable priority sort keeps visible images
-// first, and the same four background slots still apply.
+// Reorder existing jobs only. Visible images stay first, and the same four
+// background slots still apply.
 export function prioritizeReaderImages(urls: string[]) {
   if (!waiting.length) return;
   for (let i = urls.length - 1; i >= 0; i--) {

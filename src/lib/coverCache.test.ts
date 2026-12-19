@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { recordImageDownload } from './imageTiming';
+import * as transport from './imageTransport';
 import { acquireCover, acquireReaderImage, cachedCover, canCacheCover, clearCoverCache, invalidateCover, prioritizeReaderImages, retainCachedCover, warmCovers, warmReaderImages } from './coverCache';
 const origin = import.meta.env.VITE_API_URL || 'http://localhost:8000';
 const cover = (id: number) => `${origin}/api/manga/truyenqq/cover/book-${id}`;
@@ -385,6 +386,46 @@ it.each([false, true])('prioritizes the current viewport after a fling without d
   await Promise.all(resources.map(resource => resource.promise));
   expect(fetch).toHaveBeenCalledTimes(14);
   for (const resource of [...resources, shared]) resource.release();
+});
+
+it('gives QQ page one the first slot after a chapter change without restarting a download', async () => {
+  const finish: Array<() => void> = [];
+  vi.mocked(fetch).mockImplementation(() => new Promise(resolve => finish.push(() => resolve(image()))));
+  const url = origin + '/api/manga/truyenqq/image/book-123/';
+  const old = Array.from({ length: 11 }, (_, i) => acquireReaderImage(url + '2/' + (i + 2), 'visible'));
+  const next = acquireReaderImage(url + '3/1', 'visible');
+  expect(fetch).toHaveBeenCalledTimes(10);
+  finish[0](); await old[0].promise;
+  expect(vi.mocked(fetch).mock.calls[10][0]).toBe(url + '3/1');
+  vi.mocked(fetch).mockImplementation(async () => image());
+  finish.slice(1).forEach(done => done());
+  await Promise.all([...old, next].map(page => page.promise));
+  expect(fetch).toHaveBeenCalledTimes(12);
+  [...old, next].forEach(page => page.release());
+});
+
+it('keeps the leading cover independent and lets a chapter start through queued cover groups', async () => {
+  const eligible = vi.spyOn(transport, 'batchCard').mockImplementation(key => 'q:' + key.split('/').pop());
+  const packets: Array<Parameters<typeof transport.fetchCachedCovers>[0]> = [];
+  const finish: Array<() => void> = [];
+  const grouped = vi.spyOn(transport, 'fetchCachedCovers').mockImplementation(jobs =>
+    new Promise(resolve => {
+      packets.push(jobs);
+      finish.push(() => { for (const job of jobs) job.resolve(image()); resolve(); });
+    }));
+  try {
+    const goods = Array.from({ length: 12 }, (_, i) => acquireCover(cover(i), i < 6 ? 'visible' : 'prefetch'));
+    expect(fetch).toHaveBeenCalledTimes(1);
+    await Promise.resolve();
+    expect(packets.map(p => p.length)).toEqual([5, 6]);
+    const first = acquireReaderImage(origin + '/api/manga/truyenqq/image/book-123/1/1', 'visible');
+    expect(fetch).toHaveBeenCalledTimes(2);
+    await first.promise;
+    finish.forEach(done => done());
+    await Promise.all(goods.map(g => g.promise));
+    expect(fetch).toHaveBeenCalledTimes(2);
+    [...goods, first].forEach(r => r.release());
+  } finally { grouped.mockRestore(); eligible.mockRestore(); }
 });
 
 it('moves the next pages ahead of skipped pages without creating downloads', async () => {
