@@ -1,10 +1,14 @@
 import { markImageHeaders, withImageTiming } from './imageTiming';
+import { imageBytesArrived } from './imageOrigin';
 
 // Compact, lossless keys for the two 256px card formats. Never group chapter
 // images, full-size artwork, retries or arbitrary proxy URLs.
 const uuid = '[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}';
-const mdCard = new RegExp('^https://uploads\\.mangadex\\.org/covers/(' + uuid + '/' + uuid +
-  '\\.(?:png|webp|jpe?g)\\.256\\.jpg)$');
+const mdFilename = new RegExp('^' + uuid + '/' + uuid + '\\.(?:png|webp|jpe?g)\\.256\\.jpg$');
+const mdPrefix = 'https://uploads.mangadex.org/covers/';
+export function mangaDexCardKey(filename: string) {
+  if (mdFilename.test(filename)) return 'm:' + filename;
+}
 const qqCard = /^\/api\/manga\/truyenqq\/cover\/([a-z0-9][a-z0-9-]{0,219}-[0-9]{1,12})$/;
 const types: Record<string, string> = { j: 'image/jpeg', p: 'image/png', w: 'image/webp', g: 'image/gif' };
 
@@ -15,8 +19,8 @@ export function coverBatchKey(url: URL) {
     if (slug) return 'q:' + slug;
   }
   if (url.pathname !== '/api/images/img' || !/^\?url=[^&]+$/.test(url.search)) return;
-  const filename = mdCard.exec(url.searchParams.get('url') || '')?.[1];
-  if (filename) return 'm:' + filename;
+  const source = url.searchParams.get('url');
+  if (source?.startsWith(mdPrefix)) return mangaDexCardKey(source.slice(mdPrefix.length));
 }
 
 export type CoverJob = {
@@ -93,6 +97,7 @@ export async function deliverCovers(jobs: CoverJob[], auth: string) {
           const next = await reader.read();
           if (next.done) throw new Error('Incomplete cover response');
           chunk = next.value;
+          if (chunk.byteLength) imageBytesArrived(true);
           progress();
         }
         const length = Math.min(body.length - offset, chunk.length);

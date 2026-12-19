@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { cardPreview, clearCardPreviews, knownCardMiss, previewRequest } from './cardPreviews';
+import { cardPreview, clearCardPreviews, knownCardMiss, previewRequest, savedCardKey } from './cardPreviews';
 
 const origin = import.meta.env.VITE_API_URL || 'http://localhost:8000';
 const standby = 'https://standby.mangahub.art';
@@ -51,6 +51,33 @@ it('skips a known cold cache lookup briefly and discards late previews after log
   controller.abort();
   later.take(data());
   expect(cardPreview(mdURL)).toBeUndefined();
+});
+
+it('batches only the validated saved 256px file and clears the filename with its preview', () => {
+  vi.useFakeTimers();
+  const take = previewRequest(url, {})!.take;
+  const saved = new URL(origin + '/api/manga/mangadex-cover/' + id + '?size=256');
+  const fill = () => take({ _mh_previews: { ['d:' + md]: webp } });
+  take({ _mh_previews: { ['d:' + id + '/../../foo.jpg.256.jpg']: webp } });
+  expect(savedCardKey(saved)).toBeUndefined();
+  fill();
+  expect(savedCardKey(saved)).toBe('m:' + md);
+  expect(cardPreview(saved.href)).toContain(webp);
+  expect(savedCardKey(new URL(saved.href + '&retry=1'))).toBeUndefined();
+  expect(savedCardKey(new URL(saved.href.replace('256', '512')))).toBeUndefined();
+  expect(savedCardKey(new URL(saved.href.replace('b111', 'c111')))).toBeUndefined();
+  vi.advanceTimersByTime(120001);
+  expect(savedCardKey(saved)).toBeUndefined();
+  fill();
+  clearCardPreviews();
+  expect(savedCardKey(saved)).toBeUndefined();
+});
+
+it('accepts up to one full page of previews and ignores additional rows', () => {
+  const entries = Array.from({length: 25}, (_, i) => ['q:comic-' + i, webp]);
+  previewRequest(url, {})!.take({ _mh_previews: Object.fromEntries(entries) });
+  expect(cardPreview(qq.replace('comic-5', 'comic-23'))).toContain(webp);
+  expect(cardPreview(qq.replace('comic-5', 'comic-24'))).toBeUndefined();
 });
 
 it('leaves writes, other hosts, explicit Accept, hidden tabs and data saver alone', () => {

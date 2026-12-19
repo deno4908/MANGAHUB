@@ -8,6 +8,19 @@ let preferenceUntil = 0;
 let preferBackup = false;
 let nextEarlySwitch = 0;
 
+// A slow individual response is weak evidence of a broken route while
+// neighbouring images are arriving on that route. Track no URLs or identities.
+const lastBytes = [-Infinity, -Infinity];
+export function imageBytesArrived(backup: boolean) {
+  lastBytes[Number(backup)] = performance.now();
+}
+
+export function imageHostProgress(backup: boolean) {
+  const index = Number(backup);
+  const before = lastBytes[index];
+  return () => lastBytes[index] !== before && performance.now() - lastBytes[index] < 1_200;
+}
+
 function onStandby() {
   return typeof window !== 'undefined' && window.location.origin === BACKUP;
 }

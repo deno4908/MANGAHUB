@@ -47,6 +47,42 @@ def test_mixed_cache_hits_keep_input_order_and_no_store(cards):
     assert read(QQ, MD).body == WEBP + JPG
 
 
+def test_individual_256_cover_negotiates_webp_without_changing_original_or_chapter(monkeypatch):
+    body = JPG + b"x" * 30000
+    url = "https://uploads.mangadex.org/covers/" + MD[2:]
+    calls = []
+
+    async def original(*args):
+        return images.Response(body, media_type="image/jpeg", headers={
+            "ETag": '"original"', "X-Cache": "HIT", "Accept-Ranges": "bytes"})
+
+    def compact(data):
+        calls.append(data)
+        return WEBP
+
+    monkeypatch.setattr(images, "_proxy_original", original)
+    monkeypatch.setattr(images, "_compact_card", compact)
+
+    def fetch(path, headers):
+        request = Request({"type": "http", "method": "GET", "headers": headers})
+        return asyncio.run(images.proxy_image(path, request))
+
+    accept = [(b"accept", b"image/webp, image/*")]
+    result = fetch(url, accept)
+    assert result.body == WEBP and result.media_type == "image/webp"
+    assert result.headers["X-Cache"] == "HIT"
+    assert result.headers["ETag"] != '"original"'
+    assert result.headers["Content-Length"] == str(len(WEBP))
+    assert "accept-ranges" not in result.headers
+    for path, headers in [(url, []), (url, accept + [(b"range", b"bytes=0-12")]),
+                          (url, accept + [(b"if-none-match", b'"original"')]),
+                          (url.replace(".256.", ".512."), accept),
+                          (url.replace("/covers/", "/data-saver/"), accept),
+                          (url.replace("uploads.mangadex.org", "cdn.example"), accept)]:
+        assert fetch(path, headers).body == body
+    assert calls == [body]
+
+
 def test_missing_stale_broken_and_large_cards_are_individual_misses(cards):
     qq, md = cards
     assert read(QQ, "q:other-comic-123", MD).headers["X-Cover-Parts"] == f"w{len(WEBP)},0,j{len(JPG)}"

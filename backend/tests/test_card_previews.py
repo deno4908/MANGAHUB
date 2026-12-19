@@ -87,7 +87,7 @@ def test_private_non_card_urls_and_partial_cache(monkeypatch):
     rows = [{"source": "damconuong", **QQ}, {"slug": "../file-9"},
             {"slug": "upload-3", "source": "uploaded"},
             {"manga_slug": "comic-5", "manga_thumb": QQ["thumb_url"]}, ITEMS[1], QQ,
-            *([QQ] * 6), {"slug": "unseen-12"}]
+            *([QQ] * 18), {"slug": "unseen-24"}]
     raw = json.dumps({"follows": rows}).encode()
     output = cards._append(raw, None, time.monotonic() + 1)
     previews = json.loads(output)["_mh_previews"]
@@ -99,7 +99,7 @@ def test_private_non_card_urls_and_partial_cache(monkeypatch):
 def test_budget_and_busy_encoder_never_queue_a_list(monkeypatch):
     raw = json.dumps({"history": [{"manga_slug": f"test-{i}"} for i in range(20)]}).encode()
     monkeypatch.setattr(cards.images, "_cached_card_bytes", lambda *_: b"image")
-    monkeypatch.setattr(cards, "_preview", lambda _: "a" * 6000)
+    monkeypatch.setattr(cards, "_preview", lambda _, **kw: "a" * 6000)
     assert len(cards._append(raw, None, time.monotonic() + 1)) - len(raw) <= cards._MAX_BYTES
     assert cards._append(raw, None, 0) == raw
     assert cards._slot.acquire(blocking=False)
@@ -122,8 +122,21 @@ def test_saved_ids_share_a_single_filename_read_without_accepting_a_different_ma
     body = jpeg()
     monkeypatch.setattr(cards.images, "_cached_card_bytes", lambda key, _: body)
     result = cards._append(raw, None, time.monotonic() + 1)
-    assert set(json.loads(result)["_mh_previews"]) == {"d:" + UID}
+    assert set(json.loads(result)["_mh_previews"]) == {"d:" + MD + ".256.jpg"}
     assert len(reads) == 1 and len(reads[0]) == 2
+
+
+def test_preview_entire_cached_grid_stays_bounded_and_keeps_first_row_larger(monkeypatch):
+    raw = json.dumps({"history": [{"manga_slug": f"comic-{i}"} for i in range(30)]}).encode()
+    body = jpeg()
+    monkeypatch.setattr(cards.images, "_cached_card_bytes", lambda *_: body)
+    output = cards._append(raw, None, time.monotonic() + 1)
+    previews = json.loads(output)["_mh_previews"]
+    assert len(output) - len(raw) <= cards._MAX_BYTES
+    assert list(previews) == [f"q:comic-{i}" for i in range(24)]
+    for i, value in enumerate(previews.values()):
+        with Image.open(BytesIO(base64.b64decode(value))) as image:
+            assert image.width == (64 if i < 6 else 32)
 
 
 def test_card_compaction_preserves_dimensions_and_skips_invalid_and_small_images():

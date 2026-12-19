@@ -1027,7 +1027,7 @@ _variant_encoder = threading.BoundedSemaphore(1)
 
 
 def _compact_card(body: bytes) -> bytes:
-    # Only the 256px batch opts in. Leave reader pages, large art, animated
+    # Only 256px cards opt in. Leave reader pages, large art, animated
     # images and the original cached files untouched. Never queue for CPU.
     if not Image or len(body) < 24576 or not body.startswith(b"\xff\xd8\xff"):
         return body
@@ -1117,6 +1117,30 @@ async def cover_batch(request: Request):
 
 @router.get("/img")
 async def proxy_image(url: str, request: Request, retry: int = 0):
+    response = await _proxy_original(url, request, retry)
+    # Reuse the batch encoder on individual MD covers (e.g. the first visible
+    # card and cold-cache misses). Keep original files, ranges and validators
+    # intact. No extra origin traffic and no work on the async event loop.
+    prefix = "https://uploads.mangadex.org/covers/"
+    if (response.status_code != 200 or request.method != "GET"
+            or not url.startswith(prefix) or not _MD_CARD.fullmatch("m:" + url[len(prefix):])
+            or request.headers.get("accept") != "image/webp, image/*"
+            or any(key in request.headers for key in ("range", "if-range", "if-none-match", "if-match"))):
+        return response
+    body = getattr(response, "body", None)
+    if not body or not 24576 <= len(body) <= 128 * 1024:
+        return response
+    compact = await asyncio.get_running_loop().run_in_executor(_image_cache_executor, _compact_card, body)
+    if compact is body:
+        return response
+    headers = {k: v for k, v in response.headers.items()
+               if k.lower() not in {"content-length", "content-type", "etag", "accept-ranges", "last-modified"}}
+    headers["vary"] = "Accept-Encoding, Accept"
+    headers["etag"] = '"' + hashlib.sha256(compact).hexdigest() + '"'
+    return Response(compact, media_type="image/webp", headers=headers)
+
+
+async def _proxy_original(url: str, request: Request, retry: int):
     """Proxy + cache an image from OTruyen CDN with ETag support."""
     started = time.perf_counter()
     lock_ms = fetch_ms = write_ms = 0

@@ -438,6 +438,36 @@ it('limits competing work while opening the first QQ page on a slow phone and re
   jobs.forEach(job => job.release());
 });
 
+it('lets an imminent page pass slow background covers, leaving room for a chapter jump', async () => {
+  vi.stubGlobal('innerWidth', 390);
+  recordImageDownload('slow', 0, 3400);
+  const covers = [1, 2, 3].map(i => acquireCover(cover(i), 'prefetch'));
+  const pages = [2, 3].map(i => acquireReaderImage(origin + '/api/manga/truyenqq/image/book-123/1/' + i, 'near'));
+  expect(covers[2].queued).toBe(true);
+  expect(pages[0].queued).toBe(false);
+  expect(pages[1].queued).toBe(true);
+  const first = acquireReaderImage(origin + '/api/manga/truyenqq/image/book-123/2/1', 'visible');
+  expect(first.queued).toBe(false);
+  const jobs = [...covers, ...pages, first];
+  await Promise.all(jobs.map(job => job.promise));
+  expect(fetch).toHaveBeenCalledTimes(jobs.length);
+  jobs.forEach(job => job.release());
+});
+
+it('still starts a visible reader page when slow cover timing cuts the queue limit in half', async () => {
+  vi.stubGlobal('innerWidth', 390);
+  const thumbs = Array.from({length: 8}, (_, i) => acquireCover(cover(i), 'visible'));
+  recordImageDownload('slow',0,4000);
+  const chapter = acquireReaderImage(origin + '/api/images/img?url=mdx-page', 'visible');
+  const next = acquireReaderImage(origin + '/api/images/img?url=mdx-next', 'near');
+  expect(chapter.queued).toBe(false);
+  expect(next.queued).toBe(true);
+  const jobs = [...thumbs, chapter, next];
+  await Promise.all(jobs.map(job => job.promise));
+  expect(fetch).toHaveBeenCalledTimes(jobs.length);
+  jobs.forEach(job => job.release());
+});
+
 it('limits active downloads and aborts queued covers after leaving a page', async () => {
   const finish: Array<() => void> = [];
   vi.mocked(fetch).mockImplementation((_, options) => new Promise((resolve, reject) => {
@@ -597,6 +627,21 @@ it('keeps the leading cover independent and lets a chapter start through queued 
     await Promise.all(goods.map(g => g.promise));
     expect(fetch).toHaveBeenCalledTimes(2);
     [...goods, first].forEach(r => r.release());
+  } finally { grouped.mockRestore(); eligible.mockRestore(); }
+});
+
+it('fits 24 visible covers into five transfers instead of splitting the third packet into single reads', async () => {
+  vi.stubGlobal('innerWidth', 390);
+  const eligible = vi.spyOn(transport, 'batchCard').mockImplementation(key => 'q:' + key.split('/').pop());
+  const grouped = vi.spyOn(transport, 'fetchCachedCovers').mockImplementation(async jobs => {
+    jobs.forEach(job => job.resolve(image()));
+  });
+  try {
+    const cards = Array.from({ length: 24 }, (_, i) => acquireCover(cover(i), 'visible'));
+    await Promise.all(cards.map(card => card.promise));
+    expect(grouped.mock.calls.map(([jobs]) => jobs.length)).toEqual([6, 6, 6, 5]);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    cards.forEach(card => card.release());
   } finally { grouped.mockRestore(); eligible.mockRestore(); }
 });
 

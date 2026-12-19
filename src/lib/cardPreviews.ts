@@ -1,4 +1,4 @@
-import { coverBatchKey } from './coverBatch';
+import { coverBatchKey, mangaDexCardKey } from './coverBatch';
 
 const paths = new Set([
   '/api/manga/homepage', '/api/manga/featured', '/api/manga/mangadex/home-banner',
@@ -7,7 +7,7 @@ const paths = new Set([
 ]);
 const standby = 'https://standby.mangahub.art';
 const api = import.meta.env.VITE_API_URL || 'http://localhost:8000';
-const previews = new Map<string, { src: string; expires: number }>();
+const previews = new Map<string, { src: string; expires: number; filenameKey?: string }>();
 let epoch = 0;
 
 export function clearCardPreviews() {
@@ -38,16 +38,27 @@ export function previewRequest(url: string, options: RequestInit) {
       delete payload._mh_previews;
       if (version !== epoch || options.signal?.aborted || !cards || typeof cards !== 'object') return;
       const expires = Date.now() + 120_000;
-      for (const [key, value] of Object.entries(cards).slice(0, 12)) {
-        if (key.length > 240 || typeof value !== 'string' || value.length > 6144 ||
+      for (const [wireKey, value] of Object.entries(cards).slice(0, 24)) {
+        if (wireKey.length > 240 || typeof value !== 'string' || value.length > 6144 ||
             (value && !/^UklGR[A-Za-z0-9+/]+=*$/.test(value))) continue;
+        const filenameKey = wireKey.startsWith('d:') && value ? mangaDexCardKey(wireKey.slice(2)) : undefined;
+        const key = filenameKey ? wireKey.split('/')[0] : wireKey;
         previews.delete(key);
-        previews.set(key, value ? { src: 'data:image/webp;base64,' + value, expires }
+        previews.set(key, value ? { src: 'data:image/webp;base64,' + value, expires, filenameKey }
           : { src: '', expires: Date.now() + 15_000 });
       }
       while (previews.size > 96) previews.delete(previews.keys().next().value!);
     },
   };
+}
+
+// The server only supplies this short-lived hint for an ID-only save whose
+// actual 256px file is already cached. A miss still uses the original URL.
+export function savedCardKey(url: URL) {
+  if (!previews.size || url.username || url.password || url.hash || url.search !== '?size=256') return;
+  const id = /^\/api\/manga\/mangadex-cover\/([a-f0-9-]{36})$/.exec(url.pathname)?.[1];
+  const hint = id && previews.get('d:' + id);
+  if (hint && hint.expires > Date.now()) return hint.filenameKey;
 }
 
 export function knownCardMiss(key: string) {

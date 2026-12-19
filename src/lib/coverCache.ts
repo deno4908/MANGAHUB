@@ -247,9 +247,12 @@ function fail(entry: Entry, error: unknown) {
 // Count a packet as one connection. Cache misses go back through the ordinary
 // scheduler once, so even an empty cache cannot fan out into unlimited GETs.
 let packets = 0;
+let backgroundPackets = 0;
 let flushScheduled = false;
 function startPacket(group: Entry[]) {
   const sentAt = performance.now();
+  const speculative = background(group[0].priority);
+  if (speculative) backgroundPackets++;
   packets++;
   const jobs = group.map(entry => {
     entry.started = true;
@@ -278,7 +281,11 @@ function startPacket(group: Entry[]) {
       },
     };
   });
-  void fetchCachedCovers(jobs).finally(() => { packets--; pump(); });
+  void fetchCachedCovers(jobs).finally(() => {
+    packets--;
+    if (speculative) backgroundPackets--;
+    pump();
+  });
 }
 
 let reloadTimer: number | undefined;
@@ -335,21 +342,33 @@ function pump(flush = false) {
   // into multiple round trips. Still back off on a slow body or severe delay.
   const congested = lead >= 8 || (phone && lead > 0 && !hasFastImageBodies());
   const limit = congested ? (phone ? 5 : 7) : MAX_ACTIVE;
-  while (active.size + packets < limit && waiting.length) {
+  // Keep background traffic behind foreground requests. A large grid can
+  // use four packets instead of splitting later rows into individual GETs.
+  const connection = (navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
+  const maxPackets = connection?.saveData || connection?.effectiveType?.endsWith('2g') ? 2 : 4;
+  while (active.size + packets < MAX_ACTIVE && waiting.length) {
     // An image promoted into the viewport no longer occupies a background
     // slot. Count the current priorities, including active reader promotions.
-    let prefetching = packets;
+    let prefetching = backgroundPackets;
     let opening = false;
     let coldCards = 0;
+    let nearReader = false;
+    let visibleReader = false;
     for (const job of active) {
       if (job.coldCard) coldCards++;
       if (background(job.priority)) prefetching++;
       if (job.firstQQ && job.priority === 'visible' && job.users) opening = true;
+      if (job.reader && job.priority === 'near') nearReader = true;
+      if (job.reader && job.priority === 'visible' && job.users) visibleReader = true;
     }
+    // If latency rises while the old grid is still in flight, the reduced
+    // limit can already be exceeded. Keep one reader slot even then, without
+    // exceeding the normal ceiling or cancelling work that's being delivered.
+    if (active.size + packets >= limit && visibleReader) return;
     const backgroundLimit = opening && (phone || congested) ? 1 : congested ? 2 : MAX_PREFETCH_ACTIVE;
     // On a slow connection reserve one slot for a newly opened chapter.
     // Never interrupt an active download to make room for the first page.
-    const reserve = lead > 0 && active.size + packets === limit - 1;
+    const reserve = lead > 0 && active.size + packets >= limit - 1;
     // Pick the first eligible job at the best priority in a single pass.
     // Sorting the whole queue on every viewport change costs time on phones.
     let next = -1, best = Infinity;
@@ -359,8 +378,15 @@ function pump(flush = false) {
       // Bound these alone, reserving capacity for navigation and the reader.
       if (candidate.coldCard && coldCards >= (phone ? 6 : 8)) continue;
       if (reserve && !(candidate.reader && candidate.priority === 'visible')) continue;
-      if (prefetching >= backgroundLimit && background(candidate.priority)) continue;
-      if (packets >= 2 && candidate.card && batchEnabled() && background(candidate.priority)) continue;
+      if (prefetching >= backgroundLimit && background(candidate.priority)) {
+        // A slow link can leave both reduced slots occupied by the previous
+        // screen. Borrow one of the normal four slots for the next reader
+        // page, retaining the final slot for a visible page or chapter jump.
+        if (!congested || opening || nearReader || prefetching >= MAX_PREFETCH_ACTIVE ||
+            !candidate.reader || candidate.priority !== 'near') continue;
+      }
+      if (candidate.card && background(candidate.priority) && batchEnabled() &&
+          (packets >= maxPackets || phone && packets >= 2 && packets > backgroundPackets)) continue;
       // A freshly opened QQ chapter takes the first free slot even while the
       // last screen's images are still handing over. Respect background caps.
       const rank = priorityOrder[candidate.priority] * 3 +
@@ -384,11 +410,12 @@ function pump(flush = false) {
         }
         return;
       }
-      if (packets < 2) {
+      if (packets < maxPackets) {
         const group = [entry];
         for (let i = 0; i < waiting.length && group.length < maxBatch;) {
           const other = waiting[i];
-          if (other.card && background(other.priority) === background(entry.priority)) {
+          if (other.card && background(other.priority) === background(entry.priority)
+              && !group.some(member => member.card === other.card)) {
             group.push(waiting.splice(i, 1)[0]);
           } else i++;
         }

@@ -206,6 +206,24 @@ it('does not abandon a single slow visible image when its neighbor has already s
   expect(send.mock.calls[0][1].signal.aborted).toBe(false);
 });
 
+it('keeps two queued reads on a host that is still delivering other images', async () => {
+  vi.useFakeTimers();
+  rememberImageOrigin(false);
+  const send = vi.fn().mockImplementation(async (target, options) => {
+    await new Promise(resolve => setTimeout(resolve, target === url ? 1250 : 2200));
+    if (options.signal.aborted) throw options.signal.reason;
+    return image();
+  });
+  vi.stubGlobal('fetch', send);
+  const reads = [page, page.replace('/2/1', '/2/2'), url].map(target =>
+    fetchWithTimeout(target, {priority:'high'}));
+  await vi.advanceTimersByTimeAsync(2300);
+  expect((await Promise.all(reads)).every(result => result.ok)).toBe(true);
+  expect(send).toHaveBeenCalledTimes(3);
+  expect(send.mock.calls.every(([, opts]) => !opts.signal.aborted)).toBe(true);
+  expect(imageOriginRoute(page)?.preferBackup).toBe(false);
+});
+
 it('shares the early recovery slot between visible MangaDex and QQ images', async () => {
   vi.useFakeTimers();
   rememberImageOrigin(false);

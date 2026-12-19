@@ -181,6 +181,32 @@ it('recovers a failed page automatically when the network returns', () => {
   expect(screen.getByRole('img').getAttribute('src')).toContain('retry=5');
 });
 
+it('recovers only one visible blank MangaDex page early, leaving a decoding page and preloads alone', async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal('IntersectionObserver', class { observe() {} unobserve() {} disconnect() {} });
+  vi.stubGlobal('URL', class extends URL {
+    static createObjectURL = vi.fn(() => 'blob:visible-recovery');
+    static revokeObjectURL = vi.fn();
+  });
+  const fetchPage = vi.spyOn(transport, 'fetchImageResponse').mockImplementation(async () =>
+    new Response('image', { headers:{ 'Content-Type':'image/jpeg' } }));
+  const base = 'https://stuck-visible.mangadex.network/data-saver/hash/';
+  render(<>{[1, 2, 3, 4].map(i => <ReaderImage key={i} src={base+i+'.jpg'} alt={'visible'+i}
+    index={i-1} imageFit="width" pageGap={0} priority={i !== 1} ahead="near" />)}</>);
+  const decoding = screen.getByAltText('visible2');
+  Object.defineProperty(decoding, 'naturalWidth', { value: 720 });
+  await act(async () => { await vi.advanceTimersByTimeAsync(3499); });
+  expect(fetchPage).not.toHaveBeenCalled();
+  await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+  expect(fetchPage).toHaveBeenCalledTimes(1);
+  expect(fetchPage.mock.calls[0][0]).toContain(encodeURIComponent(base+'3.jpg'));
+  expect(screen.getByAltText('visible3')).toHaveAttribute('src','blob:visible-recovery');
+  expect(screen.getByAltText('visible2')).toBe(decoding);
+  expect(screen.getByAltText('visible1')).toHaveAttribute('src',base+'1.jpg');
+  expect(screen.getByAltText('visible4')).toHaveAttribute('src',base+'4.jpg');
+});
+
 it('lets the QQ proxy finish CDN fallback before retrying an image', () => {
   vi.useFakeTimers();
   vi.stubGlobal('IntersectionObserver', class {

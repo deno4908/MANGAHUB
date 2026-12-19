@@ -20,6 +20,7 @@ interface ReaderImageProps {
 const RETRY_DELAYS = [1000, 2000, 4000, 8000];
 const MIN_RECOVERY_MS = 30_000;
 const RECOVERY_DEADLINE_MS = 60_000;
+let nextVisibleRecovery = -Infinity;
 
 const ReaderImage = memo(({ src, alt, index, imageFit, pageGap, onVisible, priority = false, ahead, fallbackSrc }: ReaderImageProps) => {
   const [loaded, setLoaded] = useState(false);
@@ -130,6 +131,23 @@ const ReaderImage = memo(({ src, alt, index, imageFit, pageGap, onVisible, prior
     const timer = window.setTimeout(failed, /\/truyenqq\/image\//.test(activeSrc) ? 25_000 : 18_000);
     return () => window.clearTimeout(timer);
   }, [key, activeSrc, inView, loaded, error, waiting, failed, managed]);
+
+  // A native MangaDex request can hang without firing onError. Give only
+  // one visible, still blank page an early turn on the normal proxy route.
+  // Keep the existing deadline for pages that have started decoding.
+  useEffect(() => {
+    if (!firstProxyFallback || attempt || !visible || !inView || managed || loaded || waiting || error) return;
+    const connection = (navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
+    if (connection?.saveData || connection?.effectiveType?.endsWith('2g')) return;
+    const timer = window.setTimeout(() => {
+      const image = imgRef.current?.querySelector('img');
+      if (!image || image.complete || image.naturalWidth || document.hidden || navigator.onLine === false ||
+          performance.now() < nextVisibleRecovery) return;
+      nextVisibleRecovery = performance.now() + 3_000;
+      failed();
+    }, connection?.effectiveType === '3g' ? 5_000 : 3_500);
+    return () => window.clearTimeout(timer);
+  }, [key, firstProxyFallback, attempt, visible, inView, managed, loaded, waiting, error, failed]);
 
   useEffect(() => {
     if (!managed || download?.key !== key || loaded || error || waiting) return;

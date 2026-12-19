@@ -3,6 +3,7 @@ import { fetchWithTruyenQQRelay } from './truyenqqRelay';
 import { fetchWithTimeout } from './http';
 import { imageOriginRoute } from './imageOrigin';
 import { coverBatchKey, deliverCovers, type CoverJob } from './coverBatch';
+import { savedCardKey } from './cardPreviews';
 import { withImageTiming } from './imageTiming';
 
 const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:8000';
@@ -21,6 +22,12 @@ export function fetchImageResponse(url: string, options: RequestInit = {}, timeo
   const owned = isProtectedImage(url);
   const target = owned ? withImageTiming(url) : url;
   if (!owned) headers.delete('Authorization');
+  if (owned && !headers.has('Accept') && (url.endsWith('.256.jpg') || url.endsWith('?size=256'))) {
+    const parsed = new URL(url, window.location.origin);
+    if (parsed.pathname.startsWith('/api/manga/mangadex-cover/') || coverBatchKey(parsed)?.startsWith('m:')) {
+      headers.set('Accept', 'image/webp, image/*');
+    }
+  }
   if (owned && isSiteAccessRestricted() && getAccessToken()) {
     headers.set('Authorization', `Bearer ${getAccessToken()}`);
   }
@@ -33,7 +40,8 @@ export function fetchImageResponse(url: string, options: RequestInit = {}, timeo
 export function batchCard(value: string) {
   if (window.location.origin !== 'https://standby.mangahub.art' || !isProtectedImage(value) ||
       !imageOriginRoute(value)?.preferBackup) return;
-  return coverBatchKey(new URL(value));
+  const url = new URL(value);
+  return coverBatchKey(url) ?? savedCardKey(url);
 }
 
 export function fetchCachedCovers(jobs: CoverJob[]) {

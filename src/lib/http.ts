@@ -1,4 +1,4 @@
-import { canSwitchImageEarly, failedImageHost, imageOriginRoute, rememberImageOrigin } from './imageOrigin';
+import { canSwitchImageEarly, failedImageHost, imageBytesArrived, imageHostProgress, imageOriginRoute, rememberImageOrigin } from './imageOrigin';
 import { bootstrapOriginRoute } from './bootstrapOrigin';
 import { imageNetworkLead, markImageHeaders } from './imageTiming';
 
@@ -43,15 +43,16 @@ function watchConnection(leg: AbortController, image: ReturnType<typeof imageOri
   const marker = { start: started };
   if (image && (image.qqPage || priority === 'high') &&
       !connection?.saveData && !connection?.effectiveType?.endsWith('2g')) {
+    const progressing = imageHostProgress(image.preferBackup);
     const check = () => {
       if (leg.signal.aborted) return;
-      if (canSwitchImageEarly(image.preferBackup)) leg.abort();
+      if (!progressing() && canSwitchImageEarly(image.preferBackup)) leg.abort();
       else if (Date.now() - started < 5_000) timer = setTimeout(check, 1_000);
     };
     if (priority === 'high' && (!connection?.effectiveType || connection.effectiveType === '4g')) {
       pending.add(marker);
       burstTimer = setTimeout(() => {
-        if (leg.signal.aborted || document.hidden || navigator.onLine === false) return;
+        if (leg.signal.aborted || document.hidden || navigator.onLine === false || progressing()) return;
         const now = Date.now();
         if ([...pending].some(other => other !== marker && now - other.start >= 1400)
             && canSwitchImageEarly(image.preferBackup, now)) leg.abort();
@@ -133,11 +134,16 @@ export async function fetchWithTimeout(url: string, options: RequestInit, timeou
           progress();
           const reader = response.body.getReader();
           const chunks: Uint8Array[] = [];
+          const imageBody = imageRoute && response.ok && response.headers.get('Content-Type')?.startsWith('image/');
           try {
             while (true) {
               const { done, value } = await reader.read();
               if (done) break;
-              if (value.byteLength) { chunks.push(value);progress(); }
+              if (value.byteLength) {
+                if (imageBody) imageBytesArrived(target === imageRoute.backup);
+                chunks.push(value);
+                progress();
+              }
             }
             // All bytes arrived within the deadline. Pass them to the caller
             // without copying every image into another contiguous JS buffer.

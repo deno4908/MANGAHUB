@@ -23,7 +23,8 @@ _PATHS = {
     "/api/manga/truyenqq-filtered", "/api/manga/mangadex/browse", "/api/manga/browse-all",
     "/api/admin/library/browse", "/api/bookmarks/", "/api/bookmarks/follows", "/api/history/",
 }
-_MAX_BYTES = 16 * 1024  # includes base64 and keys
+_MAX_BYTES = 24 * 1024  # includes base64 and keys, across the entire grid
+_MAX_ROWS = 24
 _MAX_SECONDS = 0.035
 _pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="card-preview")
 _slot = threading.BoundedSemaphore(1)
@@ -72,8 +73,8 @@ def _saved_files(keys):
             if (url := mdx._valid_cover_url(mid, urls.get(prefix + mid)))}
 
 
-def _preview(body):
-    digest = hashlib.sha256(body).digest()
+def _preview(body, small=False):
+    digest = (hashlib.sha256(body).digest(), small)
     if digest in _previews:
         _previews.move_to_end(digest)
         return _previews[digest]
@@ -82,9 +83,13 @@ def _preview(body):
     with images.Image.open(io.BytesIO(body)) as image:
         if image.width > 256 or image.height > 1024 or getattr(image, "is_animated", False):
             return None
-        image.thumbnail((64, 104), images.Image.Resampling.BILINEAR)
+        # Keep first-screen detail. Further down the grid a small preview is
+        # enough to bridge the wait for the full cover. Use JPEG scaled decode.
+        bounds = (32, 52) if small else (64, 104)
+        image.draft("RGB", bounds)
+        image.thumbnail(bounds, images.Image.Resampling.BILINEAR)
         output = io.BytesIO()
-        image.save(output, "WEBP", quality=48, method=1)
+        image.save(output, "WEBP", quality=34 if small else 48, method=1)
     result = base64.b64encode(output.getvalue()).decode("ascii")
     if len(result) > 6144:
         return None
@@ -103,14 +108,16 @@ def _append(body, request, deadline):
         return body
     parts = {}
     budget = _MAX_BYTES - 24
-    keys = [_key(row) for row in rows[:12]]
+    keys = [_key(row) for row in rows[:_MAX_ROWS]]
     saved = _saved_files(keys)
-    for i, key in enumerate(keys):
+    seen = set()
+    for key in keys:
         if time.monotonic() >= deadline or budget < 512:
             break
         try:
-            if not key or key in parts:
+            if not key or key in seen:
                 continue
+            seen.add(key)
             filename = saved.get(key) if key.startswith("d:") else key
             if not filename:
                 continue
@@ -121,11 +128,12 @@ def _append(body, request, deadline):
                 parts[key] = ""
                 budget -= len(key) + 6
                 continue
-            if i >= 6:
-                continue
-            value = _preview(hit)
-            if value and (cost := len(key) + len(value) + 6) <= budget:
-                parts[key] = value
+            value = _preview(hit) if len(parts) < 6 else _preview(hit, small=True)
+            # For an ID-only save the validated exact filename also lets the
+            # browser join the existing 256px packet without another lookup.
+            wire_key = "d:" + filename[2:] if key.startswith("d:") else key
+            if value and (cost := len(wire_key) + len(value) + 6) <= budget:
+                parts[wire_key] = value
                 budget -= cost
         except (ValueError, OSError, SyntaxError):
             continue
