@@ -1,6 +1,6 @@
 import { QueryClient } from '@tanstack/react-query';
 import { describe, expect, it } from 'vitest';
-import { historyMatches, latestReadingHistory, resolveResumeChapter, upsertReadingHistory, type ReadingHistory } from './readingHistory';
+import { historyMatches, latestReadingHistory, mergeReadingHistory, resolveResumeChapter, upsertReadingHistory, type ReadingHistory } from './readingHistory';
 import { useReaderStore } from '@/store/readerStore';
 
 const manga = '5272da37-6c69-4ecc-a1e0-d25db7b3e80f';
@@ -9,6 +9,19 @@ const row = (overrides: Partial<ReadingHistory> = {}): ReadingHistory => ({ mang
   page: 12, progress: 45, read_at: '2026-11-06T10:00:00Z', ...overrides });
 
 describe('reading checkpoints', () => {
+  it('indexes old aliases and merges recent local progress without losing covers or modifying server data', () => {
+    const md = row({ manga_slug: 'mdx-' + manga, manga_thumb: 'cover', manga_title: 'Title' });
+    const qq = row({ manga_slug: 'old', manga_source_slug: 'comic-123', manga_thumb: 'saved' });
+    const merged = mergeReadingHistory([md, qq], [
+      row({ client_read_at: '2026-11-06T11:00:00Z', page: 22 }),
+      row({ manga_slug: 'comic-123', read_at: '2026-11-06T10:30:00Z', page: 18 }),
+      row({ manga_slug: 'mdx-' + manga, page: 2 }),
+    ]);
+    expect(merged).toMatchObject([{ manga_slug: manga, manga_thumb: 'cover', manga_title: 'Title', page: 22 },
+      { manga_slug: 'comic-123', manga_thumb: 'saved', page: 18 }]);
+    expect(md.page).toBe(12);
+  });
+
   it('updates the actual history caches and refuses out-of-order responses', () => {
     const client = new QueryClient();
     client.setQueryData(['history', 'raw'], [row({ manga_slug: `mdx-${manga}`, page: 1 })]);

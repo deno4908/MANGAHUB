@@ -1,6 +1,7 @@
 // Private, bounded, in-memory cover bytes. Never persist account assets or use a
 // shared CDN cache; SiteAccessGate and logout discard this cache on access loss.
 import { batchEnabled, maxBatch } from './coverBatch';
+import { clearCardPreviews, knownCardMiss } from './cardPreviews';
 import { batchCard, fetchCachedCovers, fetchImageResponse, isProtectedImage } from './imageTransport';
 import { clearQQRecovery } from './truyenqqRelay';
 import { normalizeMangaDexId } from './mangaLinks';
@@ -14,6 +15,8 @@ const MAX_BYTES = 24 * 1024 * 1024;
 const MAX_ENTRIES = 80;
 const MAX_THUMBNAILS = 32;
 const MAX_THUMBNAIL_BYTES = MAX_BYTES / 4;
+// Up to four more 24-card pages can fit within the existing 6 MiB share.
+const EXTRA_SMALL_CARDS = 96;
 const MAX_ACTIVE = 10;
 // Give visible grids more capacity without starting more speculative work.
 const MAX_PREFETCH_ACTIVE = 4;
@@ -34,6 +37,7 @@ type Entry = {
   reader: boolean;
   firstQQ: boolean;
   card?: string;
+  coldCard?: boolean;
   thumbnailId?: string;
   borrowedUntil?: number;
   pageIdentity?: string;
@@ -177,14 +181,14 @@ function prune() {
   for (const entry of entries.values()) {
     if (!entry.users && entry.objectUrl && entry.expires <= Date.now()) discard(entry);
   }
-  // Long chapters previously evicted every thumbnail from the same 80-entry
-  // cache. Reserve a small part of the existing budget for saved-library
-  // covers, so returning to Following/History can reuse their actual bytes.
+  // Count only bytes we have, not an entire queue of upcoming images. Extra
+  // slots are for small thumbnails only, never for additional reader pages.
   while (bytes > MAX_BYTES || entries.size > MAX_ENTRIES) {
-    let thumbnails = 0, thumbnailBytes = 0;
+    let ready = 0, thumbnails = 0, thumbnailBytes = 0;
     let oldestThumbnail: Entry | undefined, oldestPage: Entry | undefined;
     for (const entry of entries.values()) {
       if (!entry.objectUrl) continue;
+      ready++;
       const thumbnail = !!entry.thumbnailId || entry.key.startsWith(API_BASE + '/api/manga/') &&
         /\/(?:mangadex-cover|truyenqq\/cover)\//.test(entry.key);
       if (thumbnail) { thumbnails++; thumbnailBytes += entry.bytes; }
@@ -192,7 +196,10 @@ function prune() {
       if (thumbnail) oldestThumbnail ??= entry;
       else oldestPage ??= entry;
     }
-    const victim = thumbnails > MAX_THUMBNAILS || thumbnailBytes > MAX_THUMBNAIL_BYTES
+    const extra = thumbnailBytes <= MAX_THUMBNAIL_BYTES
+      ? Math.min(EXTRA_SMALL_CARDS, Math.max(0, thumbnails - MAX_THUMBNAILS)) : 0;
+    if (bytes <= MAX_BYTES && ready <= MAX_ENTRIES + extra) break;
+    const victim = thumbnails > MAX_THUMBNAILS + EXTRA_SMALL_CARDS || thumbnailBytes > MAX_THUMBNAIL_BYTES
       ? oldestThumbnail || oldestPage : oldestPage || oldestThumbnail;
     if (!victim) break; // Never revoke an image that a mounted consumer owns.
     discard(victim);
@@ -333,7 +340,9 @@ function pump(flush = false) {
     // slot. Count the current priorities, including active reader promotions.
     let prefetching = packets;
     let opening = false;
+    let coldCards = 0;
     for (const job of active) {
+      if (job.coldCard) coldCards++;
       if (background(job.priority)) prefetching++;
       if (job.firstQQ && job.priority === 'visible' && job.users) opening = true;
     }
@@ -346,6 +355,9 @@ function pump(flush = false) {
     let next = -1, best = Infinity;
     for (let i = 0; i < waiting.length; i++) {
       const candidate = waiting[i];
+      // An empty server cache turns packets into individual source reads.
+      // Bound these alone, reserving capacity for navigation and the reader.
+      if (candidate.coldCard && coldCards >= (phone ? 6 : 8)) continue;
       if (reserve && !(candidate.reader && candidate.priority === 'visible')) continue;
       if (prefetching >= backgroundLimit && background(candidate.priority)) continue;
       if (packets >= 2 && candidate.card && batchEnabled() && background(candidate.priority)) continue;
@@ -449,6 +461,10 @@ export function acquireCover(key: string, priority: CoverPriority = 'normal', ti
       firstQQ: reader && key.startsWith(API_BASE + '/api/manga/truyenqq/image/') && key.endsWith('/1'),
       card: reader ? undefined : batchCard(key), thumbnailId: mangaDexThumbnail(key, false),
       pageIdentity: mangaDexPage(key) };
+    if (entry.card && knownCardMiss(entry.card)) {
+      entry.coldCard = true;
+      entry.card = undefined;
+    }
     entries.set(key, entry);
     waiting.push(entry);
   }
@@ -519,6 +535,7 @@ export function acquireCover(key: string, priority: CoverPriority = 'normal', ti
 }
 
 export function clearCoverCache() {
+  clearCardPreviews();
   clearImageTiming();
   clearQQRecovery();
   for (const entry of entries.values()) {

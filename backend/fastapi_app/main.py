@@ -396,6 +396,8 @@ def _api_auth_error_headers(request: Request) -> dict[str, str]:
     return headers
 
 from fastapi_app.services.mangadex_release_index import ReleaseIndexMiddleware
+from fastapi_app.services.card_previews import CardPreviewMiddleware
+app.add_middleware(CardPreviewMiddleware)
 app.add_middleware(ReleaseIndexMiddleware)
 
 # CORS

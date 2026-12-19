@@ -1,6 +1,7 @@
 import { fetchWithTimeout } from "./http";
 import { readLibraryLines, readLibrarySuggestions } from './libraryStream';
 import { batchReadUrl, usesStandbyTicket } from './bootstrapOrigin';
+import { previewRequest } from './cardPreviews';
 import { retryAfterMs } from './retryAfter';
 import { fetchWithTruyenQQRelay } from "./truyenqqRelay";
 import { isSiteAccessRestricted, setSiteAccessRestricted } from './siteAccessState';
@@ -831,8 +832,11 @@ async function apiFetch<T>(url: string, options: ApiRequestInit = {}): Promise<T
   }
 
   const promise = (async () => {
-    const res = await apiFetchResponse(url, options);
-    return res.json();
+    const preview = previewRequest(url, options);
+    const res = await apiFetchResponse(url, preview ? { ...options, headers: preview.headers } : options);
+    const payload = await res.json();
+    preview?.take(payload);
+    return payload;
   })();
 
   if (dedupeKey) {

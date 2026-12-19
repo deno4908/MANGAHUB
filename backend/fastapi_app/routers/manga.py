@@ -656,6 +656,22 @@ def _hidden_reason_for_slug(hidden: dict[str, str], value: Any) -> str | None:
     return None
 
 
+_OVERRIDE_FIELDS = "manga_slug,is_featured,featured_at,admin_notes"
+
+
+def _prepare_card_overrides(db):
+    # The complete small table does not depend on the source page. Start it
+    # alongside QQ. The normal lookup joins this same bounded public read and
+    # still performs the filtered query for a large table. No visibility
+    # decisions ever come from this optional presentation metadata.
+    async def prepare():
+        try:
+            await small_catalog_rows(db, "manga_overrides", _OVERRIDE_FIELDS, ttl=15)
+        except Exception:
+            logger.debug("Card metadata warmup skipped", exc_info=True)
+    return create_task(prepare())
+
+
 async def _fetch_override_rows_by_slugs(db: Any, slugs: list[Any]) -> dict[str, dict[str, Any]]:
     lookup_slugs = sorted(
         {
@@ -669,7 +685,7 @@ async def _fetch_override_rows_by_slugs(db: Any, slugs: list[Any]) -> dict[str, 
         return {}
 
     try:
-        fields = "manga_slug,is_featured,featured_at,admin_notes"
+        fields = _OVERRIDE_FIELDS
         snapshot = await small_catalog_rows(db, "manga_overrides", fields, ttl=15)
         if snapshot is not None:
             return {slug: snapshot[slug] for slug in lookup_slugs if slug in snapshot}
@@ -1876,6 +1892,7 @@ async def homepage(
         if include_featured
         else None
     )
+    _prepare_card_overrides(db)
     latest, ongoing, hidden = await asyncio.gather(
         truyenqq_service.get_list("truyen-moi", 1),
         truyenqq_service.get_list("dang-phat-hanh", 1) if include_ongoing else asyncio.sleep(0, result=_fallback_empty_list_payload(1)),
@@ -3001,6 +3018,7 @@ async def otruyen_filtered_manga(
             "currentPage": page, "totalItemsPerPage": limit, "totalItems": 0, "totalPages": 1}}}}
 
     from fastapi_app.services.local_popular import qq_popular
+    _prepare_card_overrides(db)
     hidden_read = create_task(_get_hidden_slugs(db))
     payload = await qq_popular(page=page, limit=limit, genres=genre_values, status=normalized_status,
                                show_mature=show_mature, hidden=hidden_read, db=db, http_response=response,

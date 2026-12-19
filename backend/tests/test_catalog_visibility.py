@@ -157,6 +157,17 @@ class CountedCatalog:
         return Query()
 
 
+def test_qq_metadata_warmup_joins_the_same_override_read():
+    db = CountedCatalog([{"manga_slug": "local", "is_featured": True}])
+    async def check():
+        warm = manga._prepare_card_overrides(db)
+        result = await manga._fetch_override_rows_by_slugs(db, ["local"])
+        await warm
+        assert result["local"]["is_featured"]
+        assert db.reads == [("manga_overrides", "exact", 128)]
+    asyncio.run(check())
+
+
 def test_disjoint_groups_share_complete_catalog_and_return_only_requested_rows():
     db = CountedCatalog([{"manga_slug": "local", "genres": ["Drama"]}])
     async def check():

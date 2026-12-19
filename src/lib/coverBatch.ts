@@ -65,7 +65,8 @@ export async function deliverCovers(jobs: CoverJob[], auth: string) {
   progress();
   try {
     const result = await fetch(withImageTiming('https://standby.mangahub.art/api/images/cover-batch?' + params), {
-      headers: auth ? { Authorization: auth } : {}, credentials: 'same-origin', redirect: 'error',
+      headers: { Accept: 'application/octet-stream; mh-webp=1', ...(auth ? { Authorization: auth } : {}) },
+      credentials: 'same-origin', redirect: 'error',
       signal: controller.signal, referrerPolicy: 'no-referrer', cache: 'no-store',
       priority: jobs.some(job => job.priority === 'high') ? 'high' : 'low',
     });

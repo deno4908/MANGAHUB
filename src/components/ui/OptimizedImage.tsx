@@ -3,6 +3,7 @@ import { ImageFailureContext } from './ImageFailureContext';
 import { acquireCover, cachedCover, canCacheCover, invalidateCover, pendingCover } from '@/lib/coverCache';
 import { imageLookahead } from '@/lib/readerViewport';
 import { nativeCoverState } from '@/lib/nativeCoverWarmup';
+import { cardPreview } from '@/lib/cardPreviews';
 import { recordImageDemand, recordImagePaint } from '@/lib/imageTiming';
 import { motion } from 'framer-motion';
 import { ImageOff, RefreshCw } from 'lucide-react';
@@ -114,6 +115,7 @@ const OptimizedImage = memo(({
   const [recoverAttempts, setRecoverAttempts] = useState(0);
   const [coverResource, setCoverResource] = useState<{ source: string; attempt: number; url: string }>();
   const [visible, setVisible] = useState(priority || alreadyCached);
+  const preview = cacheCover && !error && !alreadyCached && cardPreview(normalizedSrc);
   const [retryAfterAt, setRetryAfterAt] = useState(0);
   const [recoveryWake, setRecoveryWake] = useState(0);
 
@@ -476,7 +478,9 @@ const OptimizedImage = memo(({
       style={{ aspectRatio, ...style }}
       onClick={onClick}
     >
-      {!loaded && !error && (
+      {preview && !loaded ? (
+        <img src={preview} alt="" aria-hidden="true" className={cn('absolute inset-0 w-full h-full object-cover', className)} />
+      ) : !loaded && !error && (
         <div className="absolute inset-0 bg-secondary/60 animate-pulse" />
       )}
 
@@ -497,7 +501,7 @@ const OptimizedImage = memo(({
           ref={imageRef}
           initial={alreadyCached ? false : { opacity: 0 }}
           animate={{ opacity: loaded ? 1 : 0 }}
-          transition={{ duration: alreadyCached || warmPrimary ? 0 : 0.25, ease: 'easeOut' }}
+          transition={{ duration: alreadyCached || warmPrimary || preview ? 0 : 0.25, ease: 'easeOut' }}
           src={imgSrc}
           alt={alt}
           className={cn('w-full h-full', className)}

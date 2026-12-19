@@ -18,7 +18,8 @@ import {
 } from "@/lib/api";
 import { useUserStore } from "@/store/userStore";
 import { useCanonicalMangaRecords } from "@/hooks/useCardMetadata";
-import { isLegacySavedManga, resolveCardCover, resolveSavedMangaCover } from "@/lib/savedManga";
+import { libraryListOptions, libraryRecord } from '@/lib/libraryList';
+import { resolveCardCover, resolveSavedMangaCover } from "@/lib/savedManga";
 import {
   adaptMangaDetail,
   adaptListData,
@@ -35,7 +36,7 @@ import { isMatureManga } from "@/lib/contentFilter";
 import { MANGADEX_TAGS } from "@/lib/mangaDexTags";
 import { useSettingsStore } from "@/store/settingsStore";
 import { useReaderStore } from '@/store/readerStore';
-import { historyTime, historyMatches, latestReadingHistory, type ReadingHistory } from '@/lib/readingHistory';
+import { historyTime, mergeReadingHistory, latestReadingHistory, type ReadingHistory } from '@/lib/readingHistory';
 
 const API_BASE = import.meta.env.VITE_API_URL || "http://localhost:8000";
 const LOCAL_COVER_FALLBACK = "/no-cover.svg";
@@ -46,13 +47,6 @@ const USER_DATA_QUERY_OPTIONS = {
   refetchOnWindowFocus: true,
   refetchOnReconnect: true,
   retry: 1,
-};
-// Keep a recently opened library immediately available when returning from a
-// detail/reader page. Mutations still invalidate it and refetch in background.
-const LIBRARY_QUERY_OPTIONS = {
-  ...USER_DATA_QUERY_OPTIONS,
-  staleTime: 30_000,
-  refetchOnMount: true,
 };
 
 function isOTruyenErrorPayload(data: any): boolean {
@@ -67,23 +61,6 @@ function assertOTruyenPayload(data: any) {
 
 function resolveThumbSources(slug?: string, thumb?: string, size?: 256 | 512): { primary: string; fallback?: string } {
   return resolveSavedMangaCover(String(slug || ''), thumb, undefined, size);
-}
-
-function libraryRecord<T extends Record<string, any>>(item: T, size?: 256): T {
-  const covers = resolveSavedMangaCover(String(item.manga_source_slug || item.manga_slug || ''),
-    item.manga_thumb, item.manga_thumb_fallback, size);
-  return { ...item, legacy_source_record: isLegacySavedManga(item),
-    manga_thumb: covers.primary, manga_thumb_fallback: covers.fallback };
-}
-
-// Overlap bounded cover downloads with background metadata refresh. Saved
-// library rows remain visible even when the source lookup is unavailable.
-function warmLibraryCovers(items: Array<Record<string, any>>, signal: AbortSignal) {
-  const connection = (navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
-  if (signal.aborted || document.hidden || connection?.saveData || /(^|-)2g$/.test(connection?.effectiveType || '')) return;
-  const release = warmCovers(items.filter(item => normalizeMangaDexId(item.manga_slug) || /^[a-z0-9]+(?:-+[a-z0-9]+)*-\d+$/.test(String(item.manga_slug || '')))
-    .slice(0, 4).map(item => item.manga_thumb), 'visible');
-  signal.addEventListener('abort', release, { once: true });
 }
 
 function fallbackThumb(slug?: string, thumb?: string) {
@@ -619,15 +596,8 @@ export function useBookmarks() {
   const user = useUserStore((s) => s.user);
   const isRestoringSession = useUserStore((s) => s.isRestoringSession);
   const query = useQuery({
-    queryKey: ["bookmarks"],
-    queryFn: async ({ signal }) => {
-      const data = await bookmarkApi.getAll();
-      const items = (data.bookmarks || []).map((item: any) => libraryRecord(item, 256));
-      warmLibraryCovers(items, signal);
-      return items;
-    },
+    ...libraryListOptions('bookmarks'),
     enabled: isLoggedIn && !!user && !isRestoringSession,
-    ...LIBRARY_QUERY_OPTIONS,
     placeholderData: (previousData) => previousData,
   });
   const data = useCanonicalMangaRecords(query.data, { enabled: isLoggedIn && !!user && !isRestoringSession, fillMissingCovers: true, refreshMetadata: true, requireQQMatch: true, retainUnavailable: true, hideUnmatchedLegacy: true, coverSize: 256 });
@@ -725,15 +695,8 @@ export function useFollows() {
   const user = useUserStore((s) => s.user);
   const isRestoringSession = useUserStore((s) => s.isRestoringSession);
   const query = useQuery({
-    queryKey: ["follows"],
-    queryFn: async ({ signal }) => {
-      const data = await followApi.getAll();
-      const items = (data.follows || []).map((item: any) => libraryRecord(item, 256));
-      warmLibraryCovers(items, signal);
-      return items;
-    },
+    ...libraryListOptions('follows'),
     enabled: isLoggedIn && !!user && !isRestoringSession,
-    ...LIBRARY_QUERY_OPTIONS,
     placeholderData: (previousData) => previousData,
   });
   const data = useCanonicalMangaRecords(query.data, { enabled: isLoggedIn && !!user && !isRestoringSession, fillMissingCovers: true, refreshMetadata: true, requireQQMatch: true, retainUnavailable: true, hideUnmatchedLegacy: true, coverSize: 256 });
@@ -868,32 +831,12 @@ export function useHistory(options: UseHistoryOptions = {}) {
   const localRecords = useReaderStore(s => s.readingProgress[user?.id || '']);
 
   const query = useQuery({
-    queryKey: ["history", enrichThumbs ? "enriched" : "raw"],
-    queryFn: async ({ signal }) => {
-      const data = await historyApi.getAll();
-      const historyItems = (data.history || []) as Array<any>;
-
-      const items = historyItems.map((item: any) => libraryRecord(item, enrichThumbs ? 256 : undefined));
-      if (enrichThumbs) warmLibraryCovers(items, signal);
-      return items;
-    },
+    ...libraryListOptions('history', enrichThumbs),
     enabled,
-    ...LIBRARY_QUERY_OPTIONS,
     placeholderData: (previousData) => previousData,
   });
   const combined = useMemo(() => {
-    const rows = [...(query.data || [])];
-    for (const row of Object.values(localRecords || {})) {
-      const previous = latestReadingHistory(rows, [row.manga_slug]);
-      if (historyTime(previous) >= historyTime(row)) continue;
-      const index = rows.findIndex(item => historyMatches(item, [row.manga_slug]));
-      if (index >= 0) rows.splice(index, 1);
-      // A local checkpoint can arrive before its server sync. Preserve known
-      // titles/covers instead of replacing them with an empty checkpoint field.
-      rows.push({ ...previous, ...row, manga_title: row.manga_title || previous?.manga_title,
-        manga_thumb: row.manga_thumb || previous?.manga_thumb });
-    }
-    return rows.sort((a, b) => historyTime(b) - historyTime(a))
+    return mergeReadingHistory(query.data || [], Object.values(localRecords || {}))
       .map(row => libraryRecord(row, enrichThumbs ? 256 : undefined));
   }, [query.data, localRecords, enrichThumbs]);
   const data = useCanonicalMangaRecords(combined, { enabled, fillMissingCovers: enrichThumbs, refreshMetadata: enrichThumbs, requireQQMatch: true, retainUnavailable: true, hideUnmatchedLegacy: true, coverSize: enrichThumbs ? 256 : undefined });

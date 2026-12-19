@@ -2,7 +2,7 @@ import type { QueryClient } from '@tanstack/react-query';
 import { normalizeMangaDexId, normalizeOTruyenObjectId } from './mangaLinks';
 
 export type ReadingHistory = {
-  manga_slug: string; manga_source_slug?: string; manga_title?: string; manga_thumb?: string;
+  manga_slug: string; manga_source_slug?: string; manga_title?: string; manga_thumb?: string; manga_thumb_fallback?: string;
   chapter_id: string; chapter_name?: string; page: number; progress: number;
   client_read_at?: string; read_at?: string; created_at?: string;
   scrollY?: number; pageOffset?: number; synced?: boolean;
@@ -25,6 +25,44 @@ export function historyTime(row?: ReadingHistory | null): number {
 export function latestReadingHistory(rows: ReadingHistory[], identifiers: string[]): ReadingHistory | null {
   return rows.filter(row => historyMatches(row, identifiers))
     .reduce<ReadingHistory | null>((latest, row) => !latest || historyTime(row) > historyTime(latest) ? row : latest, null);
+}
+
+// Index both saved and migrated aliases once. Preserve the old merge rules:
+// the newest match supplies metadata, only the first match is replaced, and
+// subsequent local checkpoints see the result of earlier replacements.
+export function mergeReadingHistory(server: ReadingHistory[], local: ReadingHistory[]) {
+  const rows = [...server];
+  const removed = new Set<number>();
+  const index = new Map<string, Set<number>>();
+  const keys = (row: ReadingHistory) => [historyIdentity(row.manga_slug), historyIdentity(row.manga_source_slug)];
+  const add = (row: ReadingHistory, i: number) => {
+    for (const key of keys(row)) {
+      if (!key) continue;
+      const matches = index.get(key) ?? new Set<number>();
+      matches.add(i);
+      index.set(key, matches);
+    }
+  };
+  if (local.length) rows.forEach(add);
+  for (const row of local) {
+    const matches = index.get(historyIdentity(row.manga_slug));
+    let previous: ReadingHistory | undefined;
+    let first: number | undefined;
+    if (matches) for (const i of matches) {
+      first ??= i;
+      if (!previous || historyTime(rows[i]) > historyTime(previous)) previous = rows[i];
+    }
+    if (historyTime(previous) >= historyTime(row)) continue;
+    if (first !== undefined) {
+      removed.add(first);
+      for (const key of keys(rows[first])) index.get(key)?.delete(first);
+    }
+    const merged = { ...previous, ...row, manga_title: row.manga_title || previous?.manga_title,
+      manga_thumb: row.manga_thumb || previous?.manga_thumb };
+    add(merged, rows.length);
+    rows.push(merged);
+  }
+  return rows.filter((_, i) => !removed.has(i)).sort((a, b) => historyTime(b) - historyTime(a));
 }
 
 export function upsertReadingHistory(client: QueryClient, entry: ReadingHistory, viewer: string) {

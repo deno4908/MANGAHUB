@@ -1021,6 +1021,58 @@ _QQ_CARD = re.compile(r"q:([a-z0-9][a-z0-9-]{0,219}-[0-9]{1,12})")
 _MD_UUID = r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}"
 _MD_CARD = re.compile(rf"m:({_MD_UUID}/{_MD_UUID}\.(?:png|webp|jpe?g)\.256\.jpg)")
 _PART_TYPE = {"image/jpeg": "j", "image/webp": "w", "image/png": "p", "image/gif": "g"}
+_card_variants = OrderedDict()
+_variant_lock = threading.Lock()
+_variant_encoder = threading.BoundedSemaphore(1)
+
+
+def _compact_card(body: bytes) -> bytes:
+    # Only the 256px batch opts in. Leave reader pages, large art, animated
+    # images and the original cached files untouched. Never queue for CPU.
+    if not Image or len(body) < 24576 or not body.startswith(b"\xff\xd8\xff"):
+        return body
+    digest = hashlib.sha256(body).digest()
+    with _variant_lock:
+        if digest in _card_variants:
+            _card_variants.move_to_end(digest)
+            return _card_variants[digest] or body
+    if not _variant_encoder.acquire(blocking=False):
+        return body
+    try:
+        with Image.open(BytesIO(body)) as image:
+            if (image.format != "JPEG" or image.width > 256 or image.height > 768
+                    or image.info.get("icc_profile") or image.getexif().get(274, 1) != 1):
+                return body
+            output = BytesIO()
+            image.save(output, format="WEBP", quality=82, method=1)
+            data = output.getvalue()
+        # Bound retained variants to 4 MiB per process and avoid marginal wins.
+        variant = data if len(data) <= min(48 * 1024, len(body) * .85) else None
+        with _variant_lock:
+            _card_variants[digest] = variant
+            if len(_card_variants) > 80:
+                _card_variants.popitem(last=False)
+        return variant or body
+    except Exception:
+        return body
+    finally:
+        _variant_encoder.release()
+
+
+def _cached_card_bytes(key: str, request: Request) -> bytes | None:
+    """Only the same small, validated local files as the protected card endpoint."""
+    if _QQ_CARD.fullmatch(key):
+        from fastapi_app.routers import truyenqq
+        identity = f"cover:{key[2:]}:256"
+        digest = "qq-v1-" + hashlib.sha256(identity.encode()).hexdigest()
+        hit = truyenqq._cached_image(digest, request, 86400)
+    elif _MD_CARD.fullmatch(key):
+        source = "https://uploads.mangadex.org/covers/" + key[2:]
+        hit = _cached_image_response(CACHE_DIR / _cache_key(source), request)
+    else:
+        return None
+    body = getattr(hit, "body", None)
+    return body if body and len(body) <= 128 * 1024 else None
 
 
 def _cached_cards(keys: list[str], request: Request) -> Response:
@@ -1029,20 +1081,15 @@ def _cached_cards(keys: list[str], request: Request) -> Response:
     No upstream fan-out. A zero tells the client to start the normal request
     as soon as headers arrive, without waiting for any other image's body.
     """
-    from fastapi_app.routers import truyenqq
-
     parts, bodies = [], []
+    compact = request.headers.get("accept") == "application/octet-stream; mh-webp=1"
+    deadline = time.monotonic() + .035
     for key in keys:
-        if key.startswith("q:"):
-            identity = f"cover:{key[2:]}:256"
-            digest = "qq-v1-" + hashlib.sha256(identity.encode()).hexdigest()
-            hit = truyenqq._cached_image(digest, request, 86400)
-        else:
-            source = "https://uploads.mangadex.org/covers/" + key[2:]
-            hit = _cached_image_response(CACHE_DIR / _cache_key(source), request)
-        body = getattr(hit, "body", None)
+        body = _cached_card_bytes(key, request)
+        if body and compact and time.monotonic() < deadline:
+            body = _compact_card(body)
         kind = _PART_TYPE.get(_detect_image_content_type(body)) if body else None
-        if not kind or len(body) > 128 * 1024:
+        if not kind:
             parts.append("0")
             continue
         bodies.append(body)

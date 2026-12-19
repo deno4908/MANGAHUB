@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { recordImageDownload } from './imageTiming';
+import * as hints from './cardPreviews';
 import * as transport from './imageTransport';
 import { acquireCover, acquireReaderImage, cachedCover, canCacheCover, clearCoverCache, invalidateCover, prioritizeReaderImages, retainCachedCover, warmCovers, warmReaderImages, watchReaderReload } from './coverCache';
 const origin = import.meta.env.VITE_API_URL || 'http://localhost:8000';
@@ -15,6 +16,45 @@ beforeEach(() => {
   });
 });
 afterEach(async () => { clearCoverCache(); await Promise.resolve(); vi.unstubAllGlobals(); vi.useRealTimers(); });
+
+it('skips known empty batches, bounds cold mobile reads and preserves a reader slot', async () => {
+  vi.stubGlobal('innerWidth', 390);
+  const eligible = vi.spyOn(transport, 'batchCard').mockImplementation(key => 'q:' + key.split('/').pop());
+  const miss = vi.spyOn(hints, 'knownCardMiss').mockReturnValue(true);
+  const group = vi.spyOn(transport, 'fetchCachedCovers');
+  const finish: (() => void)[] = [];
+  const single = vi.spyOn(transport, 'fetchImageResponse').mockImplementation(() =>
+    new Promise(resolve => finish.push(() => resolve(image()))));
+  try {
+    const cards = Array.from({ length: 12 }, (_, i) => acquireCover(cover(i), 'visible'));
+    await Promise.resolve();
+    expect(finish.length).toBe(6);
+    const reader = acquireReaderImage(origin + '/api/manga/truyenqq/image/book-21/3/1', 'visible');
+    expect(finish.length).toBe(7);
+    finish.splice(0).forEach(resolve => resolve());
+    await Promise.all([...cards.slice(0, 6), reader].map(job => job.promise));
+    finish.splice(0).forEach(resolve => resolve());
+    await Promise.all(cards.map(job => job.promise));
+    expect(group).not.toHaveBeenCalled();
+    expect(single).toHaveBeenCalledTimes(13);
+    for (const job of [...cards, reader]) job.release();
+  } finally {
+    eligible.mockRestore(); miss.mockRestore(); group.mockRestore(); single.mockRestore();
+  }
+});
+
+it('returns to the first of six small galleries without fetching their covers again', async () => {
+  const first: string[] = [];
+  for (let page = 0; page < 6; page++) {
+    const gallery = Array.from({ length: 24 }, (_, i) => acquireCover(cover(page * 24 + i), 'visible'));
+    const urls = await Promise.all(gallery.map(item => item.promise));
+    if (!page) first.push(...urls);
+    gallery.forEach(item => item.release());
+    await Promise.resolve();
+  }
+  expect(first.map((_, i) => cachedCover(cover(i)))).toEqual(first);
+  expect(fetch).toHaveBeenCalledTimes(144);
+});
 
 it('keeps saved-library thumbnails when a long chapter fills the same bounded cache', async () => {
   const thumbs = Array.from({length:32},(_,i)=>acquireCover(cover(i),'visible'));

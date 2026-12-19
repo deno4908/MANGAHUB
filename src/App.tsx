@@ -17,6 +17,8 @@ import { useSettingsStore } from "./store/settingsStore";
 import { authApi, clearBanLock, FORCE_FORBIDDEN_EVENT, FORCE_LOGOUT_EVENT, FORCE_MAINTENANCE_EVENT, getAccessToken, hasBanLock, shouldRefreshSessionNow, systemApi } from "./lib/api";
 import type { MaintenanceState } from "./lib/api";
 import { lazyPage } from './lib/lazyPage';
+import { libraryListOptions } from './lib/libraryList';
+import { mixedBrowseOptions, mixedFilters } from './lib/mixedBrowse';
 import RouteErrorBoundary from './components/RouteErrorBoundary';
 import RouteScroll from './components/RouteScroll';
 
@@ -598,6 +600,32 @@ function MangaRoute({ chapter = false }: { chapter?: boolean }) {
   return chapter ? <ChapterReader /> : <MangaDetail />;
 }
 
+// Only mount inside the successful access and maintenance gates. On a cold
+// route, start its data alongside the chunk instead of waiting for Suspense.
+function RouteLoading() {
+  const { pathname, search } = useLocation();
+  const viewer = useUserStore(state => state.hasCheckedSession && state.isLoggedIn &&
+    !state.isRestoringSession && state.user);
+  const mature = useSettingsStore(state => state.settings.privacy.showMatureContent);
+  useEffect(() => {
+    if (!viewer) return;
+    const list = pathname === '/bookmarks' ? 'bookmarks' : pathname === '/following' ? 'follows'
+      : pathname === '/history' ? 'history' : null;
+    if (list) {
+      void queryClient.prefetchQuery(libraryListOptions(list));
+    } else if (pathname === '/manga') {
+      const params = new URLSearchParams(search);
+      const source = params.get('source');
+      if (source === 'truyenqq' || source === 'mangadex') return;
+      const owner = viewer.role === 'admin' && mature ? viewer.id : '';
+      const page = Math.max(1, Math.floor(Number(params.get('page')) || 1));
+      void queryClient.prefetchQuery(mixedBrowseOptions(queryClient, mixedFilters(params), mature, page,
+        owner, !!owner && source === 'damconuong'));
+    }
+  }, [pathname, search, viewer, mature]);
+  return <PageLoader />;
+}
+
 const AppContent = () => {
   const location = useLocation();
   const user = useUserStore(s => s.user);
@@ -719,7 +747,7 @@ const AppContent = () => {
       {!hideChrome && <Navbar maintenanceMode={maintenanceChrome} />}
       <main className="flex-1">
         <RouteErrorBoundary resetKey={location.pathname}>
-          <Suspense fallback={<PageLoader />}>
+          <Suspense fallback={<RouteLoading />}>
             <AnimatePresence mode="wait">
               <Routes location={location} key={location.pathname}>
                 <Route path="/" element={<Index />} />
