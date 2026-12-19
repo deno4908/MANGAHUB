@@ -123,7 +123,65 @@ def test_saved_ids_share_a_single_filename_read_without_accepting_a_different_ma
     monkeypatch.setattr(cards.images, "_cached_card_bytes", lambda key, _: body)
     result = cards._append(raw, None, time.monotonic() + 1)
     assert set(json.loads(result)["_mh_previews"]) == {"d:" + MD + ".256.jpg"}
-    assert len(reads) == 1 and len(reads[0]) == 2
+    assert len(reads) == 1 and len(reads[0]) == 4
+
+
+def test_saved_cover_reuses_validated_previous_filename_only_when_fresh_is_absent(monkeypatch):
+    from fastapi_app.services import mangadex_service as mdx
+    key = "mangadex:cover-url:v2:" + UID
+    urls = {key + ":stale": "https://uploads.mangadex.org/covers/" + MD}
+    monkeypatch.setattr(mdx.cache, "get_many", lambda keys: urls)
+    assert cards._saved_files(["d:" + UID]) == {"d:" + UID: "m:" + MD + ".256.jpg"}
+    urls[key] = urls[key + ":stale"].replace(".png", ".jpg")
+    assert cards._saved_files(["d:" + UID])["d:" + UID].endswith(".jpg.256.jpg")
+
+
+def test_shared_preview_requires_matching_file_and_full_signature(tmp_path, monkeypatch):
+    from starlette.requests import Request
+    monkeypatch.setattr(cards.images, "CACHE_DIR", tmp_path)
+    key = "m:" + MD + ".256.jpg"
+    path = tmp_path / cards.images._cache_key("https://uploads.mangadex.org/covers/" + key[2:])
+    path.write_bytes(jpeg())
+    request = Request({"type": "http", "method": "GET", "headers": []})
+    raw = json.dumps({"history": [ITEMS[1]]}).encode()
+    def read():
+        return json.loads(cards._append(raw, request, time.monotonic() + 1))["_mh_previews"][key]
+    value = read()
+    assert value
+    slot = cards._slot_for(key, False)
+    assert cards._read_slot(slot) == value
+    assert cards._read_slot((slot[0], b"0" * 32)) is None
+    cards._previews.clear()
+    with monkeypatch.context() as patch:
+        patch.setattr(cards, "_preview", lambda *a, **kw: pytest.fail("duplicate encoding"))
+        assert read() == value
+    path.write_bytes(jpeg() + b"updated")
+    assert cards._read_slot(cards._slot_for(key, False)) is None
+    path.unlink()
+    assert read() == ""
+
+
+def test_preview_deadline_keeps_finished_items_and_does_not_queue_another_grid(monkeypatch):
+    import threading
+    release = threading.Event()
+    def read(key, _):
+        if key == "q:slow-2":
+            release.wait(1)
+        return b"image"
+    monkeypatch.setattr(cards.images, "_cached_card_bytes", read)
+    monkeypatch.setattr(cards, "_preview", lambda *args, **kw: "ready")
+    monkeypatch.setattr(cards, "_MAX_SECONDS", .06)
+    body = b'{"history":[{"slug":"first-1"},{"slug":"slow-2"}]}'
+    async def test():
+        try:
+            scope = {"type": "http", "method": "GET", "headers": []}
+            result = await cards._with_previews(body, scope)
+            assert json.loads(result)["_mh_previews"] == {"q:first-1": "ready"}
+            assert await cards._with_previews(body, scope) == body
+        finally:
+            release.set()
+            cards._pool.submit(lambda: None).result(timeout=1)
+    asyncio.run(test())
 
 
 def test_preview_entire_cached_grid_stays_bounded_and_keeps_first_row_larger(monkeypatch):
@@ -136,7 +194,7 @@ def test_preview_entire_cached_grid_stays_bounded_and_keeps_first_row_larger(mon
     assert list(previews) == [f"q:comic-{i}" for i in range(24)]
     for i, value in enumerate(previews.values()):
         with Image.open(BytesIO(base64.b64decode(value))) as image:
-            assert image.width == (64 if i < 6 else 32)
+            assert image.width == (64 if i < 6 else 28)
 
 
 def test_card_compaction_preserves_dimensions_and_skips_invalid_and_small_images():

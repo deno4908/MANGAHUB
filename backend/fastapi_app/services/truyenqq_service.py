@@ -547,6 +547,33 @@ def _valid_categories(value):
         isinstance(item, dict) and item.get('slug') and item.get('name') for item in items)
 
 
+def _indexed_categories():
+    """Recover the menu from the already published QQ catalog after cache eviction."""
+    from fastapi_app.services import mixed_browse
+    try:
+        catalog = mixed_browse.store()
+        if not catalog.version('truyenqq'):
+            return None
+        # Read one representative card per tag, not every title in the catalog.
+        with catalog.connection() as db:
+            rows = db.execute("""
+                SELECT payload FROM cards WHERE card_key IN (
+                    SELECT min(t.card_key) FROM tags t JOIN cards c USING(card_key)
+                    WHERE c.source='truyenqq' GROUP BY t.tag
+                )""")
+            tags = {}
+            for row in rows:
+                for label in json.loads(row[0])['raw'].get('genres') or []:
+                    item = _genre(label)
+                    if item.get('name') and item.get('slug'):
+                        tags[item['slug']] = item
+        if tags:
+            return {'status': 'success', 'data': {'items': [tags[key] for key in sorted(tags)]}}
+    except (OSError, sqlite3.Error, KeyError, TypeError, ValueError, AttributeError):
+        logger.debug('No usable local QQ genre index')
+    return None
+
+
 @coalesce_reads(scope=_source_job_scope)
 async def get_categories():
     if source_matches('/doc-truyen'):
@@ -556,7 +583,13 @@ async def get_categories():
         return fresh
     stale = await asyncio.to_thread(_json_cached, 'truyenqq:genres:last-good:v1')
     if not _valid_categories(stale):
-        return await _load_categories()
+        stale = await run_catalog_io(_indexed_categories)
+        if not _valid_categories(stale):
+            return await _load_categories()
+        # Keep the indexed fallback separate from the live menu. The normal
+        # refresh below can replace it and discover newly published genres.
+        await asyncio.to_thread(cache.set, 'truyenqq:genres:last-good:v1',
+                                json.dumps(stale, ensure_ascii=False), ttl=3600)
     retry_key = 'truyenqq:genres:refresh:' + str(int(_source_read_scope()))
     job_key = (asyncio.get_running_loop(), retry_key)
     if job_key not in _catalog_jobs and not await asyncio.to_thread(cache.get, retry_key):
