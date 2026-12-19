@@ -60,7 +60,7 @@ it('reacts immediately to the Mature preference and keeps ordinary native tags v
 });
 
 it('keeps QQ genres separate and applies its mature preference without re-fetching', async () => {
-  show('/manga');
+  show('/manga?source=truyenqq');
   await screen.findByRole('button', { name: 'Ngôn tình' });
   expect(screen.queryByRole('button', { name: 'Villainess' })).not.toBeInTheDocument();
   expect(screen.queryByRole('button', { name: 'Hentai' })).not.toBeInTheDocument();
