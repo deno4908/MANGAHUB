@@ -4,7 +4,7 @@ import { fetchImageResponse, isProtectedImage } from './imageTransport';
 import { clearQQRecovery } from './truyenqqRelay';
 import { normalizeMangaDexId } from './mangaLinks';
 import { retryAfterMs } from './retryAfter';
-import { clearImageTiming, recordImageDownload } from './imageTiming';
+import { clearImageTiming, imageHeaderWait, imageNetworkLead, recordImageDownload } from './imageTiming';
 const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:8000';
 const TTL = 2 * 60_000;
 const CARD_TTL = 8 * 60_000;
@@ -175,13 +175,18 @@ function pump() {
   while (active.size < MAX_ACTIVE && waiting.length) {
     // Visible images must not queue behind a previous page's speculative work.
     // Reserve the remaining capacity when only prefetches are waiting.
-    waiting.sort((a, b) => priorityOrder[a.priority] - priorityOrder[b.priority]);
+    waiting.sort((a, b) => priorityOrder[a.priority] - priorityOrder[b.priority] ||
+      Number(b.reader) - Number(a.reader));
     // An image promoted into the viewport no longer occupies a background
     // slot. Count the current priorities, including active reader promotions.
     let prefetching = 0;
     for (const job of active) if (background(job.priority)) prefetching++;
+    // On a slow connection reserve one slot for a newly opened chapter.
+    // Never interrupt an active download to make room for the first page.
+    const reserve = imageNetworkLead() > 0 && active.size === MAX_ACTIVE - 1;
     const next = waiting.findIndex(entry => entry.controller.signal.aborted || !entry.users ||
-      !background(entry.priority) || prefetching < MAX_PREFETCH_ACTIVE);
+      ((!reserve || entry.reader && entry.priority === 'visible') &&
+        (!background(entry.priority) || prefetching < MAX_PREFETCH_ACTIVE)));
     if (next < 0) break;
     const entry = waiting.splice(next, 1)[0];
     if (entry.controller.signal.aborted || !entry.users) continue;
@@ -201,7 +206,7 @@ function pump() {
         }
         const blob = await response.blob();
         if (!blob.size || entry.controller.signal.aborted) throw new DOMException('Cover cancelled', 'AbortError');
-        recordImageDownload(entry.key, sentAt - entry.queuedAt, performance.now() - sentAt);
+        recordImageDownload(entry.key, sentAt - entry.queuedAt, performance.now() - sentAt, imageHeaderWait(response, sentAt));
         entry.objectUrl = URL.createObjectURL(blob);
         entry.bytes = blob.size;
         entry.expires = Date.now() + lifetime(entry);

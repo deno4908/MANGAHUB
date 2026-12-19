@@ -554,7 +554,7 @@ export function useMangaDetail(slug: string | undefined, options: UseMangaDetail
 }
 
 export function useChapter(chapterId: string | undefined) {
-  return useQuery(chapterQueryOptions(chapterId));
+  return useQuery(chapterQueryOptions(chapterId, true));
 }
 
 export function useSearch(keyword: string, page = 1, enabled = true, genres: string[] = [], limit = 24) {

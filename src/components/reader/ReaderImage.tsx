@@ -1,9 +1,9 @@
-import { useState, useRef, useEffect, useLayoutEffect, useCallback, memo } from 'react';
+import { useState, useRef, useEffect, useLayoutEffect, useCallback, useMemo, memo } from 'react';
 import { RefreshCw } from 'lucide-react';
-import { getMangaDexImageFallback, getPreferredMangaDexImageUrl, rememberMangaDexImageFailure } from '@/lib/mangaDexImages';
+import { getMangaDexImageFallback, getPreferredMangaDexImageUrl, isMangaDexImageUrl, rememberMangaDexImageFailure } from '@/lib/mangaDexImages';
 import { acquireReaderImage, cachedCover, canCacheReaderImage, invalidateCover } from '@/lib/coverCache';
 import { observeReaderPage, observeReaderRecovery } from '@/lib/readerViewport';
-import { recordImageDemand, recordImagePaint } from '@/lib/imageTiming';
+import { recordImageDemand, recordImagePaint, recordNativePage } from '@/lib/imageTiming';
 
 interface ReaderImageProps {
   src: string;
@@ -43,12 +43,6 @@ const ReaderImage = memo(({ src, alt, index, imageFit, pageGap, onVisible, prior
     const rect = imgRef.current?.getBoundingClientRect();
     return !!rect && rect.bottom >= -1000 && rect.top <= window.innerHeight + 1000;
   }, []);
-  const completeImage = useCallback((image: HTMLImageElement) => {
-    recordImagePaint(src);
-    setNaturalSize({ w:image.naturalWidth, h:image.naturalHeight });setLoaded(true);
-    // The decoded element keeps its pixels after the shared blob is released.
-    resourceRef.current?.release();resourceRef.current=undefined;
-  }, [src]);
 
   useEffect(() => {
     const el = imgRef.current;
@@ -67,12 +61,31 @@ const ReaderImage = memo(({ src, alt, index, imageFit, pageGap, onVisible, prior
     setLoaded(false);setError(false);setWaiting(false);setAttempt(0);setNaturalSize(null);
   }, [src, cycle]);
 
-  const fallback = fallbackSrc || getMangaDexImageFallback(src);
-  const activeSrc = attempt % 2 === 1 && fallback && fallback !== src ? fallback : getPreferredMangaDexImageUrl(src);
+  // Resolve the route once when the page enters lookahead. Another page's
+  // CDN failure must not remount a good image or abort a healthy transfer.
+  const { preferred, fallback, firstProxyFallback } = useMemo(() => {
+    if (!inView) return { preferred: src, fallback: null, firstProxyFallback: false };
+    const preferred = getPreferredMangaDexImageUrl(src);
+    const fallback = preferred === src ? fallbackSrc || getMangaDexImageFallback(src) : src;
+    const firstProxyFallback = !cycle && preferred === src && !!fallback && isMangaDexImageUrl(src) &&
+      canCacheReaderImage(fallback);
+    return { preferred, fallback, firstProxyFallback };
+  }, [inView, src, cycle, fallbackSrc]);
+  const activeSrc = attempt % 2 === 1 && fallback ? fallback : preferred;
   const retry = cycle * (RETRY_DELAYS.length + 1) + attempt;
-  const url = retry ? `${activeSrc}${activeSrc.includes('?') ? '&' : '?'}retry=${retry}` : activeSrc;
+  // First use of the proxy is a different route, not a refresh. Join a
+  // preloaded copy instead of manufacturing another cache key with retry=1.
+  const url = retry && !(firstProxyFallback && attempt === 1)
+    ? `${activeSrc}${activeSrc.includes('?') ? '&' : '?'}retry=${retry}` : activeSrc;
   const key = `${activeSrc}:${cycle}:${attempt}`;
-  const managed = canCacheReaderImage(activeSrc);
+  const managed = inView && canCacheReaderImage(activeSrc);
+  const completeImage = useCallback((image: HTMLImageElement) => {
+    if (managed) recordImagePaint(url);
+    else recordNativePage(image.currentSrc || image.src);
+    setNaturalSize({ w:image.naturalWidth, h:image.naturalHeight });setLoaded(true);
+    // The decoded element keeps its pixels after the shared blob is released.
+    resourceRef.current?.release();resourceRef.current=undefined;
+  }, [managed, url]);
   const failed = useCallback((reason?: unknown) => {
     failedAt.current = Date.now();
     const cooldown = reason && typeof reason === 'object' && 'retryAfterMs' in reason ? Number(reason.retryAfterMs) : 0;
@@ -136,7 +149,8 @@ const ReaderImage = memo(({ src, alt, index, imageFit, pageGap, onVisible, prior
 
   useEffect(() => {
     if (!waiting || error || !inView) return;
-    const backoff = attempt < RETRY_DELAYS.length ? Math.max(0, RETRY_DELAYS[attempt] - (Date.now() - failedAt.current))
+    const backoff = firstProxyFallback && !attempt && visible ? 0 :
+      attempt < RETRY_DELAYS.length ? Math.max(0, RETRY_DELAYS[attempt] - (Date.now() - failedAt.current))
       : Math.max(0, MIN_RECOVERY_MS - (Date.now() - began.current));
     const delay = Math.max(backoff, retryAfterAt.current - Date.now());
     const timer = window.setTimeout(() => {
@@ -145,7 +159,7 @@ const ReaderImage = memo(({ src, alt, index, imageFit, pageGap, onVisible, prior
       else { setAttempt(value => value + 1);setWaiting(false); }
     }, delay);
     return () => window.clearTimeout(timer);
-  }, [waiting, error, inView, attempt, cycle, visible, nearViewport, recoveryWake]);
+  }, [waiting, error, inView, attempt, cycle, visible, firstProxyFallback, nearViewport, recoveryWake]);
 
   useEffect(() => {
     const el = imgRef.current;

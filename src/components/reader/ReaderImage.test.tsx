@@ -50,6 +50,34 @@ it('uses the proxy for subsequent MangaDex pages after the same CDN host fails',
   expect(screen.getByRole('img', { name: 'Next CDN page' })).toHaveAttribute('src', 'blob:recovered-mangadex-page');
 });
 
+it('reuses a prepared proxy immediately on a visible MangaDex failure and leaves its healthy neighbor untouched', async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal('IntersectionObserver', class { observe() {} unobserve() {} disconnect() {} });
+  vi.stubGlobal('URL', class extends URL {
+    static createObjectURL = vi.fn(() => 'blob:already-downloaded');
+    static revokeObjectURL = vi.fn();
+  });
+  const fetchPage = vi.spyOn(transport, 'fetchImageResponse').mockImplementation(async () =>
+    new Response('image', { headers:{ 'Content-Type':'image/jpeg' } }));
+  const base = 'https://test-sibling.mangadex.network/data-saver/hash/';
+  const proxy = (import.meta.env.VITE_API_URL || 'http://localhost:8000') + '/api/images/img?url=' + encodeURIComponent(base+'1.jpg');
+  const saved = acquireReaderImage(proxy,'prefetch');
+  await saved.promise;
+  saved.release();
+  const pages = (gap:number) => <>{[1,2].map(index => <ReaderImage key={index}
+    src={base+index+'.jpg'} alt={'page'+index} index={index-1} imageFit="width" pageGap={gap} priority />)}</>;
+  const view = render(pages(0));
+  const neighbor = screen.getByAltText('page2');
+  fireEvent.load(neighbor);
+  fireEvent.error(screen.getByAltText('page1'));
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  view.rerender(pages(2));
+  expect(screen.getByAltText('page1')).toHaveAttribute('src','blob:already-downloaded');
+  expect(screen.getByAltText('page2')).toBe(neighbor);
+  expect(neighbor).toHaveAttribute('src',base+'2.jpg');
+  expect(fetchPage).toHaveBeenCalledOnce();
+});
+
 it('retries a protected QQ download and clears its cached private blob on access loss', async () => {
   vi.useFakeTimers();
   vi.stubGlobal('IntersectionObserver', class { observe() {} unobserve() {} disconnect() {} });

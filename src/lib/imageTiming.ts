@@ -1,6 +1,16 @@
 // Bounded performance numbers only. Carry a slow image's timings on the next
 // existing image request, never a beacon, timer, source URL or account value.
-type Timing = { queued: number; network: number; ready: number; kind: string };
+type Timing = { queued: number; network: number; ready: number; kind: string; wait?: number };
+// The transport buffers the body to enforce an idle deadline. Preserve when
+// the final headers arrived, including any wait for a previous failed leg.
+const headerTimes = new WeakMap<Response, number>();
+export function markImageHeaders(response: Response, at: number) {
+  headerTimes.set(response, at);
+}
+export function imageHeaderWait(response: Response, sentAt: number) {
+  const at = headerTimes.get(response);
+  return at === undefined ? undefined : at - sentAt;
+}
 const recent = new Map<string, Timing>();
 let pending = '';
 let worst = 0;
@@ -36,11 +46,12 @@ function kind(url: string) {
 }
 const ms = (value: number) => Math.min(999999, Math.max(0, Math.round(value)));
 
-export function recordImageDownload(url: string, queued: number, network: number) {
+export function recordImageDownload(url: string, queued: number, network: number, wait?: number) {
   if (!document.hidden) updateLead(ms(network));
   if (!import.meta.env.PROD || document.hidden) return;
   recent.delete(url);
-  recent.set(url, { queued: ms(queued), network: ms(network), ready: performance.now(), kind: kind(url) });
+  recent.set(url, { queued: ms(queued), network: ms(network), ready: performance.now(), kind: kind(url),
+    wait: wait === undefined ? undefined : ms(Math.min(network, wait)) });
   while (recent.size > 32) recent.delete(recent.keys().next().value!);
 }
 
@@ -53,7 +64,18 @@ export function recordImagePaint(url: string) {
   const total = value.queued + value.network + paint;
   if (total < 1200 || total < worst) return;
   worst = total;
-  pending = `v1.${value.kind}.${window.innerWidth <= 768 ? 'm' : 'd'}.${value.queued}.${value.network}.${paint}`;
+  const metric = `${value.kind}.${window.innerWidth <= 768 ? 'm' : 'd'}.${value.queued}.${value.network}.${paint}`;
+  pending = value.wait === undefined ? 'v1.' + metric : 'v2.' + metric + '.' + value.wait;
+}
+
+// Native CDN images never go through fetchImageResponse. Use the browser's
+// actual transfer interval, not time spent waiting for the user to scroll.
+export function recordNativePage(src: string) {
+  if (document.hidden || !/^https:\/\/[a-z0-9-]+\.mangadex\.network\/data(?:-saver)?\//i.test(src)) return;
+  const rows = performance.getEntriesByName?.(src, 'resource');
+  const row = rows?.[rows.length - 1] as PerformanceResourceTiming | undefined;
+  if (!row || row.duration < 1 || performance.now() - row.responseEnd > 30_000) return;
+  updateLead(ms(row.duration));
 }
 
 // A prefetch can finish seconds before its img mounts. Do not mistake that

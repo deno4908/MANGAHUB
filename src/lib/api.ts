@@ -1307,7 +1307,7 @@ export const mangaApi = {
   ) =>
     publicApi<any>(
       `/api/manga/mangadex/chapter-pages/${encodeURIComponent(chapterId)}?mode=${mode}&refresh=${refresh ? "1" : "0"}`,
-      { timeoutMs, skipAuth: true },
+      { timeoutMs, skipAuth: true, priority: "high" },
     ),
   getList: (type = "truyen-moi", page = 1, signal?: AbortSignal) =>
     publicApi<any>(`/api/manga/list/${type}?page=${page}`, { signal }),
@@ -1511,7 +1511,7 @@ export const mangaApi = {
     showMature: boolean; signal: AbortSignal;
   }) => publicApi<any>(`/api/manga/suggestions?${new URLSearchParams({ keyword, source,
     limit: '6', show_mature: String(options.showMature) })}`, { timeoutMs: 6_000, signal: options.signal }),
-  getChapter: (id: string, signal?: AbortSignal) => publicApi<any>(`/api/manga/chapter/${id}`, { signal, timeoutMs: 18_000 }),
+  getChapter: (id: string, signal?: AbortSignal) => publicApi<any>(`/api/manga/chapter/${id}`, { signal, timeoutMs: 18_000, priority: "high" }),
   getRandom: () => publicApi<any>("/api/manga/random"),
   getTrending: (limit = 20, source: "all" | "truyenqq" | "mangadex" = "all", options: { signal?: AbortSignal } = {}) => {
     const query = new URLSearchParams({
