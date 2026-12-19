@@ -3,7 +3,7 @@ import type { Manga } from '@/types/manga';
 import { mangaApi } from '@/lib/api';
 import { normalizeMangaDexId } from '@/lib/mangaLinks';
 import { repairMojibakeText, thumbUrl } from '@/lib/adapters';
-import { patchMangaInQueryCache } from '@/lib/querySync';
+import { patchMangaBatchInQueryCache, type MangaCachePatch } from '@/lib/querySync';
 import { refreshSavedMangaCover, resolveSavedMangaCover } from '@/lib/savedManga';
 
 export type CardMetadata = {
@@ -55,6 +55,12 @@ async function flush() {
       try {
         const titles = Object.fromEntries(group.map(id => [id, batch.get(id)?.find(waiter => waiter.title)?.title]).filter((entry): entry is [string, string] => Boolean(entry[1])));
         const response = await (Object.keys(titles).length ? mangaApi.getCardMetadata(group, titles) : mangaApi.getCardMetadata(group));
+        const patches = new Map<QueryClient, MangaCachePatch[]>();
+        const addPatch = (client: QueryClient, patch: MangaCachePatch) => {
+          const values = patches.get(client) || [];
+          values.push(patch); patches.set(client, values);
+        };
+        const complete: Array<{waiters: Waiter[]; metadata: CardMetadata | null}> = [];
         for (const id of group) {
           const waiters = batch.get(id) || [];
           if (!(id in response.items)) {
@@ -63,11 +69,11 @@ async function flush() {
           }
           const metadata = response.items[id] as CardMetadata | null;
           if (metadata === null && isLegacyQQIdentifier(id)) for (const client of new Set(waiters.map(waiter => waiter.client))) {
-            patchMangaInQueryCache(client, [id], record => record.source === 'uploaded' || record.is_user_upload
-              ? record : { ...record, chapterAvailability: 'unavailable' });
+            addPatch(client, {identifiers:[id], patchRecord:record => record.source === 'uploaded' || record.is_user_upload
+              ? record : { ...record, chapterAvailability: 'unavailable' }});
           }
           if (metadata) for (const client of new Set(waiters.map(waiter => waiter.client))) {
-            patchMangaInQueryCache(client, [id, metadata.id], record => {
+            addPatch(client, {identifiers:[id, metadata.id], patchRecord:record => {
               if (record.source === 'uploaded' || record.is_user_upload) return record;
               const title = String(record.title || record.name || record.manga_title || '');
               const next: Record<string, any> = { ...record, contentRating: metadata.content_rating || record.contentRating };
@@ -92,10 +98,12 @@ async function flush() {
               if (!record.genres?.length) next.genres = metadata.genres || [];
               if (!record.tags?.length) next.tags = metadata.tags || [];
               return next;
-            });
+            }});
           }
-          waiters.forEach(waiter => waiter.resolve(metadata));
+          complete.push({waiters,metadata});
         }
+        for (const [client, updates] of patches) patchMangaBatchInQueryCache(client, updates);
+        for (const {waiters,metadata} of complete) waiters.forEach(waiter => waiter.resolve(metadata));
       } catch (error) {
         group.forEach(id => batch.get(id)?.forEach(waiter => waiter.reject(error)));
       }
