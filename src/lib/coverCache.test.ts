@@ -363,6 +363,21 @@ it('stops an in-flight batch and never restarts its orphaned members after acces
   } finally { cleanup(); eligible.mockRestore(); }
 });
 
+it('keeps a high-latency phone on the regular queue after two fast transfers without adding requests', async () => {
+  vi.stubGlobal('innerWidth', 390);
+  vi.stubGlobal('navigator', { connection: { effectiveType: '4g' } });
+  recordImageDownload('one', 0, 1580, 1320, 'app;dur=200');
+  recordImageDownload('two', 0, 1580, 1320, 'app;dur=200');
+  const jobs = Array.from({ length: 6 }, (_, i) => acquireReaderImage(
+    i % 2 ? origin + '/api/images/img?url=test' + i : origin + '/api/manga/truyenqq/image/book-123/2/' + (i+2),
+    i === 0 ? 'visible' : 'near'));
+  expect(fetch).toHaveBeenCalledTimes(5);
+  expect(jobs[5].queued).toBe(true);
+  await Promise.all(jobs.map(job => job.promise));
+  expect(fetch).toHaveBeenCalledTimes(6);
+  jobs.forEach(job => job.release());
+});
+
 it('limits competing work while opening the first QQ page on a slow phone and restores normal capacity', async () => {
   vi.stubGlobal('innerWidth', 390);
   recordImageDownload('slow',0,3600);

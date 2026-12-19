@@ -18,6 +18,8 @@ let nextReport = 0;
 let checkedReload = false;
 let averageNetwork = 0;
 let lead = 0;
+let fastBodies = 0;
+let lastFastBody = -Infinity;
 const listeners = new Set<() => void>();
 
 function changed() {
@@ -27,6 +29,29 @@ function changed() {
 }
 
 export function imageNetworkLead() { return lead; }
+// A long round trip need not mean a saturated radio. Keep the longer
+// lookahead, but allow the normal queue if consecutive bodies arrived fast.
+export function hasFastImageBodies() {
+  if (fastBodies < 2 || performance.now() - lastFastBody > 15_000) return false;
+  const connection = (navigator as Navigator & {
+    connection?: { saveData?: boolean; effectiveType?: string; downlink?: number };
+  }).connection;
+  // The browser can classify high-RTT Wi-Fi as 3G. Require independent
+  // evidence of bandwidth before relaxing the cap in that case.
+  return !connection?.saveData && (!connection?.effectiveType || connection.effectiveType === '4g' ||
+    (connection.effectiveType === '3g' && Number(connection.downlink) >= 2));
+}
+
+function observeBody(network: number, wait: number | undefined, app: number) {
+  const now = performance.now();
+  if (wait === undefined || !Number.isFinite(wait) || wait > network || wait - app < 500 ||
+      network - wait > Math.min(500, (network - app) * .35)) {
+    fastBodies = 0;
+    return;
+  }
+  fastBodies = now - lastFastBody > 15_000 ? 1 : Math.min(2, fastBodies + 1);
+  lastFastBody = now;
+}
 export function subscribeImageNetwork(callback: () => void) {
   listeners.add(callback);
   return () => { listeners.delete(callback); };
@@ -47,12 +72,17 @@ function kind(url: string) {
 }
 const ms = (value: number) => Math.min(999999, Math.max(0, Math.round(value)));
 
-export function recordImageDownload(url: string, queued: number, network: number, wait?: number, serverTiming?: string | null) {
+export function recordImageDownload(url: string, queued: number, network: number, wait?: number, serverTiming?: string | null, packet = false) {
   const raw = serverTiming?.match(/(?:^|,)\s*app;dur=(\d{1,6})(?:\s*,|$)/)?.[1];
   const app = raw && wait !== undefined && Number(raw) <= wait + 2 ? ms(Number(raw)) : undefined;
   // Slow source HTML is a one-off cost on a cold QQ chapter. It should not
   // reduce network capacity for all the pages that follow it.
-  if (!document.hidden) updateLead(ms(network - (app ?? 0)));
+  if (!document.hidden) {
+    // Several covers may share the same packet. Its individual pieces
+    // cannot establish the throughput of independent transfers.
+    if (!packet) observeBody(network, wait, app ?? 0);
+    updateLead(ms(network - (app ?? 0)));
+  }
   if (!import.meta.env.PROD || document.hidden) return;
   recent.delete(url);
   const first = app !== undefined && /\/truyenqq\/image\/[^/]+\/[^/]+\/1(?:\?|$)/.test(url);
@@ -85,6 +115,7 @@ export function recordNativePage(src: string, renderedReaderPage = false) {
   const rows = performance.getEntriesByName?.(src, 'resource');
   const row = rows?.[rows.length - 1] as PerformanceResourceTiming | undefined;
   if (!row || row.duration < 1 || performance.now() - row.responseEnd > 30_000) return;
+  if (row.duration >= 1200) fastBodies = 0;
   updateLead(ms(row.duration));
 }
 
@@ -126,5 +157,7 @@ export function withImageTiming(url: string) {
 export function clearImageTiming() {
   recent.clear(); pending = ''; worst = 0; nextReport = 0;
   averageNetwork = 0;
+  fastBodies = 0;
+  lastFastBody = -Infinity;
   if (lead) { lead = 0; changed(); }
 }

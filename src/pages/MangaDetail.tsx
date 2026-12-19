@@ -1,7 +1,7 @@
 import { useParams, Link, useNavigate, useLocation } from 'react-router-dom';
 import { useMangaDetail, useIsBookmarked, useIsFollowing, useToggleBookmark, useToggleFollow, useMangaReadingHistory, useRateManga } from '@/hooks/useApi';
 import { resolveResumeChapter } from '@/lib/readingHistory';
-import { prepareReader, scheduleQQStart } from '@/lib/chapterQuery';
+import { prepareReader, schedulePrimaryRead } from '@/lib/chapterQuery';
 import { MANGADEX_FAST_CHAPTER_LIMIT } from '@/lib/mangaDetailQuery';
 import { useUserStore } from '@/store/userStore';
 import { useSettingsStore } from '@/store/settingsStore';
@@ -676,11 +676,12 @@ const MangaDetail = () => {
   // "Đọc ngay": go to saved progress if any, otherwise always start from chapter 1
   const startChapter = resumeChapter || firstChapter;
   const preloadEnabled = useSettingsStore(s => s.settings.reader?.imageLoading !== 'standard');
-  const prepareId = preloadEnabled && !isMangaDex && fetchedManga && canUseUserMangaState &&
+  const prepareId = preloadEnabled && !blockedByMatureFilter && fetchedManga && canUseUserMangaState &&
+    (!shouldLoadFullMangaDex || !!fullDetailQuery.data) &&
     readingHistory.isSuccess && !readingHistory.isFetching && !savedChapterUnavailable &&
     (!latestHistory || latestHistory.page <= 1) ? startChapter?.id : undefined;
   useEffect(() => {
-    if (prepareId) return scheduleQQStart(qc, prepareId);
+    if (prepareId) return schedulePrimaryRead(qc, prepareId);
   }, [qc, prepareId]);
 
   if (isLoading) {

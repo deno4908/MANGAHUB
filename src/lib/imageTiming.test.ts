@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { clearImageTiming, imageHeaderWait, imageNetworkLead, recordImageDemand, recordImageDownload, recordImagePaint, recordNativePage, withImageTiming } from './imageTiming';
+import { clearImageTiming, hasFastImageBodies, imageHeaderWait, imageNetworkLead, recordImageDemand, recordImageDownload, recordImagePaint, recordNativePage, withImageTiming } from './imageTiming';
 import { fetchWithTimeout } from './http';
 
 afterEach(() => { clearImageTiming();vi.restoreAllMocks();vi.unstubAllEnvs();vi.unstubAllGlobals();vi.useRealTimers(); });
@@ -118,6 +118,32 @@ it('distinguishes cold page one from a slow link without reporting the title or 
   expect(imageNetworkLead()).toBe(8);
   recordImagePaint(url);
   expect(new URL(withImageTiming(url)).searchParams.get('mh_t')).toMatch(/^v2\.qp\./);
+});
+
+it('expires fast-transfer evidence, excludes shared packets and backs off on a slow body or metered link', () => {
+  const clock = vi.spyOn(performance, 'now').mockReturnValue(100);
+  const connection = { saveData:false, effectiveType:'4g', downlink:1 };
+  vi.stubGlobal('navigator', { connection });
+  const fast = (packet = false) => recordImageDownload('sample', 0, 1550, 1300, 'app;dur=200', packet);
+  fast(true); fast(true); fast();
+  expect(hasFastImageBodies()).toBe(false);
+  fast();
+  expect(hasFastImageBodies()).toBe(true);
+  connection.saveData = true;
+  expect(hasFastImageBodies()).toBe(false);
+  connection.saveData = false; connection.effectiveType = '3g';
+  expect(hasFastImageBodies()).toBe(false);
+  connection.downlink = 8;
+  expect(hasFastImageBodies()).toBe(true);
+  connection.effectiveType = '2g';
+  expect(hasFastImageBodies()).toBe(false);
+  connection.effectiveType = '4g';
+  recordImageDownload('large', 0, 1700, 650, 'app;dur=200');
+  expect(hasFastImageBodies()).toBe(false);
+  fast(); fast(); clock.mockReturnValue(15500);
+  expect(hasFastImageBodies()).toBe(false);
+  fast(); fast(); clearImageTiming();
+  expect(hasFastImageBodies()).toBe(false);
 });
 
 it('adapts to measured network time and recovers when delivery improves', () => {

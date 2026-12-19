@@ -74,6 +74,21 @@ it('saves during continuous scrolling and flushes SPA navigation to the old chap
   unmount(); await tick(0);
 });
 
+it('reuses page nodes across scrolls and samples current bounds again after a resize', async () => {
+  const scan = vi.spyOn(container, 'querySelectorAll');
+  const { unmount } = renderHook(() => useReaderProgress(options()), { wrapper });
+  for (let i = 0; i < 50; i++) {
+    window.scrollTo(0, i * 100);
+    window.dispatchEvent(new Event('scroll'));
+  }
+  pageHeight = 500;
+  window.dispatchEvent(new Event('scroll'));
+  await tick(3000);
+  expect(scan).toHaveBeenCalledTimes(1);
+  expect(vi.mocked(historyApi.add).mock.calls.at(-1)?.[0]).toMatchObject({page: 9, pageOffset: 0.8});
+  unmount();
+});
+
 it('keeps a failed write locally, updates actual caches and retries without scrolling', async () => {
   vi.mocked(historyApi.add).mockRejectedValueOnce(new Error('offline'));
   const { unmount } = renderHook(() => useReaderProgress(options()), { wrapper });
