@@ -43,16 +43,23 @@ async function openQQ(id: string, signal: AbortSignal, opening: boolean) {
 
 // Only the confirmed primary read action can speculate from the detail page.
 // A quick visit, a chapter list scroll or a resume in mid-chapter costs nothing.
-export function scheduleQQStart(client: QueryClient, id: string) {
+export function schedulePrimaryRead(client: QueryClient, id: string) {
   const url = firstQQPage(id);
-  if (!url || !canCacheReaderImage(url) || !canLookAhead() || document.hidden || navigator.onLine === false) return;
+  // Standby can prime the normal MangaDex backend without invoking the
+  // chapter Worker. Only do this once the detail's primary choice is known.
+  const md = window.location.hostname === 'standby.mangahub.art' &&
+    !import.meta.env.VITE_MANGADEX_EDGE_URL && !!normalizeMangaDexId(id);
+  if (!md && (!url || !canCacheReaderImage(url))) return;
+  if (!canLookAhead() || document.hidden || navigator.onLine === false) return;
   let current = true;
   const timer = window.setTimeout(() => {
     if (!current || !canLookAhead() || document.hidden || navigator.onLine === false) return;
-    const state = client.getQueryState(chapterQueryOptions(id).queryKey);
-    if (state?.fetchStatus === 'fetching' || state?.status === 'error') return;
+    const options = chapterQueryOptions(id);
+    const state = client.getQueryState(options.queryKey);
+    if (state?.fetchStatus === 'fetching' || state?.status === 'error' ||
+        (md && state?.status === 'success' && !state.isInvalidated && Date.now() - state.dataUpdatedAt < options.staleTime)) return;
     void prepareNextChapter(client, id, () => current, true);
-  }, 350);
+  }, md ? 350 : 150);
   return () => { current = false; window.clearTimeout(timer); };
 }
 

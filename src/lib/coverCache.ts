@@ -5,7 +5,7 @@ import { batchCard, fetchCachedCovers, fetchImageResponse, isProtectedImage } fr
 import { clearQQRecovery } from './truyenqqRelay';
 import { normalizeMangaDexId } from './mangaLinks';
 import { retryAfterMs } from './retryAfter';
-import { clearImageTiming, imageHeaderWait, imageNetworkLead, recordImageDownload } from './imageTiming';
+import { clearImageTiming, hasFastImageBodies, imageHeaderWait, imageNetworkLead, recordImageDownload } from './imageTiming';
 const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:8000';
 const TTL = 2 * 60_000;
 const CARD_TTL = 8 * 60_000;
@@ -199,7 +199,7 @@ function prune() {
   }
 }
 
-async function complete(entry: Entry, response: Response, sentAt: number) {
+async function complete(entry: Entry, response: Response, sentAt: number, packet = false) {
   if (!response.ok || !response.headers.get('content-type')?.toLowerCase().startsWith('image/')) {
     throw Object.assign(new Error('Cover unavailable'), {
       retryAfterMs: retryAfterMs(response),
@@ -208,7 +208,7 @@ async function complete(entry: Entry, response: Response, sentAt: number) {
   const blob = await response.blob();
   if (!blob.size || entry.controller.signal.aborted) throw new DOMException('Cover cancelled', 'AbortError');
   recordImageDownload(entry.key, sentAt - entry.queuedAt, performance.now() - sentAt,
-    imageHeaderWait(response, sentAt), response.headers.get('Server-Timing'));
+    imageHeaderWait(response, sentAt), response.headers.get('Server-Timing'), packet);
   entry.objectUrl = URL.createObjectURL(blob);
   entry.bytes = blob.size;
   entry.expires = Date.now() + lifetime(entry);
@@ -257,7 +257,7 @@ function startPacket(group: Entry[]) {
       },
       resolve: (response: Response | null) => {
         if (response) {
-          void complete(entry, response, sentAt).then(url => {
+          void complete(entry, response, sentAt, true).then(url => {
             entry.resolve(url);
             prune();
           }, error => fail(entry, error));
@@ -324,7 +324,9 @@ function pump(flush = false) {
   // normal throughput automatically when recent transfers become fast again.
   const lead = imageNetworkLead();
   const phone = window.innerWidth <= 768;
-  const congested = lead >= 8 || (phone && lead > 0);
+  // At moderate latency a phone used to serialize even short transfers
+  // into multiple round trips. Still back off on a slow body or severe delay.
+  const congested = lead >= 8 || (phone && lead > 0 && !hasFastImageBodies());
   const limit = congested ? (phone ? 5 : 7) : MAX_ACTIVE;
   while (active.size + packets < limit && waiting.length) {
     // An image promoted into the viewport no longer occupies a background

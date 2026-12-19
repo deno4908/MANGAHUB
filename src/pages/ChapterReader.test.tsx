@@ -99,6 +99,35 @@ it('keeps a real QQ release linked to the canonical comic even on an old follow 
 const initialReader = useReaderStore.getState();
 afterEach(() => { cleanup(); client.clear(); useReaderStore.setState(initialReader); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
+it('updates vertical progress without rendering the chapter on every touch or scroll and still supports swipes', async () => {
+  const { useReaderProgress } = await import('@/hooks/useReaderProgress');
+  useReaderStore.setState({ mode: 'vertical', currentPage: 0, showControls: true, showProgressBar: true });
+  chapter.result.data.pages = Array.from({length:50}, (_,i)=>'/img/' + i);
+  open(1);
+  await screen.findByRole('button', {name: 'Chương sau'});
+  const old = Object.getOwnPropertyDescriptor(document.documentElement,'scrollHeight');
+  Object.defineProperty(document.documentElement,'scrollHeight', {configurable:true, value:innerHeight + 1000});
+  const target = screen.getByTestId('reader-image-0');
+  const before = vi.mocked(useReaderProgress).mock.calls.length;
+  try {
+    fireEvent.touchStart(target, {touches:[{clientX:280,clientY:30}]});
+    for (let i = 1; i <= 20; ++i) {
+      vi.stubGlobal('scrollY', i * 10);
+      fireEvent.scroll(window);
+    }
+    await waitFor(() => expect(document.querySelector<HTMLElement>('.manga-gradient')?.style.width).toBe('20%'));
+    expect(vi.mocked(useReaderProgress).mock.calls.length).toBe(before);
+    act(() => useReaderStore.setState({mode:'horizontal', pageDirection:'ltr'}));
+    const page = screen.getByTestId('reader-image-0');
+    fireEvent.touchStart(page, {touches:[{clientX:280,clientY:30}]});
+    fireEvent.touchEnd(page, {changedTouches:[{clientX:50,clientY:30}]});
+    expect(useReaderStore.getState().currentPage).toBe(1);
+  } finally {
+    if (old) Object.defineProperty(document.documentElement,'scrollHeight',old);
+    else Reflect.deleteProperty(document.documentElement,'scrollHeight');
+  }
+});
+
 it('leaves vertical native preloads to the real page images and keeps horizontal preloading', async () => {
   const images: HTMLImageElement[] = [];
   vi.stubGlobal('Image', class { constructor() { const img = document.createElement('img'); images.push(img); return img; } });

@@ -15,8 +15,7 @@ type Options = {
   privateHistory?: { data: ReadingHistory | undefined; isPending: boolean; isError: boolean; owner: string };
 };
 
-export function readViewportPosition(container: HTMLElement | null, totalPages: number) {
-  const elements = Array.from(container?.querySelectorAll<HTMLElement>('[data-reader-page]') || []);
+function readPosition(elements: ArrayLike<HTMLElement>, totalPages: number) {
   let low = 0, high = elements.length - 1;
   while (low < high) {
     const middle = Math.floor((low + high) / 2);
@@ -27,6 +26,10 @@ export function readViewportPosition(container: HTMLElement | null, totalPages: 
   const bounds = element?.getBoundingClientRect();
   const page = Math.min(Math.max(Number(element?.dataset.readerPage) || 0, 0), Math.max(0, totalPages - 1));
   return { page, pageOffset: bounds ? Math.min(1, Math.max(0, -bounds.top / Math.max(1, bounds.height))) : 0 };
+}
+
+export function readViewportPosition(container: HTMLElement | null, totalPages: number) {
+  return readPosition(container?.querySelectorAll<HTMLElement>('[data-reader-page]') ?? [], totalPages);
 }
 
 export function useReaderProgress(options: Options) {
@@ -104,6 +107,16 @@ export function useReaderProgress(options: Options) {
     const identity = { ...values.current };
     let lastPosition = '';
     let snapshot: ReadingHistory | undefined;
+    // The reader keys page wrappers by chapter and index. Keep the nodes
+    // for this chapter only, and read live bounds as images resize.
+    let pages: NodeListOf<HTMLElement> | undefined;
+    const viewport = (container: HTMLElement, total: number) => {
+      if (!pages || pages.length !== total || !container.contains(pages[0]) ||
+          !container.contains(pages[total - 1])) {
+        pages = container.querySelectorAll<HTMLElement>('[data-reader-page]');
+      }
+      return readPosition(pages, total);
+    };
     const capture = () => {
       if (restoring.current || restored.current !== key) return;
       const current = values.current;
@@ -114,7 +127,7 @@ export function useReaderProgress(options: Options) {
       if (current.mode !== 'horizontal' && !current.container.current) return;
       const position = current.mode === 'horizontal'
         ? { page: Math.min(useReaderStore.getState().currentPage, current.totalPages - 1), pageOffset: 0 }
-        : readViewportPosition(current.container.current, current.totalPages);
+        : viewport(current.container.current!, current.totalPages);
       const height = document.documentElement.scrollHeight - window.innerHeight;
       const progress = current.mode === 'horizontal' ? ((position.page + 1) / current.totalPages) * 100
         : height > 0 ? window.scrollY / height * 100 : 0;

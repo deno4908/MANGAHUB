@@ -18,7 +18,7 @@ import { imageNetworkLead } from '@/lib/imageTiming';
 import { getPreferredMangaDexImageUrl, warmMangaDexPage } from '@/lib/mangaDexImages';
 import { incrementMangaViewsInQueryCache, invalidateMangaRealtimeQueries } from '@/lib/querySync';
 import { retainCachedCover, canCacheReaderImage, warmReaderImages, prioritizeReaderImages } from '@/lib/coverCache';
-import { motion, AnimatePresence } from 'framer-motion';
+import { motion, AnimatePresence, useMotionValue } from 'framer-motion';
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import ReaderImage from '@/components/reader/ReaderImage';
 import ReaderSettings from '@/components/reader/ReaderSettings';
@@ -261,9 +261,11 @@ const ChapterReader = ({ library }: { library?: LibraryReaderData } = {}) => {
   const [showComments, setShowComments] = useState(false);
   const [visiblePage, setVisiblePage] = useState(0);
   const progressChapter = useRef(currentChapterId);
-  const [scrollProgress, setScrollProgress] = useState(0);
+  // Scrolling changes the bar every frame. Keep that update out of the
+  // chapter tree so decoding an image doesn't compete with another render.
+  const scrollProgress = useMotionValue('0%');
   const [viewEligibilityTick, setViewEligibilityTick] = useState(0);
-  const [touchStart, setTouchStart] = useState<{ x: number; y: number } | null>(null);
+  const touchStart = useRef<{ x: number; y: number } | null>(null);
   const [chapterSourceFilter, setChapterSourceFilter] = useState(
     chapterState.chapterSourceFilter || CHAPTER_SOURCE_ALL
   );
@@ -541,7 +543,8 @@ const ChapterReader = ({ library }: { library?: LibraryReaderData } = {}) => {
     store.setCurrentPage(0);
     store.setAutoScroll(false);
     setVisiblePage(0);
-    setScrollProgress(0);
+    scrollProgress.set('0%');
+    touchStart.current = null;
     setShowComments(false);
     viewTrackedRef.current = false;
     viewSessionStartedRef.current = false;
@@ -587,7 +590,7 @@ const ChapterReader = ({ library }: { library?: LibraryReaderData } = {}) => {
     const elapsedSeconds = Math.floor((Date.now() - readSessionStartedAtRef.current) / 1000);
     const progress = store.mode === 'horizontal'
       ? Math.round(((store.currentPage + 1) / totalPages) * 100)
-      : Math.round(scrollProgress);
+      : Math.round(parseFloat(scrollProgress.get()));
     const pageSeen = store.mode === 'horizontal' ? store.currentPage + 1 : visiblePage + 1;
     const minPages = totalPages <= 1 ? 1 : VIEW_TRACK_MIN_PAGES;
 
@@ -656,7 +659,7 @@ const ChapterReader = ({ library }: { library?: LibraryReaderData } = {}) => {
     const handleScroll = () => {
       const y = window.scrollY;
       if (y < 50) {
-        store.setShowControls(true);
+        if (!store.showControls) store.setShowControls(true);
       } else if (y > lastY + 30 && store.showControls) {
         store.setShowControls(false);
         setShowSettings(false);
@@ -837,26 +840,36 @@ const ChapterReader = ({ library }: { library?: LibraryReaderData } = {}) => {
     if (store.mode === 'horizontal') return;
     const handleScroll = () => {
       const h = document.documentElement.scrollHeight - window.innerHeight;
-      setScrollProgress(h > 0 ? (window.scrollY / h) * 100 : 0);
+      const previous = parseFloat(scrollProgress.get());
+      const next = h > 0 ? (window.scrollY / h) * 100 : 0;
+      scrollProgress.set(`${next}%`);
+      // Keep the existing view threshold and elapsed-time checks. Other
+      // tracking updates still come from the timer and page observer.
+      if (!shouldSuppressViewTracking && !viewTrackedRef.current &&
+          Math.round(previous) < VIEW_TRACK_MIN_PROGRESS && Math.round(next) >= VIEW_TRACK_MIN_PROGRESS) {
+        setViewEligibilityTick(tick => tick + 1);
+      }
     };
     window.addEventListener('scroll', handleScroll, { passive: true });
     return () => window.removeEventListener('scroll', handleScroll);
-  }, [store.mode]);
+  }, [store.mode, scrollProgress, shouldSuppressViewTracking]);
 
   const handleTouchStart = (e: React.TouchEvent) => {
-    setTouchStart({ x: e.touches[0].clientX, y: e.touches[0].clientY });
+    touchStart.current = store.mode === 'horizontal' && e.touches.length === 1
+      ? { x: e.touches[0].clientX, y: e.touches[0].clientY } : null;
   };
 
   const handleTouchEnd = (e: React.TouchEvent) => {
-    if (!touchStart || store.mode !== 'horizontal') return;
-    const dx = e.changedTouches[0].clientX - touchStart.x;
-    const dy = e.changedTouches[0].clientY - touchStart.y;
+    const start = touchStart.current;
+    touchStart.current = null;
+    if (!start || store.mode !== 'horizontal' || !e.changedTouches.length) return;
+    const dx = e.changedTouches[0].clientX - start.x;
+    const dy = e.changedTouches[0].clientY - start.y;
     if (Math.abs(dx) > Math.abs(dy) && Math.abs(dx) > 50) {
       const dir = store.pageDirection === 'rtl' ? -1 : 1;
       if (dx < 0) store.setCurrentPage(Math.min(store.currentPage + dir, totalPages - 1));
       else store.setCurrentPage(Math.max(store.currentPage - dir, 0));
     }
-    setTouchStart(null);
   };
 
   const handlePageVisible = useCallback((index: number) => { setVisiblePage(index); }, []);
@@ -891,7 +904,7 @@ const ChapterReader = ({ library }: { library?: LibraryReaderData } = {}) => {
       retry={() => void retryChapter()} />;
   }
 
-  const progress = store.mode === 'horizontal' ? ((store.currentPage + 1) / totalPages) * 100 : scrollProgress;
+  const progress = store.mode === 'horizontal' ? `${((store.currentPage + 1) / totalPages) * 100}%` : scrollProgress;
   const displayPage = store.mode === 'horizontal' ? store.currentPage + 1 : visiblePage + 1;
 
   return (
@@ -905,7 +918,7 @@ const ChapterReader = ({ library }: { library?: LibraryReaderData } = {}) => {
       >
       {store.showProgressBar && (
         <div className="fixed top-0 left-0 right-0 z-50 h-1 bg-secondary/30">
-          <motion.div className="h-full manga-gradient" style={{ width: `${progress}%` }} transition={{ duration: 0.1 }} />
+          <motion.div className="h-full manga-gradient" style={{ width: progress }} transition={{ duration: 0.1 }} />
         </div>
       )}
 

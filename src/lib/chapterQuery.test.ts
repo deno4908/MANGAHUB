@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { QueryClient } from '@tanstack/react-query';
-import { chapterQueryOptions, prepareNextChapter, prepareReader, scheduleQQStart } from './chapterQuery';
+import { chapterQueryOptions, prepareNextChapter, prepareReader, schedulePrimaryRead } from './chapterQuery';
 import * as cache from './coverCache';
 import { mangaApi, uploadApi } from './api';
 import { loadMangaDexChapterPages } from './mangaDexImages';
@@ -25,21 +25,55 @@ it('prepares just one confirmed QQ start on detail and shares both downloads whe
     new Response('bytes', { headers: { 'Content-Type':'image/jpeg' } }));
   vi.mocked(mangaApi.getChapter).mockResolvedValue(valid);
   try {
-    scheduleQQStart(client, id)?.();
-    expect(scheduleQQStart(client, 'not-qq')).toBeUndefined();
+    schedulePrimaryRead(client, id)?.();
+    expect(schedulePrimaryRead(client, 'not-qq')).toBeUndefined();
     vi.stubGlobal('navigator', {onLine:true, connection:{saveData:true}});
-    expect(scheduleQQStart(client,id)).toBeUndefined();
+    expect(schedulePrimaryRead(client,id)).toBeUndefined();
     vi.stubGlobal('navigator', {onLine:true, connection:{effectiveType:'4g'}});
     await vi.advanceTimersByTimeAsync(500);
     expect(mangaApi.getChapter).not.toHaveBeenCalled();
-    const leave = scheduleQQStart(client, id);
-    await vi.advanceTimersByTimeAsync(500);
+    const leave = schedulePrimaryRead(client, id);
+    await vi.advanceTimersByTimeAsync(160);
     expect(fetchPage).toHaveBeenCalledOnce();
     leave?.();
     await prepareReader(client, id);
     expect(mangaApi.getChapter).toHaveBeenCalledOnce();
     expect(fetchPage).toHaveBeenCalledOnce();
   } finally { client.clear(); }
+});
+
+it('primes only the selected MangaDex chapter on standby, shares it on navigation and skips Worker routes', async () => {
+  vi.useFakeTimers();
+  const client = new QueryClient();
+  const md = '9272da37-6c69-4ecc-a1e0-d25db7b3e80f';
+  const pages = [1,2,3].map(i => 'https://test.mangadex.network/data-saver/abc/' + i + '.jpg');
+  const images: HTMLImageElement[] = [];
+  vi.stubGlobal('Image', class { constructor() {
+    const img = document.createElement('img'); images.push(img); return img;
+  } });
+  vi.mocked(loadMangaDexChapterPages).mockResolvedValue(pages);
+  try {
+    expect(schedulePrimaryRead(client, md)).toBeUndefined();
+    vi.stubGlobal('window', { location:new URL('https://standby.mangahub.art/'), setTimeout, clearTimeout });
+    vi.stubEnv('VITE_MANGADEX_EDGE_URL', 'https://example.org/edge');
+    expect(schedulePrimaryRead(client, md)).toBeUndefined();
+    vi.stubEnv('VITE_MANGADEX_EDGE_URL', '');
+    schedulePrimaryRead(client, md)?.();
+    await vi.advanceTimersByTimeAsync(360);
+    expect(loadMangaDexChapterPages).not.toHaveBeenCalled();
+    schedulePrimaryRead(client, md);
+    await vi.advanceTimersByTimeAsync(360);
+    expect(images.map(img => img.src)).toEqual(pages.slice(0,1));
+    expect(images[0].fetchPriority).toBe('low');
+    await prepareReader(client, md);
+    expect(images.map(img => img.src)).toEqual(pages.slice(0,2));
+    expect(images[0].fetchPriority).toBe('high');
+    expect(loadMangaDexChapterPages).toHaveBeenCalledOnce();
+  } finally {
+    images.forEach(img => img.dispatchEvent(new Event('load')));
+    client.clear();
+    vi.unstubAllEnvs();
+  }
 });
 
 it('overlaps a QQ image with a cold manifest and shares the original transfer on reader mount', async () => {
