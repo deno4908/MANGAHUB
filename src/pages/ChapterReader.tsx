@@ -698,23 +698,24 @@ const ChapterReader = ({ library }: { library?: LibraryReaderData } = {}) => {
       privatePreloads.current.delete(original);
       preloadedRef.current.delete(original);
     }
-    const preloadImageUrl = (url: string, priority: 'high' | 'low') => {
+    const preloadImageUrl = (url: string, priority: 'visible' | 'near' | 'prefetch') => {
       if (!url || preloadedRef.current.has(url)) return;
       preloadedRef.current.add(url);
       const original = url;
       url = getPreferredMangaDexImageUrl(url);
       if (canCacheReaderImage(url)) {
-        privatePreloads.current.set(original, warmReaderImages([url], priority === 'high' ? 'near' : 'prefetch'));
+        privatePreloads.current.set(original, warmReaderImages([url], priority));
         return;
       }
       const img = new Image();
       img.referrerPolicy = 'no-referrer';
-      img.fetchPriority = priority;
+      img.fetchPriority = priority === 'prefetch' ? 'low' : 'high';
       img.src = url;
     };
     for (let i = start; i < end; i++) {
       const url = pages[i];
-      preloadImageUrl(url, readingPage === 0 || i <= readingPage + (horizontal ? 1 : HIGH_PRIORITY_AHEAD) ? 'high' : 'low');
+      preloadImageUrl(url, readingPage === 0 ? i === 0 ? 'visible' : 'prefetch'
+        : i <= readingPage + (horizontal ? 1 : HIGH_PRIORITY_AHEAD) ? 'near' : 'prefetch');
     }
     prioritizeReaderImages(pages.slice(start, Math.min(end, start + HIGH_PRIORITY_AHEAD))
       .map(url => getPreferredMangaDexImageUrl(url)));
@@ -1078,7 +1079,7 @@ const ChapterReader = ({ library }: { library?: LibraryReaderData } = {}) => {
                 imageFit={store.imageFit}
                 pageGap={store.pageGap}
                 onVisible={handlePageVisible}
-                priority={i < (imageLoadingMode === 'standard' ? 2 : 3)}
+                priority={i === 0}
               />
             ))}
             {/* End of chapter + comments */}

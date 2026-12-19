@@ -19,7 +19,7 @@ it('starts only the first two images before the reader mounts and shares the man
   vi.mocked(loadMangaDexChapterPages).mockResolvedValue(pages);
   try {
     await prepareReader(client, mdx);
-    expect(warm).toHaveBeenCalledWith(['one', 'two'], 'near');
+    expect(warm.mock.calls).toEqual([[['one'], 'visible'], [['two'], 'prefetch']]);
     expect((await client.fetchQuery(chapterQueryOptions(mdx))).pages).toEqual(pages);
     expect(loadMangaDexChapterPages).toHaveBeenCalledTimes(1);
   } finally { client.clear(); }
