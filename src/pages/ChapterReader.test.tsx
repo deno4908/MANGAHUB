@@ -99,6 +99,18 @@ it('keeps a real QQ release linked to the canonical comic even on an old follow 
 const initialReader = useReaderStore.getState();
 afterEach(() => { cleanup(); client.clear(); useReaderStore.setState(initialReader); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
+it('leaves vertical native preloads to the real page images and keeps horizontal preloading', async () => {
+  const images: HTMLImageElement[] = [];
+  vi.stubGlobal('Image', class { constructor() { const img = document.createElement('img'); images.push(img); return img; } });
+  useReaderStore.setState({ mode: 'vertical', currentPage: 0 });
+  chapter.result.data.pages = [1, 2, 3, 4].map(n => 'https://cdn.example/reader/' + n + '.webp');
+  open(1);
+  await act(async () => {});
+  expect(images).toHaveLength(0);
+  act(() => useReaderStore.setState({ mode: 'horizontal', currentPage: 0 }));
+  expect(images.map(img => img.src)).toEqual(chapter.result.data.pages.slice(1, 3));
+});
+
 it('releases distant preload jobs on a jump without restarting nearby downloads', async () => {
   useReaderStore.setState({ mode: 'vertical', currentPage: 0 });
   vi.stubGlobal('URL', class extends URL { static createObjectURL = vi.fn(); static revokeObjectURL = vi.fn(); });

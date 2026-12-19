@@ -9,24 +9,28 @@ import { ImageOff, RefreshCw } from 'lucide-react';
 import { useThemeStore } from '@/store/themeStore';
 import { cn } from '@/lib/utils';
 
-// The lazy-load margin includes offscreen cards. Prioritize a queued cover
-// as it actually enters the viewport, without releasing its shared request.
-const queuedCovers = new Map<Element, () => void>();
-let coverViewport: IntersectionObserver | undefined;
-function watchQueuedCover(element: Element, promote: () => void) {
-  if (!coverViewport) coverViewport = new IntersectionObserver(entries => {
-    for (const entry of entries) {
-      if (entry.isIntersecting) queuedCovers.get(entry.target)?.();
-    }
-  });
-  const stop = () => {
-    if (!queuedCovers.delete(element)) return;
-    coverViewport?.unobserve(element);
-    if (!queuedCovers.size) { coverViewport?.disconnect(); coverViewport = undefined; }
+// One observer per lookahead distance, plus a viewport observer while jobs
+// are pending. A long history grid should not allocate an observer per card.
+type CoverObserver = (entry: IntersectionObserverEntry) => void;
+const observers = new Map<string, { observer: IntersectionObserver; callbacks: Map<Element, CoverObserver> }>();
+function watchCover(element: Element, margin: string, callback: CoverObserver) {
+  let group = observers.get(margin);
+  if (!group) {
+    const callbacks = new Map<Element, CoverObserver>();
+    const observer = new IntersectionObserver(entries => {
+      for (const entry of entries) callbacks.get(entry.target)?.(entry);
+    }, margin ? { rootMargin: margin, threshold: 0 } : undefined);
+    group = { observer, callbacks };
+    observers.set(margin, group);
+  }
+  const { observer, callbacks } = group;
+  callbacks.set(element, callback);
+  observer.observe(element);
+  return () => {
+    if (!callbacks.delete(element)) return;
+    if (callbacks.size) observer.unobserve(element);
+    else { observer.disconnect(); observers.delete(margin); }
   };
-  queuedCovers.set(element, () => { stop(); promote(); });
-  coverViewport.observe(element);
-  return stop;
 }
 
 interface OptimizedImageProps {
@@ -124,12 +128,11 @@ const OptimizedImage = memo(({
   const containerRef = useRef<HTMLDivElement>(null);
   const onScreen = useRef(false);
   const distant = useRef(false);
-  // Mobile cards with native CDN covers (including DCN) need the same head
-  // start. Only mount the existing img earlier, never fetch a second copy.
-  const mobileCard = rootMargin === '320px' && typeof window !== 'undefined' &&
-    window.innerWidth <= 768 && isRemoteUrl(normalizedSrc);
-  const extendMargin = cacheCover && (mobileCard ||
-    ((rootMargin === '320px' || rootMargin === '400px') && canCacheCover(normalizedSrc)));
+  const waitingCover = useRef<ReturnType<typeof acquireCover>>();
+  // Native covers, including library cards, need the same head start on a
+  // laptop as on a phone. Custom margins and data-saving settings still win.
+  const extendMargin = cacheCover && (rootMargin === '320px' || rootMargin === '400px') &&
+    (isRemoteUrl(normalizedSrc) || canCacheCover(normalizedSrc));
   const imageRef = useRef<HTMLImageElement>(null);
   const loadedRef = useRef(alreadyCached);
   const previousSrc = useRef<string>();
@@ -144,21 +147,15 @@ const OptimizedImage = memo(({
     if (!el) return;
     if (typeof IntersectionObserver === 'undefined') { setInView(true); setVisible(true); return; }
     const base = parseInt(rootMargin, 10);
-    const observer = new IntersectionObserver(
-      ([entry]) => {
-        // The observer includes a lookahead margin. Use the actual viewport
-        // for the first fetch hint without forcing a synchronous layout.
-        const rect = entry.boundingClientRect;
-        onScreen.current = entry.isIntersecting && !!rect && rect.bottom > 0 && rect.top < window.innerHeight
-          && rect.right > 0 && rect.left < window.innerWidth;
-        distant.current = extendMargin && !!rect && rect.top > window.innerHeight + base;
-        setVisible(entry.isIntersecting);
-        if (entry.isIntersecting) setInView(true);
-      },
-      { rootMargin: extendMargin ? imageLookahead(base) : rootMargin, threshold: 0 }
-    );
-    observer.observe(el);
-    return () => observer.disconnect();
+    return watchCover(el, extendMargin ? imageLookahead(base) : rootMargin, entry => {
+      const rect = entry.boundingClientRect;
+      onScreen.current = entry.isIntersecting && !!rect && rect.bottom > 0 && rect.top < window.innerHeight
+        && rect.right > 0 && rect.left < window.innerWidth;
+      distant.current = extendMargin && !!rect && rect.top > window.innerHeight + base;
+      setVisible(entry.isIntersecting);
+      if (entry.isIntersecting) setInView(true);
+      else if (waitingCover.current?.queued) setInView(false);
+    });
   }, [rootMargin, extendMargin]);
 
   // ── Delayed fallback ───────────────────────────────────────────────────────
@@ -304,8 +301,14 @@ const OptimizedImage = memo(({
     let mounted = true;
     const urgent = priority || onScreen.current;
     const resource = acquireCover(activeSrc, urgent ? 'visible' : distant.current ? 'prefetch' : 'near');
-    const stop = !urgent && containerRef.current && typeof IntersectionObserver !== 'undefined'
-      ? watchQueuedCover(containerRef.current, () => resource.promote('visible')) : undefined;
+    const stop = (!urgent || resource.queued) && containerRef.current && typeof IntersectionObserver !== 'undefined'
+      ? watchCover(containerRef.current, '', entry => {
+          onScreen.current = entry.isIntersecting;
+          resource.setVisible(entry.isIntersecting);
+        }) : undefined;
+    // Skip unsent cards outside the entire lookahead window during a fling.
+    // Re-entry reuses the normal observer. Never interrupt a running transfer.
+    if (!priority && resource.queued) waitingCover.current = resource;
     void resource.promise.then(url => {
       if (!mounted) return;
       stop?.();
@@ -315,7 +318,7 @@ const OptimizedImage = memo(({
       stop?.();
       coverErrorRef.current(reason);
     });
-    return () => { mounted = false; stop?.(); resource.release(); };
+    return () => { mounted = false; waitingCover.current = undefined; stop?.(); resource.release(); };
   }, [activeSrc, retryCount, inView, error, useCoverCache, priority]);
 
   const handleManualRetry = useCallback((e: React.MouseEvent) => {

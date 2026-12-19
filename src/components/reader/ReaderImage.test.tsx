@@ -12,6 +12,39 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+it.each(['https://cdn.example/library/2.webp', 'https://a.mangadex.network/data/hash/2.jpg'])(
+  'mounts an imminent native page before observers fire and retains it without advancing history for %s', src => {
+    vi.stubGlobal('IntersectionObserver', class { observe() {} unobserve() {} disconnect() {} });
+    const onVisible = vi.fn();
+    const props = { src, index: 1, alt: 'Upcoming', imageFit: 'width' as const, pageGap: 0, onVisible };
+    const view = render(<ReaderImage {...props} ahead="near" />);
+    const element = screen.getByRole('img');
+    expect(element).toHaveAttribute('src', src);
+    expect(element).toHaveAttribute('fetchpriority', 'high');
+    expect(element).toHaveAttribute('referrerpolicy', 'no-referrer');
+    view.rerender(<ReaderImage {...props} />);
+    expect(screen.getByRole('img')).toBe(element);
+    expect(onVisible).not.toHaveBeenCalled();
+  },
+);
+
+it('loads a visible page immediately if Chrome delivers viewport entries before lookahead after a jump', () => {
+  let enter!: () => void;
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(private callback: (entries: unknown[]) => void, private options?: IntersectionObserverInit) {}
+    observe(target: Element) {
+      if (this.options?.rootMargin === '0px') enter = () => this.callback([{ target, isIntersecting: true }]);
+    }
+    unobserve() {}
+    disconnect() {}
+  });
+  const src = 'https://cdn.example/library/22.webp';
+  render(<ReaderImage src={src} index={21} alt="Jump target" imageFit="width" pageGap={0} />);
+  expect(screen.queryByRole('img')).toBeNull();
+  act(() => enter());
+  expect(screen.getByRole('img')).toHaveAttribute('src', src);
+});
+
 it('renders a preloaded page synchronously and does not issue a second image request', async () => {
   vi.stubGlobal('IntersectionObserver', class { observe() {} unobserve() {} disconnect() {} });
   vi.stubGlobal('URL', class extends URL {

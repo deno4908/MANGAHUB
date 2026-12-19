@@ -134,6 +134,28 @@ describe('managed MangaDex cover recovery', () => {
     expect(vi.mocked(fetch).mock.calls.map(call => call[1]?.priority)).toEqual(['high', 'low']);
   });
 
+  it('shares one lookahead observer per grid and releases all targets when leaving', () => {
+    const observe = vi.fn(), unobserve = vi.fn(), disconnect = vi.fn();
+    const margins: string[] = [];
+    vi.stubGlobal('innerWidth', 1440);
+    vi.stubGlobal('innerHeight', 900);
+    vi.stubGlobal('navigator', { hardwareConcurrency: 6 });
+    vi.stubGlobal('IntersectionObserver', class {
+      constructor(_callback: unknown, options?: IntersectionObserverInit) { margins.push(options?.rootMargin || ''); }
+      observe = observe;
+      unobserve = unobserve;
+      disconnect = disconnect;
+    });
+    const view = render(<>{Array.from({ length: 80 }, (_, i) =>
+      <OptimizedImage key={i} src={'https://cdn.example/library/' + i + '.webp'} alt={'History ' + i} />)}</>);
+    expect(margins).toEqual(['400px 400px 900px 400px']);
+    expect(observe).toHaveBeenCalledTimes(80);
+    view.unmount();
+    expect(unobserve).toHaveBeenCalledTimes(79);
+    expect(disconnect).toHaveBeenCalledOnce();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it('starts native mobile card covers one screen early without a second fetch or remount on scroll', () => {
     vi.stubGlobal('innerHeight', 844);
     vi.stubGlobal('innerWidth', 390);
@@ -196,6 +218,35 @@ describe('managed MangaDex cover recovery', () => {
     await act(async () => { await Promise.resolve(); finish(); await job.promise; });
     expect(screen.getByRole('img')).toHaveAttribute('src', 'blob:cover-1');
     expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('skips unsent covers left far behind and downloads them once on return', async () => {
+    let near!: (target: Element, isIntersecting: boolean) => void;
+    const cards: Element[] = [];
+    vi.stubGlobal('IntersectionObserver', class {
+      constructor(private callback: (entries: unknown[]) => void, private options?: IntersectionObserverInit) {}
+      observe(target: Element) {
+        if (!this.options?.rootMargin) return;
+        cards.push(target);
+        near = (target, isIntersecting) => this.callback([{ target, isIntersecting }]);
+        near(target, true);
+      }
+      unobserve() {}
+      disconnect() {}
+    });
+    const finish: Array<() => void> = [];
+    vi.mocked(fetch).mockImplementation(() => new Promise(resolve => finish.push(() => resolve(response()))));
+    render(<>{Array.from({ length: 6 }, (_, i) =>
+      <OptimizedImage key={i} src={source + i} alt={'Cover ' + i} />)}</>);
+    expect(fetch).toHaveBeenCalledTimes(4);
+    act(() => { near(cards[0], false); near(cards[4], false); });
+    vi.mocked(fetch).mockImplementation(async () => response());
+    await act(async () => finish.forEach(done => done()));
+    expect(vi.mocked(fetch).mock.calls.map(([url]) => url)).toEqual([0,1,2,3,5].map(i => source + i));
+    await act(async () => { near(cards[0], true); near(cards[4], true); });
+    expect(fetch).toHaveBeenCalledTimes(6);
+    expect(vi.mocked(fetch).mock.calls[5][0]).toBe(source + '4');
+    expect(screen.getByRole('img', { name: 'Cover 4' })).toHaveAttribute('src', 'blob:cover-6');
   });
 
   it('gives the next open slot to a visible cover ahead of offscreen cards', async () => {

@@ -27,6 +27,7 @@ type Entry = {
   promise: Promise<string>; resolve: (value: string) => void; reject: (reason: unknown) => void;
   objectUrl?: string; bytes: number; expires: number;
   priority: CoverPriority;
+  demands: Map<symbol, CoverPriority>;
   timeout: number;
   queuedAt: number;
   reader: boolean;
@@ -100,10 +101,32 @@ function mangaDexThumbnail(value: string, byId: boolean): string | undefined {
   } catch { return; }
 }
 
+// A banner and a card can show the same artwork in the same render. Reuse
+// larger bytes in that direction only. Keep changed filenames, retry URLs,
+// unknown parameters and third-party origins completely independent.
+function largerCover(key: string): Entry | undefined {
+  const usable = (candidate: string) => {
+    const item = entries.get(candidate);
+    return item && !item.controller.signal.aborted && (!item.objectUrl || item.expires > Date.now()) ? item : undefined;
+  };
+  if (key.endsWith('?size=256') || key.endsWith('?size=512')) {
+    const original = key.slice(0, -9);
+    const qq = original.startsWith(API_BASE + '/api/manga/truyenqq/cover/');
+    const md = original.startsWith(API_BASE + '/api/manga/mangadex-cover/');
+    if ((!qq && !md) || !/^\/api\/manga\/(?:truyenqq\/cover|mangadex-cover)\/[\w-]+$/.test(original.slice(API_BASE.length))) return;
+    return (key.endsWith('256') && usable(original + '?size=512')) || usable(original);
+  }
+  if (!key.endsWith('.256.jpg') || !key.startsWith(API_BASE + '/api/images/img?url=') ||
+      key.includes('&') || !mangaDexThumbnail(key, false)) return;
+  return usable(key.slice(0, -8) + '.512.jpg');
+}
+
 function sharedEntry(key: string): Entry | undefined {
   if (!key || typeof key !== 'string') return;
   const exact = entries.get(key);
   if (exact) return exact;
+  const larger = largerCover(key);
+  if (larger) return larger;
   const page = mangaDexPage(key);
   if (page) {
     for (const entry of entries.values()) {
@@ -111,13 +134,15 @@ function sharedEntry(key: string): Entry | undefined {
     }
     return;
   }
-  if (!key.includes('/api/manga/mangadex-cover/')) return;
+  if (!/\/api\/manga\/mangadex-cover\/[\w-]+(?:\?size=(?:256|512))?$/.test(key)) return;
   const identity = mangaDexThumbnail(key, true);
   if (!identity) return;
   // A saved record may have only the manga ID. Prefer a ready thumbnail,
-  // otherwise join the existing download for the same ID and size.
+  // otherwise join a download for the same ID at or above the target size.
   // Explicit changed filenames always retain their separate cache identity.
-  const candidates = [...entries.values()].reverse().filter(entry => entry.thumbnailId === identity);
+  const largerId = identity.endsWith(':256') ? identity.slice(0, -3) + '512' : identity;
+  const candidates = [...entries.values()].reverse().filter(entry =>
+    entry.thumbnailId === identity || entry.thumbnailId === largerId);
   // A lookup by bare ID does not know whether a newer cover was published.
   return candidates.find(entry => entry.objectUrl && (entry.borrowedUntil ?? 0) > Date.now())
     ?? candidates.find(entry => !entry.objectUrl && !entry.controller.signal.aborted);
@@ -173,10 +198,6 @@ function prune() {
 
 function pump() {
   while (active.size < MAX_ACTIVE && waiting.length) {
-    // Visible images must not queue behind a previous page's speculative work.
-    // Reserve the remaining capacity when only prefetches are waiting.
-    waiting.sort((a, b) => priorityOrder[a.priority] - priorityOrder[b.priority] ||
-      Number(b.reader) - Number(a.reader));
     // An image promoted into the viewport no longer occupies a background
     // slot. Count the current priorities, including active reader promotions.
     let prefetching = 0;
@@ -184,9 +205,19 @@ function pump() {
     // On a slow connection reserve one slot for a newly opened chapter.
     // Never interrupt an active download to make room for the first page.
     const reserve = imageNetworkLead() > 0 && active.size === MAX_ACTIVE - 1;
-    const next = waiting.findIndex(entry => entry.controller.signal.aborted || !entry.users ||
-      ((!reserve || entry.reader && entry.priority === 'visible') &&
-        (!background(entry.priority) || prefetching < MAX_PREFETCH_ACTIVE)));
+    // Pick the first eligible job at the best priority in a single pass.
+    // Sorting the whole queue on every viewport change costs time on phones.
+    let next = -1, best = Infinity;
+    for (let i = 0; i < waiting.length; i++) {
+      const candidate = waiting[i];
+      if (reserve && !(candidate.reader && candidate.priority === 'visible')) continue;
+      if (prefetching >= MAX_PREFETCH_ACTIVE && background(candidate.priority)) continue;
+      const rank = priorityOrder[candidate.priority] * 2 + Number(!candidate.reader);
+      if (rank >= best) continue;
+      next = i;
+      best = rank;
+      if (rank === 0) break;
+    }
     if (next < 0) break;
     const entry = waiting.splice(next, 1)[0];
     if (entry.controller.signal.aborted || !entry.users) continue;
@@ -266,12 +297,14 @@ export function acquireCover(key: string, priority: CoverPriority = 'normal', ti
     let resolve!: Entry['resolve'], reject!: Entry['reject'];
     const promise = new Promise<string>((yes, no) => { resolve = yes; reject = no; });
     entry = { key, users: 0, controller: new AbortController(), started: false, promise, resolve, reject,
-      bytes: 0, expires: 0, priority, timeout, reader, queuedAt: performance.now(), thumbnailId: mangaDexThumbnail(key, false),
+      bytes: 0, expires: 0, priority, demands: new Map(), timeout, reader, queuedAt: performance.now(), thumbnailId: mangaDexThumbnail(key, false),
       pageIdentity: mangaDexPage(key) };
     entries.set(key, entry);
     waiting.push(entry);
   }
   const current = entry;
+  const owner = Symbol();
+  current.demands.set(owner, priority);
   if (reader) current.reader = true;
   if (priorityOrder[priority] < priorityOrder[current.priority]) current.priority = priority;
   current.users++;
@@ -279,13 +312,26 @@ export function acquireCover(key: string, priority: CoverPriority = 'normal', ti
   entries.delete(current.key); entries.set(current.key, current);
   pump();
   let released = false;
-  return { promise: current.promise, queued: !current.started, promote: (priority: CoverPriority) => {
-    if (priorityOrder[priority] < priorityOrder[current.priority]) current.priority = priority;
+  // The same URL may belong to a banner, a card and a preload. Scrolling
+  // one of them away must not lower the priority of another visible owner.
+  function updateDemand(next?: CoverPriority) {
+    if (next) current.demands.set(owner, next);
+    else current.demands.delete(owner);
+    if (current.objectUrl || current.controller.signal.aborted || !current.demands.size) return;
+    let best: CoverPriority = 'prefetch';
+    for (const value of current.demands.values()) {
+      if (priorityOrder[value] < priorityOrder[best]) best = value;
+    }
+    // A sent fetch cannot be reprioritized. Let it finish without restarting.
+    if (best === current.priority || current.started && priorityOrder[best] > priorityOrder[current.priority]) return;
+    current.priority = best;
     pump();
-  }, release: () => {
+  }
+  function release() {
     if (released) return;
     released = true;
     current.users--;
+    updateDemand();
     if (!current.users && !current.objectUrl) {
       // Allow a route or React effect to adopt the in-flight download in
       // this commit. Explicit access loss still clears it synchronously.
@@ -293,7 +339,11 @@ export function acquireCover(key: string, priority: CoverPriority = 'normal', ti
         if (current.users || current.objectUrl || entries.get(current.key) !== current) return;
         current.controller.abort();
         discard(current);
-        if (!current.started) current.reject(new DOMException('Cover cancelled', 'AbortError'));
+        if (!current.started) {
+          const queued = waiting.indexOf(current);
+          if (queued >= 0) waiting.splice(queued, 1);
+          current.reject(new DOMException('Cover cancelled', 'AbortError'));
+        }
       };
       if (current.started) queueMicrotask(cancelUnused);
       else cancelUnused();
@@ -301,7 +351,21 @@ export function acquireCover(key: string, priority: CoverPriority = 'normal', ti
     // Preserve loaded bytes through React's cleanup/setup handoff to a reader.
     if (current.objectUrl) queueMicrotask(prune);
     else prune();
-  } };
+  }
+  return {
+    promise: current.promise,
+    get queued() { return !released && !current.started; },
+    promote(next: CoverPriority) {
+      const demand = current.demands.get(owner);
+      if (demand && priorityOrder[next] < priorityOrder[demand]) updateDemand(next);
+    },
+    setVisible(visible: boolean) {
+      if (!released && visible !== (current.demands.get(owner) === 'visible')) {
+        updateDemand(visible ? 'visible' : 'prefetch');
+      }
+    },
+    release,
+  };
 }
 
 export function clearCoverCache() {

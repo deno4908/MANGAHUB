@@ -112,6 +112,54 @@ it('downloads duplicate hero/card covers once and reuses their bytes across navi
   back.release();
 });
 
+it('shares a larger banner with its smaller card without crossing artwork, origins or retry URLs', async () => {
+  const id = '5272da37-6c69-4ecc-a1e0-d25db7b3e80f';
+  const file = (name: string, size: number) => origin + '/api/images/img?url=' +
+    encodeURIComponent('https://uploads.mangadex.org/covers/' + id + '/' + name + '.jpg.' + size + '.jpg');
+  const pairs = [
+    [cover(1), cover(1) + '?size=256'],
+    [cover(2) + '?size=512', cover(2) + '?size=256'],
+    [file('banner', 512), file('banner', 256)],
+    [origin + '/api/manga/mangadex-cover/' + id.replace('5272', '5273'),
+      origin + '/api/manga/mangadex-cover/' + id.replace('5272', '5273') + '?size=256'],
+  ];
+  for (const [hero, card] of pairs) {
+    const a = acquireCover(hero, 'visible');
+    const b = acquireCover(card);
+    const [large, blob] = await Promise.all([a.promise, b.promise]);
+    expect(large, card).toBe(blob);
+    a.release(); b.release();
+    expect(cachedCover(card)).toBe(blob);
+    expect(cachedCover(card + '&retry=1')).toBeUndefined();
+    expect(cachedCover(card.replace(origin, 'https://other.example'))).toBeUndefined();
+  }
+  expect(cachedCover(file('new', 256))).toBeUndefined();
+  expect(cachedCover(origin + '/api/manga/mangadex-cover/' + id + '?size=256')).toBe(cachedCover(file('banner', 512)));
+  expect(cachedCover(cover(2))).toBeUndefined();
+  expect(fetch).toHaveBeenCalledTimes(pairs.length);
+  clearCoverCache();
+  for (const [, card] of pairs) expect(cachedCover(card)).toBeUndefined();
+});
+
+it('does not upscale thumbnails, cache a failed banner or reuse expired larger bytes', async () => {
+  const card = cover(4) + '?size=256';
+  vi.mocked(fetch).mockResolvedValueOnce(new Response(null, { status: 503 }));
+  const large = acquireCover(cover(4));
+  const small = acquireCover(card);
+  await expect(small.promise).rejects.toThrow();
+  large.release(); small.release();
+  const retry = acquireCover(card);
+  await retry.promise;
+  expect(cachedCover(cover(4))).toBeUndefined();
+  retry.release();
+  vi.useFakeTimers();
+  const another = acquireCover(cover(5));
+  await another.promise;
+  another.release();
+  vi.advanceTimersByTime(121_000);
+  expect(cachedCover(cover(5) + '?size=256')).toBeUndefined();
+});
+
 it('keeps an in-flight MangaDex thumbnail alive when navigation switches to a saved ID', async () => {
   const id = '5272da37-6c69-4ecc-a1e0-d25db7b3e80f';
   const first = acquireCover(origin + '/api/images/img?url=' + encodeURIComponent('https://uploads.mangadex.org/covers/' + id + '/current.jpg.256.jpg'));
@@ -316,6 +364,27 @@ it('allows an in-flight image to transfer from a preload to its reader without r
   expect(await reader.promise).toMatch(/^blob:/);
   expect(fetch).toHaveBeenCalledTimes(1);
   reader.release();
+});
+
+it.each([false, true])('prioritizes the current viewport after a fling without demoting a shared image (reader=%s)', async reader => {
+  const finish: Array<() => void> = [];
+  vi.mocked(fetch).mockImplementation(() => new Promise(resolve => finish.push(() => resolve(image()))));
+  const open = (i: number) => reader ? acquireReaderImage(cover(i), 'visible') : acquireCover(cover(i), 'visible');
+  const resources = Array.from({ length: 14 }, (_, i) => open(i));
+  const shared = open(11);
+  expect(fetch).toHaveBeenCalledTimes(10);
+  for (const resource of resources.slice(0, 13)) resource.setVisible(false);
+  expect(resources[10].queued).toBe(true);
+  finish[0](); await resources[0].promise;
+  expect(vi.mocked(fetch).mock.calls[10][0]).toBe(cover(11));
+  finish[1](); await resources[1].promise;
+  expect(vi.mocked(fetch).mock.calls[11][0]).toBe(cover(13));
+  expect(resources[13].queued).toBe(false);
+  vi.mocked(fetch).mockImplementation(async () => image());
+  finish.slice(2).forEach(done => done());
+  await Promise.all(resources.map(resource => resource.promise));
+  expect(fetch).toHaveBeenCalledTimes(14);
+  for (const resource of [...resources, shared]) resource.release();
 });
 
 it('moves the next pages ahead of skipped pages without creating downloads', async () => {

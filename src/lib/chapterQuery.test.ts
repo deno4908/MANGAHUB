@@ -84,7 +84,7 @@ it('warms the first native MangaDex pages on navigation with the reader referrer
     await prepareReader(client,mdx);
     await prepareReader(client,mdx);
     expect(images.map(img => img.src)).toEqual(pages.slice(0,2));
-    expect(images.map(img => img.fetchPriority)).toEqual(['high','low']);
+    expect(images.map(img => img.fetchPriority)).toEqual(['high','high']);
     expect(images.every(img => img.referrerPolicy === 'no-referrer')).toBe(true);
     expect(warm).not.toHaveBeenCalled();
     expect(loadMangaDexChapterPages).toHaveBeenCalledOnce();
@@ -102,7 +102,7 @@ it('starts only the first two images before the reader mounts and shares the man
   vi.mocked(loadMangaDexChapterPages).mockResolvedValue(pages);
   try {
     await prepareReader(client, mdx);
-    expect(warm.mock.calls).toEqual([[['one'], 'visible'], [['two'], 'prefetch']]);
+    expect(warm.mock.calls).toEqual([[['one'], 'visible'], [['two'], 'near']]);
     expect((await client.fetchQuery(chapterQueryOptions(mdx))).pages).toEqual(pages);
     expect(loadMangaDexChapterPages).toHaveBeenCalledTimes(1);
   } finally { client.clear(); }

@@ -13,6 +13,7 @@ interface ReaderImageProps {
   pageGap: number;
   onVisible?: (index: number) => void;
   priority?: boolean;
+  ahead?: 'near' | 'prefetch';
   fallbackSrc?: string;
 }
 
@@ -20,14 +21,14 @@ const RETRY_DELAYS = [1000, 2000, 4000, 8000];
 const MIN_RECOVERY_MS = 30_000;
 const RECOVERY_DEADLINE_MS = 60_000;
 
-const ReaderImage = memo(({ src, alt, index, imageFit, pageGap, onVisible, priority = false, fallbackSrc }: ReaderImageProps) => {
+const ReaderImage = memo(({ src, alt, index, imageFit, pageGap, onVisible, priority = false, ahead, fallbackSrc }: ReaderImageProps) => {
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState(false);
   const [waiting, setWaiting] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [cycle, setCycle] = useState(0);
   const [recoveryWake, wakeRecovery] = useState(0);
-  const [inView, setInView] = useState(priority);
+  const [inView, setInView] = useState(priority || !!ahead);
   const [visible, setVisible] = useState(priority);
   const [naturalSize, setNaturalSize] = useState<{ w: number; h: number } | null>(null);
   const [download, setDownload] = useState<{ key: string; url: string }>();
@@ -39,6 +40,9 @@ const ReaderImage = memo(({ src, alt, index, imageFit, pageGap, onVisible, prior
   const wasVisible = useRef(priority);
   const onVisibleRef = useRef(onVisible);
   onVisibleRef.current = onVisible;
+  // Mount the real native image for upcoming pages. Keep it mounted once
+  // requested even if the reader jumps or turns around during a download.
+  useEffect(() => { if (ahead) setInView(true); }, [ahead]);
   const nearViewport = useCallback(() => {
     const rect = imgRef.current?.getBoundingClientRect();
     return !!rect && rect.bottom >= -1000 && rect.top <= window.innerHeight + 1000;
@@ -51,7 +55,11 @@ const ReaderImage = memo(({ src, alt, index, imageFit, pageGap, onVisible, prior
       near: () => setInView(true),
       visible: value => {
         setVisible(value);
-        if (value) onVisibleRef.current?.(index);
+        if (value) {
+          // A jump can deliver the viewport callback before the wider observer.
+          setInView(true);
+          onVisibleRef.current?.(index);
+        }
       },
     });
   }, [index]);
@@ -81,7 +89,7 @@ const ReaderImage = memo(({ src, alt, index, imageFit, pageGap, onVisible, prior
   const managed = inView && canCacheReaderImage(activeSrc);
   const completeImage = useCallback((image: HTMLImageElement) => {
     if (managed) recordImagePaint(url);
-    else recordNativePage(image.currentSrc || image.src);
+    else recordNativePage(image.currentSrc || image.src, true);
     setNaturalSize({ w:image.naturalWidth, h:image.naturalHeight });setLoaded(true);
     // The decoded element keeps its pixels after the shared blob is released.
     resourceRef.current?.release();resourceRef.current=undefined;
@@ -103,7 +111,7 @@ const ReaderImage = memo(({ src, alt, index, imageFit, pageGap, onVisible, prior
     // hint before dispatch, since promotion cannot reprioritize a sent fetch.
     const connection = (navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
     const constrained = document.hidden || connection?.saveData || connection?.effectiveType?.endsWith('2g');
-    const resource = acquireReaderImage(url, visible || priority ? 'visible' : constrained ? 'prefetch' : 'near');
+    const resource = acquireReaderImage(url, visible ? 'visible' : constrained ? 'prefetch' : ahead ?? 'prefetch');
     resourceRef.current = resource;
     void resource.promise.then(objectUrl => { if (!disposed) setDownload({ key, url: objectUrl }); },
       reason => { if (!disposed) failed(reason); });
@@ -113,8 +121,9 @@ const ReaderImage = memo(({ src, alt, index, imageFit, pageGap, onVisible, prior
   }, [key, inView, managed, error, waiting, url, failed]);
 
   useEffect(() => {
-    if (visible || priority) resourceRef.current?.promote('visible');
-  }, [visible, priority]);
+    resourceRef.current?.setVisible(visible);
+    if (!visible && ahead === 'near') resourceRef.current?.promote('near');
+  }, [visible, ahead]);
 
   useEffect(() => {
     if (!inView || loaded || error || waiting || managed) return;
@@ -218,7 +227,7 @@ const ReaderImage = memo(({ src, alt, index, imageFit, pageGap, onVisible, prior
         </button>
       </div> : inView && !waiting && imageSrc ? <img key={key} src={imageSrc} alt={alt}
         className={`${fitClass} select-none ${loaded ? '' : 'invisible absolute'}`} loading="eager" decoding="async"
-        fetchPriority={visible || priority ? 'high' : 'auto'} referrerPolicy="no-referrer" draggable={false}
+        fetchPriority={visible || ahead === 'near' ? 'high' : 'auto'} referrerPolicy="no-referrer" draggable={false}
         onLoad={event => completeImage(event.currentTarget)}
         onError={failed} /> : null}
     </div>
