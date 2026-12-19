@@ -92,13 +92,16 @@ function patchNestedMangaRecords(
   if (depth > 8 || value == null) return [value, false];
 
   if (Array.isArray(value)) {
-    let changed = false;
-    const next = value.map((item) => {
+    let next: any[] | undefined;
+    for (let index = 0; index < value.length; index++) {
+      const item = value[index];
+      if (item == null || typeof item !== 'object') continue;
       const [patched, itemChanged] = patchNestedMangaRecords(item, identifiers, patchRecord, depth + 1);
-      changed = changed || itemChanged;
-      return patched;
-    });
-    return changed ? [next, true] : [value, false];
+      if (!itemChanged) continue;
+      next ??= value.slice();
+      next[index] = patched;
+    }
+    return next ? [next, true] : [value, false];
   }
 
   if (!isPlainRecord(value)) return [value, false];
@@ -138,11 +141,30 @@ export function patchMangaInQueryCache(
   const cache = queryClient.getQueryCache();
   for (const query of cache.getAll()) {
     if (!shouldPatchQuery(query.queryKey, prefixes)) continue;
-    queryClient.setQueryData(query.queryKey, (old: any) => {
-      const [next, changed] = patchNestedMangaRecords(old, identifiers, patchRecord);
-      return changed ? next : old;
-    });
+    const [next, changed] = patchNestedMangaRecords(query.state.data, identifiers, patchRecord);
+    if (changed) queryClient.setQueryData(query.queryKey, next);
   }
+}
+
+export type MangaCachePatch = {
+  identifiers: Array<unknown>;
+  patchRecord: (record: PlainRecord) => PlainRecord;
+};
+
+/** One cache traversal for a whole metadata response, preserving patch order. */
+export function patchMangaBatchInQueryCache(
+  queryClient: QueryClient, patches: MangaCachePatch[], options: MangaCachePatchOptions = {},
+) {
+  const normalized = patches.map(patch => ({ ...patch, ids: toIdentifierSet(patch.identifiers) }))
+    .filter(patch => patch.ids.size);
+  if (!normalized.length) return;
+  patchMangaInQueryCache(queryClient, normalized.flatMap(patch => [...patch.ids]), record => {
+    let next = record;
+    for (const patch of normalized) {
+      if (recordMatchesManga(next, patch.ids)) next = patch.patchRecord(next);
+    }
+    return next;
+  }, options);
 }
 
 export function incrementMangaViewsInQueryCache(

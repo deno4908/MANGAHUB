@@ -12,13 +12,18 @@ let recovery: IntersectionObserver | undefined;
 // Extend only the forward margin. The regular viewport observer continues
 // to own progress tracking, so a prefetched page is never counted as read.
 export function imageLookahead(base: number, reader = false): string {
-  const connection = (navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
-  if (connection?.saveData || (connection?.effectiveType && connection.effectiveType !== '4g')
-      || navigator.hardwareConcurrency <= 2) return reader ? '1000px 0px' : `${base}px`;
+  const connection = (navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string; downlink?: number } }).connection;
+  if (connection?.saveData || /^(slow-)?2g$/.test(connection?.effectiveType || '')) return reader ? '1000px 0px' : `${base}px`;
+  if (!reader && navigator.hardwareConcurrency <= 2) return `${base}px`;
   // Phones fit more narrow comic pages per screen. Give a fling an extra
   // screen of runway while keeping the same bounded background queue.
   const phone = window.innerWidth <= 768;
-  const ahead = reader ? Math.min(phone ? 4000 : 3200, Math.max(2000, window.innerHeight * (phone ? 4 : 3)))
+  // Chrome can classify high-latency Wi-Fi as 3G. Such a connection needs
+  // more runway, while the shared download queue keeps the same four-slot cap.
+  const moderate = navigator.hardwareConcurrency <= 2 ||
+    connection?.effectiveType === '3g' && !(Number(connection.downlink) >= 2);
+  const screens = moderate ? 2.5 : phone ? 4 : 3;
+  const ahead = reader ? Math.min(moderate ? 2400 : phone ? 4000 : 3200, Math.max(moderate ? 1600 : 2000, window.innerHeight * screens))
     : Math.min(phone ? 1440 : 1200, Math.max(800, Math.round(window.innerHeight * (phone ? 1.5 : 1))));
   const side = reader ? 0 : base;
   return `${base}px ${side}px ${ahead}px ${side}px`;

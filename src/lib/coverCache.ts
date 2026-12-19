@@ -10,6 +10,8 @@ const CARD_TTL = 8 * 60_000;
 const PAGE_TTL = 10 * 60_000;
 const MAX_BYTES = 24 * 1024 * 1024;
 const MAX_ENTRIES = 80;
+const MAX_THUMBNAILS = 32;
+const MAX_THUMBNAIL_BYTES = MAX_BYTES / 4;
 const MAX_ACTIVE = 10;
 // Give visible grids more capacity without starting more speculative work.
 const MAX_PREFETCH_ACTIVE = 4;
@@ -142,7 +144,27 @@ function discard(entry: Entry) {
 
 function prune() {
   for (const entry of entries.values()) {
-    if (!entry.users && entry.objectUrl && (entry.expires <= Date.now() || bytes > MAX_BYTES || entries.size > MAX_ENTRIES)) discard(entry);
+    if (!entry.users && entry.objectUrl && entry.expires <= Date.now()) discard(entry);
+  }
+  // Long chapters previously evicted every thumbnail from the same 80-entry
+  // cache. Reserve a small part of the existing budget for saved-library
+  // covers, so returning to Following/History can reuse their actual bytes.
+  while (bytes > MAX_BYTES || entries.size > MAX_ENTRIES) {
+    let thumbnails = 0, thumbnailBytes = 0;
+    let oldestThumbnail: Entry | undefined, oldestPage: Entry | undefined;
+    for (const entry of entries.values()) {
+      if (!entry.objectUrl) continue;
+      const thumbnail = !!entry.thumbnailId || entry.key.startsWith(API_BASE + '/api/manga/') &&
+        /\/(?:mangadex-cover|truyenqq\/cover)\//.test(entry.key);
+      if (thumbnail) { thumbnails++; thumbnailBytes += entry.bytes; }
+      if (entry.users) continue;
+      if (thumbnail) oldestThumbnail ??= entry;
+      else oldestPage ??= entry;
+    }
+    const victim = thumbnails > MAX_THUMBNAILS || thumbnailBytes > MAX_THUMBNAIL_BYTES
+      ? oldestThumbnail || oldestPage : oldestPage || oldestThumbnail;
+    if (!victim) break; // Never revoke an image that a mounted consumer owns.
+    discard(victim);
   }
 }
 

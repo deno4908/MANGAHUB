@@ -28,6 +28,18 @@ it('works without network information on Safari and honors data saver and 2G', (
   }
 });
 
+it('prepares pages before fast mobile scrolling on high-latency Wi-Fi and modest phones',()=>{
+  vi.stubGlobal('innerWidth',390);
+  vi.stubGlobal('innerHeight',844);
+  vi.stubGlobal('navigator',{hardwareConcurrency:8,connection:{effectiveType:'3g',downlink:5}});
+  expect(imageLookahead(1000,true)).toBe('1000px 0px 3376px 0px');
+  vi.stubGlobal('navigator',{hardwareConcurrency:8,connection:{effectiveType:'3g',downlink:1}});
+  expect(imageLookahead(1000,true)).toBe('1000px 0px 2110px 0px');
+  vi.stubGlobal('navigator',{hardwareConcurrency:2,connection:{effectiveType:'4g'}});
+  expect(imageLookahead(1000,true)).toBe('1000px 0px 2110px 0px');
+  expect(imageLookahead(320)).toBe('320px');
+});
+
 it('shares two observers for a long mobile chapter and handles every entry in a batch', () => {
   const observers: Array<{ callback: IntersectionObserverCallback; observe: ReturnType<typeof vi.fn>;
     unobserve: ReturnType<typeof vi.fn>; disconnect: ReturnType<typeof vi.fn> }> = [];

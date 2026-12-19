@@ -14,6 +14,39 @@ beforeEach(() => {
 });
 afterEach(async () => { clearCoverCache(); await Promise.resolve(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 
+it('keeps saved-library thumbnails when a long chapter fills the same bounded cache', async () => {
+  const thumbs = Array.from({length:32},(_,i)=>acquireCover(cover(i),'visible'));
+  const before = await Promise.all(thumbs.map(entry=>entry.promise));
+  thumbs.forEach(entry=>entry.release());
+  const page = (i:number)=>origin+'/api/manga/truyenqq/image/book-123/1/'+i;
+  let last='';
+  for(let i=0;i<100;i++){
+    const entry=acquireReaderImage(page(i),'visible');
+    last=await entry.promise;
+    entry.release();
+    await Promise.resolve();
+  }
+  expect(cachedCover(page(0))).toBeUndefined();
+  expect(cachedCover(page(99))).toBe(last);
+  const returning=Array.from({length:32},(_,i)=>acquireCover(cover(i),'visible'));
+  expect(await Promise.all(returning.map(entry=>entry.promise))).toEqual(before);
+  expect(fetch).toHaveBeenCalledTimes(132);
+  returning.forEach(entry=>entry.release());
+});
+
+it('keeps the first upcoming reader page cached even after a large saved gallery', async()=>{
+  const thumbs=Array.from({length:80},(_,i)=>acquireCover(cover(i)));
+  await Promise.all(thumbs.map(entry=>entry.promise));
+  thumbs.forEach(entry=>entry.release());
+  const url=origin+'/api/manga/truyenqq/image/book-123/1/1';
+  const stop=warmReaderImages([url]);
+  await vi.waitFor(()=>expect(cachedCover(url)).toBeDefined());
+  const reader=acquireReaderImage(url,'visible');
+  await reader.promise;
+  expect(fetch).toHaveBeenCalledTimes(81);
+  reader.release();stop();
+});
+
 it('reuses the same MangaDex chapter page after host rotation without mixing quality, content or unrelated hosts', async () => {
   const page = (host: string, mode = 'data-saver', hash = 'a') =>
     origin + '/api/images/img?url=' + encodeURIComponent(`https://${host}/${mode}/${'c'.repeat(32)}/5-${hash.repeat(64)}.jpg`);
