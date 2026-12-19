@@ -16,14 +16,14 @@ const warmingPages = new Map<string, HTMLImageElement>();
 
 // The managed cache only accepts our own proxy URLs. Start real MangaDex
 // images with the same request mode and referrer policy as the reader.
-export function warmMangaDexPage(src: string, priority: 'high' | 'low'): boolean {
+export function warmMangaDexPage(src: string, priority: 'high' | 'low', background = priority === 'low'): boolean {
   if (!/^https:\/\/[a-z0-9-]+\.mangadex\.network\/data(?:-saver)?\//i.test(src)) return false;
   const existing = warmingPages.get(src);
   if (existing) {
     if (priority === 'high') existing.fetchPriority = priority;
     return true;
   }
-  if (document.hidden || navigator.onLine === false || (priority === 'low' && warmingPages.size >= 4)) return true;
+  if (document.hidden || navigator.onLine === false || (background && warmingPages.size >= 4)) return true;
   if (warmingPages.size >= 6) return true;
   const image = new Image();
   image.referrerPolicy = 'no-referrer';

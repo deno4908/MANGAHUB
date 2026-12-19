@@ -46,6 +46,20 @@ it('adjusts reader lookahead from direct MangaDex delivery without attaching sou
   } finally { Reflect.deleteProperty(performance,'getEntriesByName'); }
 });
 
+it('adapts to rendered native library pages locally and ignores blob decode times', () => {
+  const now = performance.now();
+  const timing = vi.fn(() => [{ duration: 2800, responseEnd: now }]);
+  Object.defineProperty(performance, 'getEntriesByName', { configurable: true, value: timing });
+  try {
+    recordNativePage('blob:local-asset', true);
+    expect(timing).not.toHaveBeenCalled();
+    recordNativePage('https://cdn.example/reader/page.png', true);
+    expect(imageNetworkLead()).toBe(8);
+    const next = 'https://example.com/api/images/img?url=cover';
+    expect(withImageTiming(next)).toBe(next);
+  } finally { Reflect.deleteProperty(performance, 'getEntriesByName'); }
+});
+
 it('carries only bounded numbers on an existing request and limits reports to once per 20 seconds', () => {
   vi.stubEnv('PROD', true);
   const clock = vi.spyOn(performance, 'now').mockReturnValue(1000);

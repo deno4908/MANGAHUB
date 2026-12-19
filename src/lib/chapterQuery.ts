@@ -46,13 +46,12 @@ export async function prepareReader(client: QueryClient, id: string) {
   const state = client.getQueryState<{ pages: string[] }>(options.queryKey);
   if (state?.status !== 'success' || state.isInvalidated || !state.data?.pages.length) return;
   const limit = canLookAhead() ? 2 : 1;
-  // Navigation has already started. Do not put the first visible page behind
-  // the four speculative slots from the screen we are leaving. The remaining
-  // page keeps its background priority and shares the same request on mount.
+  // The second page is often already on screen on phones. Give it an early
+  // browser hint, but still charge it to the same background budget.
   for (const [index, page] of state.data.pages.slice(0, limit).entries()) {
     const url = getPreferredMangaDexImageUrl(page);
-    if (!warmMangaDexPage(url, index === 0 ? 'high' : 'low')) {
-      warmReaderImages([url], index === 0 ? 'visible' : 'prefetch');
+    if (!warmMangaDexPage(url, 'high', index > 0)) {
+      warmReaderImages([url], index === 0 ? 'visible' : 'near');
     }
   }
 }

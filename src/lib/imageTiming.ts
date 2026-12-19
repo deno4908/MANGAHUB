@@ -70,8 +70,11 @@ export function recordImagePaint(url: string) {
 
 // Native CDN images never go through fetchImageResponse. Use the browser's
 // actual transfer interval, not time spent waiting for the user to scroll.
-export function recordNativePage(src: string) {
-  if (document.hidden || !/^https:\/\/[a-z0-9-]+\.mangadex\.network\/data(?:-saver)?\//i.test(src)) return;
+export function recordNativePage(src: string, renderedReaderPage = false) {
+  // For other native providers only take a sample from the reader's own
+  // successfully displayed page. Never retain or report the resource URL.
+  if (document.hidden || !(renderedReaderPage ? /^https?:\/\//i.test(src)
+      : /^https:\/\/[a-z0-9-]+\.mangadex\.network\/data(?:-saver)?\//i.test(src))) return;
   const rows = performance.getEntriesByName?.(src, 'resource');
   const row = rows?.[rows.length - 1] as PerformanceResourceTiming | undefined;
   if (!row || row.duration < 1 || performance.now() - row.responseEnd > 30_000) return;

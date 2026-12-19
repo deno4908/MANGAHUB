@@ -279,6 +279,7 @@ const ChapterReader = ({ library }: { library?: LibraryReaderData } = {}) => {
   }, [id, normalizedChapterId, navigate, location.state]);
 
   const pages = library?.pages || chapterData?.pages || [];
+  const pageFallbacks = useMemo(() => pages.map(getChapterPageFallback), [pages]);
   const totalPages = pages.length;
   const rawItem = chapterData?.raw?.data?.item || {};
   const rawSeo = chapterData?.raw?.data?.seoOnPage || {};
@@ -674,23 +675,20 @@ const ChapterReader = ({ library }: { library?: LibraryReaderData } = {}) => {
 
   const readingPage = store.mode === 'horizontal' ? store.currentPage : visiblePage;
   // ─── Preload pages around the currently visible page ───
+  const horizontal = store.mode === 'horizontal';
+  const connection = (navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
+  const allowPreload = !connection?.saveData && !connection?.effectiveType?.includes('2g') &&
+    !document.hidden && navigator.onLine !== false;
+  const fast = imageLoadingMode === 'preload' && !isPrivate && navigator.hardwareConcurrency > 2 &&
+    (!connection?.effectiveType || connection.effectiveType === '4g');
+  const ahead = horizontal ? (imageLoadingMode === 'aggressive' || fast ? 2 : 1)
+    : imageLoadingMode === 'aggressive' ? 5 : imageLoadingMode === 'standard' ? 2 : fast ? 4 : 3;
+  const start = readingPage === 0 ? 0 : readingPage + 1;
+  const initial = imageLoadingMode === 'standard' ? 2 : 3;
+  const end = allowPreload ? Math.min(readingPage === 0 ? initial : readingPage + ahead + 1, pages.length) : 0;
+  const highEnd = Math.min(end, readingPage + (horizontal ? 1 : imageLoadingMode === 'aggressive' ? 3 : 2) + 1);
   useEffect(() => {
-    if (!pages.length) return;
-    const mode = imageLoadingMode;
-    const horizontal = store.mode === 'horizontal';
-    const connection = (navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
-    if (connection?.saveData || connection?.effectiveType?.includes('2g') ||
-        document.hidden || navigator.onLine === false) return;
-    // Keep one more page ready on fast links under the same four-slot cap.
-    // A long jump should not wait behind obsolete preloads from earlier pages.
-    const fast = mode === 'preload' && !isPrivate && navigator.hardwareConcurrency > 2 &&
-      (!connection?.effectiveType || connection.effectiveType === '4g');
-    const AHEAD = horizontal ? (mode === 'aggressive' || fast ? 2 : 1)
-      : mode === 'aggressive' ? 5 : mode === 'standard' ? 2 : fast ? 4 : 3;
-    const HIGH_PRIORITY_AHEAD = mode === 'aggressive' ? 3 : 2;
-    const start = readingPage === 0 ? 0 : readingPage + 1;
-    const initial = mode === 'standard' ? 2 : 3;
-    const end = Math.min(readingPage === 0 ? initial : readingPage + AHEAD + 1, pages.length);
+    if (!end) return;
     const nearby = new Set(pages.slice(Math.max(0, readingPage - 2), end));
     for (const [original, release] of privatePreloads.current) {
       if (nearby.has(original)) continue;
@@ -700,13 +698,17 @@ const ChapterReader = ({ library }: { library?: LibraryReaderData } = {}) => {
     }
     const preloadImageUrl = (url: string, priority: 'visible' | 'near' | 'prefetch') => {
       if (!url || preloadedRef.current.has(url)) return;
-      preloadedRef.current.add(url);
       const original = url;
       url = getPreferredMangaDexImageUrl(url);
       if (canCacheReaderImage(url)) {
+        preloadedRef.current.add(original);
         privatePreloads.current.set(original, warmReaderImages([url], priority));
         return;
       }
+      // Vertical mode mounts the real native img below. Avoid a second Image
+      // for it, especially on no-store responses and after a host fallback.
+      if (!horizontal || priority === 'visible') return;
+      preloadedRef.current.add(original);
       if (warmMangaDexPage(url, priority === 'prefetch' ? 'low' : 'high')) return;
       const img = new Image();
       img.referrerPolicy = 'no-referrer';
@@ -715,12 +717,11 @@ const ChapterReader = ({ library }: { library?: LibraryReaderData } = {}) => {
     };
     for (let i = start; i < end; i++) {
       const url = pages[i];
-      preloadImageUrl(url, readingPage === 0 ? i === 0 ? 'visible' : 'prefetch'
-        : i <= readingPage + (horizontal ? 1 : HIGH_PRIORITY_AHEAD) ? 'near' : 'prefetch');
+      preloadImageUrl(url, i === 0 ? 'visible' : i < highEnd ? 'near' : 'prefetch');
     }
-    prioritizeReaderImages(pages.slice(start, Math.min(end, start + HIGH_PRIORITY_AHEAD))
+    prioritizeReaderImages(pages.slice(start, highEnd)
       .map(url => getPreferredMangaDexImageUrl(url)));
-  }, [readingPage, store.mode, pages, imageLoadingMode, isPrivate, currentChapterId]);
+  }, [readingPage, horizontal, pages, start, end, highEnd, currentChapterId]);
 
   // ─── Prepare the next chapter only when the reader is near the end ───
   const libraryOwner = library?.history.owner;
@@ -1051,7 +1052,7 @@ const ChapterReader = ({ library }: { library?: LibraryReaderData } = {}) => {
               <motion.div key={store.currentPage} initial={{ opacity: 0, x: store.pageDirection === 'rtl' ? -20 : 20 }}
                 animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0 }} transition={{ duration: 0.15 }}
                 className={`w-full mx-auto ${store.imageFit === 'width' ? 'max-w-4xl' : ''} ${store.imageFit === 'original' ? '[&_img]:max-h-[90vh]' : ''}`}>
-                <ReaderImage src={pages[store.currentPage] || ''} fallbackSrc={getChapterPageFallback(pages[store.currentPage] || '')}
+                <ReaderImage src={pages[store.currentPage] || ''} fallbackSrc={pageFallbacks[store.currentPage]}
                   alt={`Trang ${store.currentPage + 1}`} index={store.currentPage} imageFit={store.imageFit} pageGap={0} priority />
               </motion.div>
             </AnimatePresence>
@@ -1071,13 +1072,14 @@ const ChapterReader = ({ library }: { library?: LibraryReaderData } = {}) => {
               <ReaderImage
                 key={`${id}-${i}`}
                 src={page}
-                fallbackSrc={getChapterPageFallback(page)}
+                fallbackSrc={pageFallbacks[i]}
                 alt={`Trang ${i + 1}`}
                 index={i}
                 imageFit={store.imageFit}
                 pageGap={store.pageGap}
                 onVisible={handlePageVisible}
                 priority={i === 0}
+                ahead={i > readingPage && i < end ? i < highEnd ? 'near' : 'prefetch' : undefined}
               />
             ))}
             {/* End of chapter + comments */}
