@@ -14,7 +14,7 @@ import type { ReadingHistory } from '@/lib/readingHistory';
 import { adaptMangaDetail, getChapterPageFallback } from '@/lib/adapters';
 import { getMangaDetailPath, normalizeMangaDexId } from '@/lib/mangaLinks';
 import { chapterQueryOptions, prepareReader } from '@/lib/chapterQuery';
-import { getPreferredMangaDexImageUrl, isMangaDexImageUrl } from '@/lib/mangaDexImages';
+import { getPreferredMangaDexImageUrl, warmMangaDexPage } from '@/lib/mangaDexImages';
 import { incrementMangaViewsInQueryCache, invalidateMangaRealtimeQueries } from '@/lib/querySync';
 import { retainCachedCover, canCacheReaderImage, warmReaderImages, prioritizeReaderImages } from '@/lib/coverCache';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -707,6 +707,7 @@ const ChapterReader = ({ library }: { library?: LibraryReaderData } = {}) => {
         privatePreloads.current.set(original, warmReaderImages([url], priority));
         return;
       }
+      if (warmMangaDexPage(url, priority === 'prefetch' ? 'low' : 'high')) return;
       const img = new Image();
       img.referrerPolicy = 'no-referrer';
       img.fetchPriority = priority === 'prefetch' ? 'low' : 'high';
@@ -752,10 +753,7 @@ const ChapterReader = ({ library }: { library?: LibraryReaderData } = {}) => {
       // One image only, using the same private blob/browser cache as reading.
       // Both image paths bypass Workers; metadata is never fetched again here.
       if (canCacheReaderImage(url)) warmReaderImages([url]);
-      else if (isMangaDexImageUrl(url)) {
-        const image = new Image();
-        image.fetchPriority = 'low';image.referrerPolicy = 'no-referrer';image.src = url;
-      }
+      else warmMangaDexPage(url, 'low');
     });
   }, [isPrivate, libraryOwner, readingPage, store.mode, totalPages, nextChapter, queryClient, imageLoadingMode, currentChapterId]);
 

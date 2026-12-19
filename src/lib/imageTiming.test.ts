@@ -1,7 +1,50 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { clearImageTiming, imageNetworkLead, recordImageDemand, recordImageDownload, recordImagePaint, withImageTiming } from './imageTiming';
+import { clearImageTiming, imageHeaderWait, imageNetworkLead, recordImageDemand, recordImageDownload, recordImagePaint, recordNativePage, withImageTiming } from './imageTiming';
+import { fetchWithTimeout } from './http';
 
-afterEach(() => { clearImageTiming();vi.restoreAllMocks();vi.unstubAllEnvs(); });
+afterEach(() => { clearImageTiming();vi.restoreAllMocks();vi.unstubAllEnvs();vi.unstubAllGlobals();vi.useRealTimers(); });
+
+it('separates final header latency from body transfer even when the transport buffers the image', async () => {
+  vi.useFakeTimers();
+  vi.stubEnv('PROD',true);
+  const url='https://api.mangahub.art/api/manga/truyenqq/image/test-12/1/1';
+  const clock = vi.spyOn(performance,'now').mockReturnValue(100);
+  vi.stubGlobal('fetch',vi.fn(async () => {
+    clock.mockReturnValue(1500);
+    return new Response(new ReadableStream({
+      start(stream) {
+        setTimeout(() => {
+          clock.mockReturnValue(2000);stream.enqueue(new Uint8Array([1]));stream.close();
+        },500);
+      }
+    }),{headers:{'Content-Type':'image/jpeg'}});
+  }));
+  const pending=fetchWithTimeout(url, {});
+  await vi.advanceTimersByTimeAsync(500);
+  const response=await pending;
+  expect(imageHeaderWait(response,100)).toBe(1400);
+  recordImageDownload(url,20,1900,imageHeaderWait(response,100));
+  recordImagePaint(url);
+  expect(new URL(withImageTiming(url)).searchParams.get('mh_t')).toMatch(/^v2\.qp\.[md]\.20\.1900\.0\.1400$/);
+  expect(fetch).toHaveBeenCalledOnce();
+});
+
+it('adjusts reader lookahead from direct MangaDex delivery without attaching source info or making requests', () => {
+  const clock=vi.spyOn(performance,'now').mockReturnValue(4000);
+  Object.defineProperty(performance,'getEntriesByName',{configurable:true,value:()=>[{duration:2750,responseEnd:3950}]});
+  const page='https://a.mangadex.network/data-saver/hash/1.jpg';
+  try {
+    recordNativePage('https://other.example/data/hash/1.jpg');
+    expect(imageNetworkLead()).toBe(0);
+    recordNativePage(page);
+    expect(imageNetworkLead()).toBe(8);
+    expect(withImageTiming(page)).toBe(page);
+    clearImageTiming();
+    clock.mockReturnValue(40000);
+    recordNativePage(page);
+    expect(imageNetworkLead()).toBe(0);
+  } finally { Reflect.deleteProperty(performance,'getEntriesByName'); }
+});
 
 it('carries only bounded numbers on an existing request and limits reports to once per 20 seconds', () => {
   vi.stubEnv('PROD', true);

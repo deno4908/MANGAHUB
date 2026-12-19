@@ -1,5 +1,6 @@
 import { canSwitchImageEarly, failedImageHost, imageOriginRoute, rememberImageOrigin } from './imageOrigin';
 import { bootstrapOriginRoute } from './bootstrapOrigin';
+import { markImageHeaders } from './imageTiming';
 
 type NetworkInfo = Partial<EventTarget> & { type?: string; saveData?: boolean; effectiveType?: string; rtt?: number };
 
@@ -111,6 +112,7 @@ export async function fetchWithTimeout(url: string, options: RequestInit, timeou
         } finally {
           stopWatching?.();
         }
+        const headersAt = imageRoute ? performance.now() : undefined;
         // The library consumer owns the body deadline and cancellation. Let it
         // paint each card without buffering the rest of the grid here.
         if (response.ok && response.headers.get('Content-Type')?.startsWith('application/x-ndjson')) {
@@ -145,6 +147,7 @@ export async function fetchWithTimeout(url: string, options: RequestInit, timeou
           } finally { reader.releaseLock(); }
         } else bytes = response.body ? await response.arrayBuffer() : null;
         const result = new Response(bytes, { status: response.status, statusText: response.statusText, headers: response.headers });
+        if (headersAt !== undefined) markImageHeaders(result, headersAt);
         Object.defineProperty(result, 'url', { value: response.url });
         return result;
       } finally {

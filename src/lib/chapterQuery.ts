@@ -1,28 +1,63 @@
 import { mangaApi, uploadApi } from './api';
 import { adaptChapterPages } from './adapters';
 import { normalizeMangaDexId } from './mangaLinks';
-import { loadMangaDexChapterPages } from './mangaDexImages';
+import { getPreferredMangaDexImageUrl, loadMangaDexChapterPages, warmMangaDexPage } from './mangaDexImages';
+import { parseQQChapter } from './readerMetadata';
 import type { QueryClient } from '@tanstack/react-query';
 import { warmReaderImages } from './coverCache';
+
+const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:8000';
+
+function canLookAhead() {
+  const connection = (navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
+  return !connection?.saveData && !connection?.effectiveType?.endsWith('2g');
+}
+
+// QQ's first page has a stable, one-based URL. Both endpoints enforce site
+// access and join the same scoped get_chapter_manifest on the server. Only
+// overlap on actual navigation, never on a speculative next-chapter query.
+async function openQQ(id: string, signal: AbortSignal, opening: boolean) {
+  const token = opening && !signal.aborted && !document.hidden && navigator.onLine !== false &&
+    canLookAhead() && parseQQChapter(id);
+  const manifest = mangaApi.getChapter(id, signal);
+  if (!token || id !== 'qq--' + token.slug + '--' + token.label) return manifest;
+  const first = API_BASE + '/api/manga/truyenqq/image/' + token.slug + '/' + token.label + '/1';
+  const release = warmReaderImages([first], 'visible');
+  signal.addEventListener('abort', release, { once: true });
+  try {
+    const data = await manifest;
+    // The real manifest alone determines what the reader displays.
+    if (API_BASE + data?.data?.item?.chapter_image?.[0]?.image_file !== first) release();
+    return data;
+  } catch (error) {
+    release();
+    throw error;
+  } finally {
+    signal.removeEventListener('abort', release);
+  }
+}
 
 // Run only on actual navigation. The reader joins these same blob requests
 // even if the route is still loading its JS when the manifest arrives.
 export async function prepareReader(client: QueryClient, id: string) {
-  const options = chapterQueryOptions(id);
+  const options = chapterQueryOptions(id, true);
   await client.prefetchQuery(options);
   if (document.hidden || navigator.onLine === false || id.startsWith('upload-')) return;
   const state = client.getQueryState<{ pages: string[] }>(options.queryKey);
   if (state?.status !== 'success' || state.isInvalidated || !state.data?.pages.length) return;
-  const connection = (navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
-  const limit = connection?.saveData || connection?.effectiveType?.includes('2g') ? 1 : 2;
+  const limit = canLookAhead() ? 2 : 1;
   // Navigation has already started. Do not put the first visible page behind
   // the four speculative slots from the screen we are leaving. The remaining
   // page keeps its background priority and shares the same request on mount.
-  warmReaderImages(state.data.pages.slice(0, 1), 'visible');
-  if (limit > 1) warmReaderImages(state.data.pages.slice(1, limit), 'prefetch');
+  for (const [index, page] of state.data.pages.slice(0, limit).entries()) {
+    const url = getPreferredMangaDexImageUrl(page);
+    if (!warmMangaDexPage(url, index === 0 ? 'high' : 'low')) {
+      warmReaderImages([url], index === 0 ? 'visible' : 'prefetch');
+    }
+  }
 }
 
-export function chapterQueryOptions(chapterId?: string) {
+export function chapterQueryOptions(chapterId?: string, opening = false) {
   const resolved = normalizeMangaDexId(chapterId) || chapterId;
   const uploaded = resolved?.startsWith('upload-');
   const mangadex = !!normalizeMangaDexId(resolved);
@@ -39,7 +74,7 @@ export function chapterQueryOptions(chapterId?: string) {
       } else if (mangadex) {
         pages = await loadMangaDexChapterPages(resolved);
       } else {
-        raw = await mangaApi.getChapter(resolved, signal);
+        raw = await openQQ(resolved, signal, opening);
         pages = adaptChapterPages(raw);
       }
       // A partial response must never become a fresh, hour-long empty chapter,

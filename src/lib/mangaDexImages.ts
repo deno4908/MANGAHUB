@@ -12,6 +12,31 @@ const MANGADEX_EDGE_BASE = String(
 let edgeUnavailableUntil = 0;
 const pendingChapters = new Map<string, Promise<string[]>>();
 const failedImageHosts = new Map<string, number>();
+const warmingPages = new Map<string, HTMLImageElement>();
+
+// The managed cache only accepts our own proxy URLs. Start real MangaDex
+// images with the same request mode and referrer policy as the reader.
+export function warmMangaDexPage(src: string, priority: 'high' | 'low'): boolean {
+  if (!/^https:\/\/[a-z0-9-]+\.mangadex\.network\/data(?:-saver)?\//i.test(src)) return false;
+  const existing = warmingPages.get(src);
+  if (existing) {
+    if (priority === 'high') existing.fetchPriority = priority;
+    return true;
+  }
+  if (document.hidden || navigator.onLine === false || (priority === 'low' && warmingPages.size >= 4)) return true;
+  if (warmingPages.size >= 6) return true;
+  const image = new Image();
+  image.referrerPolicy = 'no-referrer';
+  image.fetchPriority = priority;
+  image.decoding = 'async';
+  warmingPages.set(src, image);
+  image.onload = image.onerror = () => {
+    image.onload = image.onerror = null;
+    warmingPages.delete(src);
+  };
+  image.src = src;
+  return true;
+}
 
 /** Give the nearby edge a short head start; a stalled edge must not delay reading. */
 export function loadMangaDexChapterPages(chapterId: string): Promise<string[]> {
@@ -129,6 +154,7 @@ export async function getLocalMangaDexChapterPages(
       {
         ...(isSiteAccessRestricted() && getAccessToken() ? { headers: { Authorization: `Bearer ${getAccessToken()}` } } : {}),
         signal: controller.signal,
+        priority: 'high',
         credentials: "same-origin",
         cache: "no-store",
       },

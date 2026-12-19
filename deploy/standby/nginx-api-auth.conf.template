@@ -37,6 +37,8 @@ map $uri $mh_api_accept_encoding {
 map $uri $mh_api_timing_family {
     default "other";
     /api/manga/truyenqq-filtered "qq-browse";
+    ~^/api/manga/chapter/qq-- "qq-chapter";
+    ~^/api/manga/mangadex/chapter-pages/ "mdx-chapter";
     ~^/api/manga/mangadex/ "mangadex-data";
     ~^/api/manga/detail/ "qq-detail";
     ~^/api/images/ "image";

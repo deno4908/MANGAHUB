@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { recordImageDownload } from './imageTiming';
 import { acquireCover, acquireReaderImage, cachedCover, canCacheCover, clearCoverCache, invalidateCover, prioritizeReaderImages, retainCachedCover, warmCovers, warmReaderImages } from './coverCache';
 const origin = import.meta.env.VITE_API_URL || 'http://localhost:8000';
 const cover = (id: number) => `${origin}/api/manga/truyenqq/cover/book-${id}`;
@@ -229,6 +230,22 @@ it('limits active downloads and aborts queued covers after leaving a page', asyn
   finish.forEach(done => done()); await results;
   jobs.slice(0,10).forEach(job => job.release());
   expect(fetch).toHaveBeenCalledTimes(10);
+});
+
+it('keeps a chapter slot on a slow link, then drains every queued cover without a duplicate request', async () => {
+  recordImageDownload('fixture',0,2300);
+  const finish: Array<() => void> = [];
+  vi.mocked(fetch).mockImplementation(() => new Promise(resolve => { finish.push(() => resolve(image())); }));
+  const thumbs = Array.from({length:13},(_,i)=>acquireCover(cover(i),'visible'));
+  expect(fetch).toHaveBeenCalledTimes(9);
+  const url = origin + '/api/manga/truyenqq/image/reader-123/2/1';
+  const first = acquireReaderImage(url,'visible');
+  expect(vi.mocked(fetch).mock.calls[9][0]).toBe(url);
+  vi.mocked(fetch).mockImplementation(async () => image());
+  finish.forEach(done => done());
+  await Promise.all([...thumbs,first].map(job => job.promise));
+  expect(fetch).toHaveBeenCalledTimes(14);
+  [...thumbs,first].forEach(job=>job.release());
 });
 
 it('shows a larger reader batch without downloading preloaded, duplicate or revisited images again', async () => {

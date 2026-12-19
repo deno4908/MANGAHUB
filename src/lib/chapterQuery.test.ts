@@ -6,10 +6,93 @@ import { mangaApi, uploadApi } from './api';
 import { loadMangaDexChapterPages } from './mangaDexImages';
 
 vi.mock('./api', () => ({ mangaApi: { getChapter: vi.fn() }, uploadApi: { getUpload: vi.fn() } }));
-vi.mock('./mangaDexImages', () => ({ loadMangaDexChapterPages: vi.fn() }));
+vi.mock('./mangaDexImages', async importOriginal => ({
+  ...await importOriginal<typeof import('./mangaDexImages')>(), loadMangaDexChapterPages: vi.fn(),
+}));
 const id = 'qq--reader-book-123--2';
 const valid = { data: { item: { chapter_image: [{ image_file: '/api/manga/truyenqq/image/reader-book-123/2/1' }] } } };
-afterEach(() => { vi.restoreAllMocks(); vi.resetAllMocks(); vi.useRealTimers(); });
+afterEach(() => { cache.clearCoverCache(); vi.restoreAllMocks(); vi.resetAllMocks(); vi.useRealTimers(); vi.unstubAllGlobals(); });
+
+it('overlaps a QQ image with a cold manifest and shares the original transfer on reader mount', async () => {
+  const client = new QueryClient();
+  const first = (import.meta.env.VITE_API_URL || 'http://localhost:8000') + valid.data.item.chapter_image[0].image_file;
+  vi.stubGlobal('URL', class extends URL {
+    static createObjectURL = () => 'blob:qq-test';
+    static revokeObjectURL = vi.fn();
+  });
+  const transport = await import('./imageTransport');
+  let finishImage!: (response: Response) => void;
+  const fetchPage = vi.spyOn(transport, 'fetchImageResponse').mockImplementation(() =>
+    new Promise(resolve => { finishImage = resolve; }));
+  let finishManifest!: (data: typeof valid) => void;
+  vi.mocked(mangaApi.getChapter).mockReturnValueOnce(new Promise(resolve => { finishManifest = resolve; }));
+  try {
+    const opening = prepareReader(client, id);
+    expect(mangaApi.getChapter).toHaveBeenCalledOnce();
+    expect(fetchPage).toHaveBeenCalledWith(first, expect.objectContaining({ priority: 'high' }), 25000);
+    expect(client.getQueryData(chapterQueryOptions(id).queryKey)).toBeUndefined();
+    finishManifest(valid);
+    await opening;
+    const reader = cache.acquireReaderImage(first, 'visible');
+    finishImage(new Response('bytes', { headers:{ 'Content-Type':'image/jpeg' } }));
+    expect(await reader.promise).toEqual('blob:qq-test');
+    reader.release();
+    expect(fetchPage).toHaveBeenCalledOnce();
+  } finally { client.clear(); }
+});
+
+it('releases the early image on a denial, cancellation or a different first page', async () => {
+  const release = vi.fn();
+  const warm = vi.spyOn(cache, 'warmReaderImages').mockReturnValue(release);
+  const options = chapterQueryOptions('qq--long--name-45--1-5', true);
+  const controller = new AbortController();
+  const denied = Object.assign(new Error(), {status:403});
+  vi.mocked(mangaApi.getChapter).mockRejectedValueOnce(denied).mockResolvedValueOnce(valid)
+    .mockImplementationOnce(() => new Promise(() => {}));
+  await expect(options.queryFn({signal:controller.signal})).rejects.toBe(denied);
+  expect(warm.mock.calls[0][0][0]).toMatch(/long--name-45\/1-5\/1$/);
+  expect(release).toHaveBeenCalledTimes(1);
+  await options.queryFn({signal:controller.signal});
+  expect(release).toHaveBeenCalledTimes(2);
+  void options.queryFn({signal:controller.signal});
+  controller.abort();
+  expect(release).toHaveBeenCalledTimes(3);
+});
+
+it('does not guess a page during background prefetch, on invalid IDs or under data saver', async () => {
+  const warm = vi.spyOn(cache, 'warmReaderImages');
+  const signal = new AbortController().signal;
+  vi.mocked(mangaApi.getChapter).mockResolvedValue(valid);
+  await chapterQueryOptions(id).queryFn({signal});
+  await chapterQueryOptions('qq--invalid--1',true).queryFn({signal});
+  vi.stubGlobal('navigator',{ connection: { saveData:true } });
+  await chapterQueryOptions(id,true).queryFn({signal});
+  expect(warm).not.toHaveBeenCalled();
+});
+
+it('warms the first native MangaDex pages on navigation with the reader referrer policy, without a proxy race', async () => {
+  const client = new QueryClient();
+  const images: HTMLImageElement[] = [];
+  vi.stubGlobal('Image', class { constructor() {
+    const img = document.createElement('img'); images.push(img); return img;
+  } });
+  const mdx = '5272da37-6c69-4ecc-a1e0-d25db7b3e80f';
+  const pages = [1,2,3].map(n => 'https://a.mangadex.network/data-saver/h/' + n + '.jpg');
+  const warm = vi.spyOn(cache, 'warmReaderImages');
+  vi.mocked(loadMangaDexChapterPages).mockResolvedValue(pages);
+  try {
+    await prepareReader(client,mdx);
+    await prepareReader(client,mdx);
+    expect(images.map(img => img.src)).toEqual(pages.slice(0,2));
+    expect(images.map(img => img.fetchPriority)).toEqual(['high','low']);
+    expect(images.every(img => img.referrerPolicy === 'no-referrer')).toBe(true);
+    expect(warm).not.toHaveBeenCalled();
+    expect(loadMangaDexChapterPages).toHaveBeenCalledOnce();
+  } finally {
+    images.forEach(img => img.dispatchEvent(new Event('load')));
+    client.clear();
+  }
+});
 
 it('starts only the first two images before the reader mounts and shares the manifest', async () => {
   const client = new QueryClient();
