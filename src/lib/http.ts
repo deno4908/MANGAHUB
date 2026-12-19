@@ -1,6 +1,6 @@
 import { canSwitchImageEarly, failedImageHost, imageOriginRoute, rememberImageOrigin } from './imageOrigin';
 import { bootstrapOriginRoute } from './bootstrapOrigin';
-import { markImageHeaders } from './imageTiming';
+import { imageNetworkLead, markImageHeaders } from './imageTiming';
 
 type NetworkInfo = Partial<EventTarget> & { type?: string; saveData?: boolean; effectiveType?: string; rtt?: number };
 
@@ -18,7 +18,12 @@ function watchConnection(leg: AbortController, image: ReturnType<typeof imageOri
   const mobile = typeof window !== 'undefined' && window.innerWidth <= 768;
   // A phone can queue DNS/TLS and several visible images on the same radio.
   // Do not abort those healthy requests after the desktop's 1.8-second burst.
-  const mobileWait = mobile ? Math.min(5000, Math.max(3000, (connection?.rtt || 0) * 5 + 500)) : 0;
+  // On a measured slow path, restarting a healthy 3–4 s transfer on the
+  // alternate host adds a new handshake and often a CORS preflight. Keep the
+  // hard idle deadline and immediate recovery from actual connection failures.
+  const slowPath = image && imageNetworkLead() >= 8;
+  const earlyWait = Math.max(slowPath ? 4500 : 0,
+    mobile ? Math.min(5000, Math.max(3000, (connection?.rtt || 0) * 5 + 500)) : 0);
   const resume = (event: Event) => {
     if (event.type === 'pageshow' && !(event as PageTransitionEvent).persisted) return;
     // Some phones roam without an offline/online pair. Ignore normal changes
@@ -50,9 +55,9 @@ function watchConnection(leg: AbortController, image: ReturnType<typeof imageOri
         const now = Date.now();
         if ([...pending].some(other => other !== marker && now - other.start >= 1400)
             && canSwitchImageEarly(image.preferBackup, now)) leg.abort();
-      }, mobileWait || 1800);
+      }, earlyWait || 1800);
     }
-    timer = setTimeout(check, Math.max(mobileWait, priority === 'low' ? 4_000 : 3_000));
+    timer = setTimeout(check, Math.max(earlyWait, priority === 'low' ? 4_000 : 3_000));
   }
   return () => {
     pending.delete(marker);

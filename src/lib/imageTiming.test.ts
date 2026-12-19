@@ -83,6 +83,22 @@ it('carries only bounded numbers on an existing request and limits reports to on
   expect(withImageTiming(next)).toBe(next);
 });
 
+it('distinguishes cold page one from a slow link without reporting the title or chapter', () => {
+  vi.stubEnv('PROD', true);
+  vi.spyOn(performance,'now').mockReturnValue(1000);
+  const url = 'https://api.mangahub.art/api/manga/truyenqq/image/private-123/22/1';
+  recordImageDownload(url, 20, 3800, 3420, 'cfExtPri, app;dur=3210');
+  expect(imageNetworkLead()).toBe(0);
+  recordImagePaint(url);
+  const stamp = new URL(withImageTiming('https://api.mangahub.art/api/images/img')).searchParams.get('mh_t');
+  expect(stamp).toMatch(/^v3\.qf\.[md]\.20\.3800\.0\.3420\.3210$/);
+  clearImageTiming();
+  recordImageDownload(url, 0, 3800, 3420, 'app;dur=999999');
+  expect(imageNetworkLead()).toBe(8);
+  recordImagePaint(url);
+  expect(new URL(withImageTiming(url)).searchParams.get('mh_t')).toMatch(/^v2\.qp\./);
+});
+
 it('adapts to measured network time and recovers when delivery improves', () => {
   recordImageDownload('page', 5000, 200);
   expect(imageNetworkLead()).toBe(0); // A queue wait is not a slow network.

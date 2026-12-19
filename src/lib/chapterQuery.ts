@@ -41,14 +41,29 @@ async function openQQ(id: string, signal: AbortSignal, opening: boolean) {
   }
 }
 
-// Only called from the end of the active reader. Overlap the same single
-// upcoming page with the manifest, without navigating or advancing history.
-export async function prepareNextChapter(client: QueryClient, id: string, current: () => boolean) {
+// Only the confirmed primary read action can speculate from the detail page.
+// A quick visit, a chapter list scroll or a resume in mid-chapter costs nothing.
+export function scheduleQQStart(client: QueryClient, id: string) {
+  const url = firstQQPage(id);
+  if (!url || !canCacheReaderImage(url) || !canLookAhead() || document.hidden || navigator.onLine === false) return;
+  let current = true;
+  const timer = window.setTimeout(() => {
+    if (!current || !canLookAhead() || document.hidden || navigator.onLine === false) return;
+    const state = client.getQueryState(chapterQueryOptions(id).queryKey);
+    if (state?.fetchStatus === 'fetching' || state?.status === 'error') return;
+    void prepareNextChapter(client, id, () => current, true);
+  }, 350);
+  return () => { current = false; window.clearTimeout(timer); };
+}
+
+// Overlap the same single upcoming page with the manifest, without
+// navigating or advancing history. Never retry a speculative detail read.
+export async function prepareNextChapter(client: QueryClient, id: string, current: () => boolean, fromDetail = false) {
   const options = chapterQueryOptions(id);
   const known = client.getQueryData<{ pages: string[] }>(options.queryKey);
   const early = !known && canLookAhead() && !document.hidden && navigator.onLine !== false &&
     current() && firstQQPage(id);
-  const manifest = client.prefetchQuery(options);
+  const manifest = client.prefetchQuery(fromDetail ? { ...options, retry: false } : options);
   const release = early ? warmReaderImages([early], 'near') : undefined;
   await manifest;
   const state = client.getQueryState<{ pages: string[] }>(options.queryKey);
