@@ -4,7 +4,7 @@ import { normalizeMangaDexId } from './mangaLinks';
 import { getPreferredMangaDexImageUrl, loadMangaDexChapterPages, warmMangaDexPage } from './mangaDexImages';
 import { parseQQChapter } from './readerMetadata';
 import type { QueryClient } from '@tanstack/react-query';
-import { warmReaderImages } from './coverCache';
+import { canCacheReaderImage, pendingCover, warmReaderImages } from './coverCache';
 
 const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:8000';
 
@@ -14,14 +14,18 @@ function canLookAhead() {
 }
 
 // QQ's first page has a stable, one-based URL. Both endpoints enforce site
-// access and join the same scoped get_chapter_manifest on the server. Only
-// overlap on actual navigation, never on a speculative next-chapter query.
+// access and join the same scoped get_chapter_manifest on the server.
+function firstQQPage(id: string) {
+  const token = parseQQChapter(id);
+  if (!token || id !== 'qq--' + token.slug + '--' + token.label) return;
+  return API_BASE + '/api/manga/truyenqq/image/' + token.slug + '/' + token.label + '/1';
+}
+
 async function openQQ(id: string, signal: AbortSignal, opening: boolean) {
-  const token = opening && !signal.aborted && !document.hidden && navigator.onLine !== false &&
-    canLookAhead() && parseQQChapter(id);
+  const first = opening && !signal.aborted && !document.hidden && navigator.onLine !== false &&
+    canLookAhead() && firstQQPage(id);
   const manifest = mangaApi.getChapter(id, signal);
-  if (!token || id !== 'qq--' + token.slug + '--' + token.label) return manifest;
-  const first = API_BASE + '/api/manga/truyenqq/image/' + token.slug + '/' + token.label + '/1';
+  if (!first) return manifest;
   const release = warmReaderImages([first], 'visible');
   signal.addEventListener('abort', release, { once: true });
   try {
@@ -37,11 +41,38 @@ async function openQQ(id: string, signal: AbortSignal, opening: boolean) {
   }
 }
 
+// Only called from the end of the active reader. Overlap the same single
+// upcoming page with the manifest, without navigating or advancing history.
+export async function prepareNextChapter(client: QueryClient, id: string, current: () => boolean) {
+  const options = chapterQueryOptions(id);
+  const known = client.getQueryData<{ pages: string[] }>(options.queryKey);
+  const early = !known && canLookAhead() && !document.hidden && navigator.onLine !== false &&
+    current() && firstQQPage(id);
+  const manifest = client.prefetchQuery(options);
+  const release = early ? warmReaderImages([early], 'near') : undefined;
+  await manifest;
+  const state = client.getQueryState<{ pages: string[] }>(options.queryKey);
+  const first = state?.status === 'success' && !state.isInvalidated && state.data?.pages[0];
+  if (!first || first !== early) release?.();
+  if (!first || first === early || !current() || !canLookAhead() || document.hidden || navigator.onLine === false) return;
+  const url = getPreferredMangaDexImageUrl(first);
+  if (canCacheReaderImage(url)) warmReaderImages([url], 'near');
+  else warmMangaDexPage(url, 'low');
+}
+
 // Run only on actual navigation. The reader joins these same blob requests
 // even if the route is still loading its JS when the manifest arrives.
 export async function prepareReader(client: QueryClient, id: string) {
   const options = chapterQueryOptions(id, true);
-  await client.prefetchQuery(options);
+  // React Query adopts an existing prefetch without calling openQQ again.
+  // Promote a queued first page immediately on click, before the list arrives.
+  const pending = client.getQueryState(options.queryKey)?.fetchStatus === 'fetching' && firstQQPage(id);
+  const promote = pending && pendingCover(pending) ? warmReaderImages([pending], 'visible') : undefined;
+  try {
+    await client.prefetchQuery(options);
+  } finally {
+    promote?.();
+  }
   if (document.hidden || navigator.onLine === false || id.startsWith('upload-')) return;
   const state = client.getQueryState<{ pages: string[] }>(options.queryKey);
   if (state?.status !== 'success' || state.isInvalidated || !state.data?.pages.length) return;

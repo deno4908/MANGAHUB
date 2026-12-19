@@ -1,6 +1,8 @@
 import { getAccessToken, getQQRecoveryAuthorization, isSiteAccessRestricted } from './api';
 import { fetchWithTruyenQQRelay } from './truyenqqRelay';
 import { fetchWithTimeout } from './http';
+import { imageOriginRoute } from './imageOrigin';
+import { coverBatchKey, deliverCovers, type CoverJob } from './coverBatch';
 import { withImageTiming } from './imageTiming';
 
 const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:8000';
@@ -26,4 +28,15 @@ export function fetchImageResponse(url: string, options: RequestInit = {}, timeo
   return owned && new URL(url, window.location.origin).pathname.startsWith('/api/manga/truyenqq/')
     ? fetchWithTruyenQQRelay(target, request, timeout, getQQRecoveryAuthorization)
     : fetchWithTimeout(target, request, timeout);
+}
+
+export function batchCard(value: string) {
+  if (window.location.origin !== 'https://standby.mangahub.art' || !isProtectedImage(value) ||
+      !imageOriginRoute(value)?.preferBackup) return;
+  return coverBatchKey(new URL(value));
+}
+
+export function fetchCachedCovers(jobs: CoverJob[]) {
+  const token = isSiteAccessRestricted() && getAccessToken();
+  return deliverCovers(jobs, token ? 'Bearer ' + token : '');
 }

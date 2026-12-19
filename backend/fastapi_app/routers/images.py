@@ -1017,6 +1017,57 @@ def _log_slow_image(request, key, cache, started, *, lock_ms=0, fetch_ms=0, writ
                    key[:32], cache, access_ms, maintenance_ms, endpoint_ms, lock_ms, fetch_ms, write_ms)
 
 
+_QQ_CARD = re.compile(r"q:([a-z0-9][a-z0-9-]{0,219}-[0-9]{1,12})")
+_MD_UUID = r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}"
+_MD_CARD = re.compile(rf"m:({_MD_UUID}/{_MD_UUID}\.(?:png|webp|jpe?g)\.256\.jpg)")
+_PART_TYPE = {"image/jpeg": "j", "image/webp": "w", "image/png": "p", "image/gif": "g"}
+
+
+def _cached_cards(keys: list[str], request: Request) -> Response:
+    """Read at most six small thumbnails using the existing cache checks.
+
+    No upstream fan-out. A zero tells the client to start the normal request
+    as soon as headers arrive, without waiting for any other image's body.
+    """
+    from fastapi_app.routers import truyenqq
+
+    parts, bodies = [], []
+    for key in keys:
+        if key.startswith("q:"):
+            identity = f"cover:{key[2:]}:256"
+            digest = "qq-v1-" + hashlib.sha256(identity.encode()).hexdigest()
+            hit = truyenqq._cached_image(digest, request, 86400)
+        else:
+            source = "https://uploads.mangadex.org/covers/" + key[2:]
+            hit = _cached_image_response(CACHE_DIR / _cache_key(source), request)
+        body = getattr(hit, "body", None)
+        kind = _PART_TYPE.get(_detect_image_content_type(body)) if body else None
+        if not kind or len(body) > 128 * 1024:
+            parts.append("0")
+            continue
+        bodies.append(body)
+        parts.append(kind + str(len(body)))
+    return Response(b"".join(bodies), media_type="application/octet-stream", headers={
+        "Cache-Control": "private, no-store", "CDN-Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff", "X-Cover-Parts": ",".join(parts),
+        "X-Cache": "HIT" if len(bodies) == len(keys) else "PARTIAL" if bodies else "MISS",
+    })
+
+
+@router.get("/cover-batch")
+async def cover_batch(request: Request):
+    # GET uses the same site-access middleware as each individual cover.
+    # Accept only canonical card keys, never URLs, file paths or chapter IDs.
+    keys = request.query_params.getlist("c")
+    if (not 2 <= len(keys) <= 6 or len(set(keys)) != len(keys)
+            or any(not (_QQ_CARD.fullmatch(k) or _MD_CARD.fullmatch(k)) for k in keys)
+            or "range" in request.headers or "if-none-match" in request.headers):
+        return Response(status_code=400)
+    return await asyncio.get_running_loop().run_in_executor(
+        _image_cache_executor, _cached_cards, keys, request
+    )
+
+
 @router.get("/img")
 async def proxy_image(url: str, request: Request, retry: int = 0):
     """Proxy + cache an image from OTruyen CDN with ETag support."""

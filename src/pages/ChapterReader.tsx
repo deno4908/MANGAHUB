@@ -13,7 +13,7 @@ import ChapterLoadState from '@/components/reader/ChapterLoadState';
 import type { ReadingHistory } from '@/lib/readingHistory';
 import { adaptMangaDetail, getChapterPageFallback } from '@/lib/adapters';
 import { getMangaDetailPath, normalizeMangaDexId } from '@/lib/mangaLinks';
-import { chapterQueryOptions, prepareReader } from '@/lib/chapterQuery';
+import { prepareNextChapter, prepareReader } from '@/lib/chapterQuery';
 import { getPreferredMangaDexImageUrl, warmMangaDexPage } from '@/lib/mangaDexImages';
 import { incrementMangaViewsInQueryCache, invalidateMangaRealtimeQueries } from '@/lib/querySync';
 import { retainCachedCover, canCacheReaderImage, warmReaderImages, prioritizeReaderImages } from '@/lib/coverCache';
@@ -259,6 +259,7 @@ const ChapterReader = ({ library }: { library?: LibraryReaderData } = {}) => {
   const [showChapterList, setShowChapterList] = useState(false);
   const [showComments, setShowComments] = useState(false);
   const [visiblePage, setVisiblePage] = useState(0);
+  const progressChapter = useRef(currentChapterId);
   const [scrollProgress, setScrollProgress] = useState(0);
   const [viewEligibilityTick, setViewEligibilityTick] = useState(0);
   const [touchStart, setTouchStart] = useState<{ x: number; y: number } | null>(null);
@@ -673,7 +674,11 @@ const ChapterReader = ({ library }: { library?: LibraryReaderData } = {}) => {
     preloadedRef.current.clear();
   }, [currentChapterId]);
 
-  const readingPage = store.mode === 'horizontal' ? store.currentPage : visiblePage;
+  // A warm chapter can render immediately with the last index of the old
+  // chapter, before the reset effect. Never start with that stale window.
+  const readingPage = progressChapter.current === currentChapterId
+    ? store.mode === 'horizontal' ? store.currentPage : visiblePage : 0;
+  useEffect(() => { progressChapter.current = currentChapterId; }, [currentChapterId]);
   // ─── Preload pages around the currently visible page ───
   const horizontal = store.mode === 'horizontal';
   const connection = (navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
@@ -728,7 +733,8 @@ const ChapterReader = ({ library }: { library?: LibraryReaderData } = {}) => {
   useEffect(() => {
     if (imageLoadingMode === 'standard' || document.hidden || navigator.onLine === false) return;
     if (prefetchTriggeredRef.current || !nextChapter || totalPages === 0) return;
-    const pagesFromEnd = isPrivate ? 2 : imageLoadingMode === 'aggressive' ? 5 : 3;
+    const pagesFromEnd = isPrivate ? 2 : imageLoadingMode === 'aggressive' ||
+      (totalPages >= 18 && parseQQChapter(nextChapter.id)) ? 5 : 3;
     if (readingPage < Math.max(1, totalPages - pagesFromEnd) || readingPage >= totalPages) return;
     if (store.mode === 'horizontal' && readingPage !== useReaderStore.getState().currentPage) return;
     if (isPrivate) {
@@ -742,20 +748,7 @@ const ChapterReader = ({ library }: { library?: LibraryReaderData } = {}) => {
 
     prefetchTriggeredRef.current = true;
     const nextChapterId = normalizeMangaDexId(nextChapter.id) || nextChapter.id;
-    const options = chapterQueryOptions(nextChapterId);
-    void queryClient.prefetchQuery(options).then(() => {
-      if (activeChapterRef.current !== currentChapterId) return;
-      const connection = (navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
-      if (connection?.saveData || ['slow-2g', '2g'].includes(connection?.effectiveType || '')) return;
-      const data = queryClient.getQueryData<{ pages: string[] }>(options.queryKey);
-      const first = data?.pages[0];
-      if (!first) return;
-      const url = getPreferredMangaDexImageUrl(first);
-      // One image only, using the same private blob/browser cache as reading.
-      // Both image paths bypass Workers; metadata is never fetched again here.
-      if (canCacheReaderImage(url)) warmReaderImages([url]);
-      else warmMangaDexPage(url, 'low');
-    });
+    void prepareNextChapter(queryClient, nextChapterId, () => activeChapterRef.current === currentChapterId);
   }, [isPrivate, libraryOwner, readingPage, store.mode, totalPages, nextChapter, queryClient, imageLoadingMode, currentChapterId]);
 
   useEffect(() => () => releaseCommentAnchor.current?.(), [currentChapterId, store.mode]);
