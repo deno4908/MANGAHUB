@@ -1060,11 +1060,11 @@ const ChapterReader = ({ library }: { library?: LibraryReaderData } = {}) => {
               <ChevronLeft className="w-5 h-5" />
             </button>
             <AnimatePresence mode="wait">
-              <motion.div key={store.currentPage} initial={{ opacity: 0, x: store.pageDirection === 'rtl' ? -20 : 20 }}
+              <motion.div key={readingPage} initial={{ opacity: 0, x: store.pageDirection === 'rtl' ? -20 : 20 }}
                 animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0 }} transition={{ duration: 0.15 }}
                 className={`w-full mx-auto ${store.imageFit === 'width' ? 'max-w-4xl' : ''} ${store.imageFit === 'original' ? '[&_img]:max-h-[90vh]' : ''}`}>
-                <ReaderImage src={pages[store.currentPage] || ''} fallbackSrc={pageFallbacks[store.currentPage]}
-                  alt={`Trang ${store.currentPage + 1}`} index={store.currentPage} imageFit={store.imageFit} pageGap={0} priority />
+                <ReaderImage key={currentChapterId} src={pages[readingPage] || ''} fallbackSrc={pageFallbacks[readingPage]}
+                  alt={`Trang ${readingPage + 1}`} index={readingPage} imageFit={store.imageFit} pageGap={0} priority />
               </motion.div>
             </AnimatePresence>
             <button onClick={e => { e.stopPropagation(); const dir = store.pageDirection === 'rtl' ? -1 : 1; store.setCurrentPage(Math.min(totalPages - 1, store.currentPage + dir)); }}

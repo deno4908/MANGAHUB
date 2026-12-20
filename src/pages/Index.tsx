@@ -1,6 +1,6 @@
 import { useMixedBrowsePrefetch } from '@/hooks/useMixedBrowsePrefetch';
 import { mixedFilters } from '@/lib/mixedBrowse';
-import { useMemo, useEffect, useState, useCallback } from 'react';
+import { memo, useMemo, useEffect, useState, useCallback } from 'react';
 import { motion } from 'framer-motion';
 import { Link } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -9,9 +9,9 @@ import { useHomepageCombined } from '@/hooks/useApi';
 import { useSettingsStore } from '@/store/settingsStore';
 import { useLibraryOwner, useLibraryPreview } from '@/hooks/usePrivateLibrary';
 import { useUserStore } from '@/store/userStore';
-import MangaGrid from '@/components/manga/MangaGrid';
-import HeroSlider from '@/components/manga/HeroSlider';
-import GenreCloud from '@/components/manga/GenreCloud';
+import MangaGridView from '@/components/manga/MangaGrid';
+import HeroSliderView from '@/components/manga/HeroSlider';
+import GenreCloudView from '@/components/manga/GenreCloud';
 import { AlertTriangle, ArrowRight, Bell, CalendarDays, Wrench, X } from 'lucide-react';
 import { announcementApi, mangaApi, ratingApi, subscribeHomepageRefresh } from '@/lib/api';
 import {
@@ -26,6 +26,14 @@ import { normalizeMangaDexId } from '@/lib/mangaLinks';
 import { resolveSavedMangaCover } from '@/lib/savedManga';
 import { applyBatchRatingsPayload } from '@/lib/mangaRatings';
 import type { Manga } from '@/types/manga';
+
+// The homepage receives independent catalog, rating, account and announcement
+// updates. Keep unchanged sections mounted without reprocessing their cards.
+const MangaGrid = memo(MangaGridView);
+const HeroSlider = memo(HeroSliderView);
+const GenreCloud = memo(GenreCloudView);
+const EMPTY_ITEMS: Manga[] = [];
+const EMPTY_MAP = {};
 
 const SkeletonGrid = ({ count = 6 }: { count?: number }) => (
   <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3 md:gap-4">
@@ -1042,9 +1050,9 @@ const Index = () => {
     });
   }, [refetchHomepageCombined]);
 
-  const featured = data?.featured?.items || [];
-  const latest = data?.latest?.items || [];
-  const ongoing = data?.ongoing?.items || [];
+  const featured = data?.featured?.items || EMPTY_ITEMS;
+  const latest = data?.latest?.items || EMPTY_ITEMS;
+  const ongoing = data?.ongoing?.items || EMPTY_ITEMS;
   const [homeDeferredWorkReady, setHomeDeferredWorkReady] = useState(false);
   const isHomePrimaryReady = Boolean(data);
   useEffect(() => {
@@ -1066,7 +1074,7 @@ const Index = () => {
 
   const canRunHomeDeferredQueries = isHomePrimaryReady && homeDeferredWorkReady;
 
-  const mangaDexItems = isMangaDexUnavailable ? [] : (homeBannerData?.items || []);
+  const mangaDexItems = isMangaDexUnavailable ? EMPTY_ITEMS : (homeBannerData?.items || EMPTY_ITEMS);
 
   const visibleMangaDexItems = useMemo(
     () => (showMatureContent ? mangaDexItems : mangaDexItems.filter((m) => !isMatureManga(m))),
@@ -1088,29 +1096,26 @@ const Index = () => {
     [featured, showMatureContent, isHomeSourceAvailable],
   );
 
-  const homeBannerItemsCandidate = useMemo(
+  const homeBannerItems = useMemo(
     () => {
-      const items = isMangaDexUnavailable ? [] : (homeBannerData?.items || []);
-      const visible = showMatureContent ? items : items.filter((m) => !isMatureManga(m));
-      return visible.filter((m) => {
+      return visibleMangaDexItems.filter((m) => {
         const title = String(m.title || '').trim();
         const cover = String(m.cover || '').trim();
         return title && cover && !cover.includes('no-cover');
       });
     },
-    [homeBannerData?.items, showMatureContent, isMangaDexUnavailable],
+    [visibleMangaDexItems],
   );
-  const homeBannerItems = homeBannerItemsCandidate;
 
   const latestMerged = useMemo(() => {
-    const merged = [...visibleLatest, ...visibleMangaDexItems, ...homeBannerItems];
+    const merged = [...visibleLatest, ...visibleMangaDexItems];
     const seen = new Set<string>();
     return merged.filter((m) => {
       if (seen.has(m.id)) return false;
       seen.add(m.id);
       return true;
     }).sort((a, b) => chapterRecencyTime(b) - chapterRecencyTime(a));
-  }, [visibleLatest, visibleMangaDexItems, homeBannerItems]);
+  }, [visibleLatest, visibleMangaDexItems]);
 
   const ongoingMerged = useMemo(() => {
     const merged = [...visibleOngoing, ...visibleMangaDexItems];
@@ -1356,7 +1361,7 @@ const Index = () => {
     return missing;
   }, [guestTopRatedRows, topRatedKnownLookup]);
 
-  const { data: guestTopRatedResolvedMap = {} } = useQuery({
+  const { data: guestTopRatedResolvedMap = EMPTY_MAP } = useQuery({
     queryKey: ['rating', 'top', 'guest', 'card-metadata-v2', guestTopRatedMissingSlugs],
     queryFn: ({ queryKey }) => loadHomeCardMetadata(guestTopRatedMissingSlugs, queryClient,
       ready => queryClient.setQueryData(queryKey, ready)),
@@ -1446,7 +1451,7 @@ const Index = () => {
     [homeBatchRatingData],
   );
 
-  const getTrustedAggregateFor = (manga: Manga) => {
+  const getTrustedAggregateFor = useCallback((manga: Manga) => {
     const rawId = String(manga.id || '').trim();
     const normId = rawId.toLowerCase();
     const aggregate =
@@ -1466,7 +1471,7 @@ const Index = () => {
       count: hasAggregate ? count : 0,
       hasAggregate,
     };
-  };
+  }, [homeAggregateRatingMap]);
 
   const latestHomeDisplay = useMemo(() => {
     // The preview also contains discovery widgets. Only releases belong in this feed.
@@ -1477,6 +1482,10 @@ const Index = () => {
       .sort(compareHomeUpdates);
     return dedupeById(recent).slice(0, 10);
   }, [data?.latestFeed, applyBatchRatings, showMatureContent, libraryUpdates]);
+
+  const [latestLeft, latestRight, recentlyAdded] = useMemo(() => [
+    latestHomeDisplay.slice(0, 5), latestHomeDisplay.slice(5, 10), latestHomeDisplay.slice(0, 6),
+  ], [latestHomeDisplay]);
 
   const bannerSlides = useMemo(() => {
     const eligible = (m: Manga) => showMatureContent || !isEcchiManga(m);
@@ -1633,7 +1642,7 @@ const Index = () => {
     return Array.from(ids);
   }, [popularRatedVisible]);
 
-  const { data: popularMangaDexChapterMap = {} } = useQuery({
+  const { data: popularMangaDexChapterMap = EMPTY_MAP } = useQuery({
     queryKey: ['manga', 'index', 'popular-mangadex-latest-chapter-v2', popularMangaDexIds],
     queryFn: () => fetchMangaDexLatestChapterMetaMap(popularMangaDexIds, 3),
     enabled: canRunHomeDeferredQueries && popularMangaDexIds.length > 0,
@@ -1648,49 +1657,33 @@ const Index = () => {
     [popularRatedVisible, popularMangaDexChapterMap],
   );
 
-  const topRatedBase = canUseUserRatings
-    ? dedupeById([...ongoingMergedRated, ...latestMergedRated, ...myRatedOverlayRated])
-    : dedupeById([...ongoingMergedRated, ...latestMergedRated]);
-  const topRatedCandidates = topRatedBase
-    .sort((a, b) => {
-      const aMyRating = Number(a.myRating || 0);
-      const bMyRating = Number(b.myRating || 0);
-      const aAggregate = getTrustedAggregateFor(a);
-      const bAggregate = getTrustedAggregateFor(b);
-      const aScore = aMyRating > 0 ? aMyRating : aAggregate.average;
-      const bScore = bMyRating > 0 ? bMyRating : bAggregate.average;
-
-      const ratingDiff = bScore - aScore;
-      if (ratingDiff !== 0) return ratingDiff;
-
-      const countDiff = bAggregate.count - aAggregate.count;
-      if (countDiff !== 0) return countDiff;
-
-      return (b.views || 0) - (a.views || 0);
+  const topRated = useMemo(() => {
+    const items = dedupeById([...ongoingMergedRated, ...latestMergedRated,
+      ...(canUseUserRatings ? myRatedOverlayRated : EMPTY_ITEMS)]);
+    // Look up each aggregate once, and sort only cards which can be shown.
+    const scored = items.flatMap(item => {
+      const { average, count, hasAggregate } = getTrustedAggregateFor(item);
+      const personal = Number(item.myRating || 0);
+      if (!hasAggregate && !(canUseUserRatings && personal > 0)) return [];
+      return [{ item, score: personal > 0 ? personal : average, count }];
     });
-  const topRatedWithScores = topRatedCandidates.filter(
-    (m) => {
-      const aggregate = getTrustedAggregateFor(m);
-      const myRating = Number(m.myRating || 0);
-      return aggregate.hasAggregate || (canUseUserRatings && myRating > 0);
-    },
-  );
-  const topRated = dedupeById([...guestTopRatedVisible, ...topRatedWithScores]);
-  const topRatedVisible = topRated.slice(0, 6);
+    scored.sort((a, b) => b.score - a.score || b.count - a.count || (b.item.views || 0) - (a.item.views || 0));
+    return dedupeById([...guestTopRatedVisible, ...scored.map(row => row.item)]);
+  }, [ongoingMergedRated, latestMergedRated, myRatedOverlayRated, canUseUserRatings, getTrustedAggregateFor, guestTopRatedVisible]);
 
   const topRatedMangaDexIds = useMemo(() => {
     const ids = new Set<string>();
 
-    for (const item of topRatedVisible) {
+    for (const item of topRated.slice(0, 6)) {
       const detailId = toMangaDexDetailId(String(item.id || ''));
       if (!detailId) continue;
       ids.add(detailId);
     }
 
     return Array.from(ids);
-  }, [topRatedVisible]);
+  }, [topRated]);
 
-  const { data: topRatedMangaDexChapterMap = {} } = useQuery({
+  const { data: topRatedMangaDexChapterMap = EMPTY_MAP } = useQuery({
     queryKey: ['manga', 'index', 'top-rated-mangadex-latest-chapter-v4', topRatedMangaDexIds],
     queryFn: () => fetchMangaDexLatestChapterMetaMap(topRatedMangaDexIds, 3),
     enabled: canRunHomeDeferredQueries && topRatedMangaDexIds.length > 0,
@@ -1747,8 +1740,8 @@ const Index = () => {
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-x-4">
-              <MangaGrid manga={latestHomeDisplay.slice(0, 5)} variant="horizontal" animateEntrance={false} />
-              <MangaGrid manga={latestHomeDisplay.slice(5, 10)} variant="horizontal" animateEntrance={false} />
+              <MangaGrid manga={latestLeft} variant="horizontal" animateEntrance={false} />
+              <MangaGrid manga={latestRight} variant="horizontal" animateEntrance={false} />
             </div>
           )}
         </Section>
@@ -1771,7 +1764,7 @@ const Index = () => {
         </Section>
 
         <Section title="Mới thêm gần đây" link="/manga">
-          {isHomeSynchronizedLoading ? <SkeletonGrid /> : <MangaGrid manga={latestHomeDisplay.slice(0, 6)} lazyBatch={false} animateEntrance={false} deferCovers />}
+          {isHomeSynchronizedLoading ? <SkeletonGrid /> : <MangaGrid manga={recentlyAdded} lazyBatch={false} animateEntrance={false} deferCovers />}
         </Section>
 
         <section>

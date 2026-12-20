@@ -7,7 +7,7 @@ const paths = new Set([
 ]);
 const standby = 'https://standby.mangahub.art';
 const api = import.meta.env.VITE_API_URL || 'http://localhost:8000';
-const previews = new Map<string, { src: string; expires: number; filenameKey?: string }>();
+const previews = new Map<string, { src: string; expires: number; filenameKey?: string; missUntil?: number }>();
 let epoch = 0;
 
 export function clearCardPreviews() {
@@ -22,7 +22,7 @@ export function previewRequest(url: string, options: RequestInit) {
       (options.method || 'GET') !== 'GET' || document.hidden ||
       (!url.startsWith(api + '/') && !url.startsWith(standby + '/'))) return;
   const path = new URL(url).pathname;
-  if (!paths.has(path)) return;
+  if (!paths.has(path) && !/^\/api\/manga\/(?:mangadex\/)?detail\/(?!dcn--)[a-zA-Z0-9._-]{1,240}$/.test(path)) return;
   const network = (navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
   if (network?.saveData || network?.effectiveType?.includes('2g')) return;
   const headers = new Headers(options.headers);
@@ -37,15 +37,23 @@ export function previewRequest(url: string, options: RequestInit) {
       // Never retain image bytes in the query data, persisted state or logs.
       delete payload._mh_previews;
       if (version !== epoch || options.signal?.aborted || !cards || typeof cards !== 'object') return;
-      const expires = Date.now() + 120_000;
+      const now = Date.now();
+      const expires = now + 120_000;
       for (const [wireKey, value] of Object.entries(cards).slice(0, 24)) {
         if (wireKey.length > 240 || typeof value !== 'string' || value.length > 6144 ||
             (value && !/^UklGR[A-Za-z0-9+/]+=*$/.test(value))) continue;
         const filenameKey = wireKey.startsWith('d:') && value ? mangaDexCardKey(wireKey.slice(2)) : undefined;
-        const key = filenameKey ? wireKey.split('/')[0] : wireKey;
+        // p: is an exact, local preview made from larger artwork. The small
+        // file is absent, so don't ask the batch endpoint for it as well.
+        const previewOnly = wireKey.startsWith('p:');
+        const key = previewOnly ? wireKey.slice(2) : filenameKey ? wireKey.split('/')[0] : wireKey;
         previews.delete(key);
-        previews.set(key, value ? { src: 'data:image/webp;base64,' + value, expires, filenameKey }
-          : { src: '', expires: Date.now() + 15_000 });
+        previews.set(key, {
+          src: value ? 'data:image/webp;base64,' + value : '',
+          expires: value ? expires : now + 15_000,
+          filenameKey,
+          missUntil: previewOnly || !value ? now + 15_000 : undefined,
+        });
       }
       while (previews.size > 96) previews.delete(previews.keys().next().value!);
     },
@@ -63,7 +71,7 @@ export function savedCardKey(url: URL) {
 
 export function knownCardMiss(key: string) {
   const hint = previews.get(key);
-  return hint?.src === '' && hint.expires > Date.now();
+  return !!hint?.missUntil && hint.missUntil > Date.now();
 }
 
 export function cardPreview(value: string) {

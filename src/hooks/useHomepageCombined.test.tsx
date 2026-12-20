@@ -2,7 +2,7 @@ import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { mangaApi } from '@/lib/api';
-import { useHomepageCombined } from './useApi';
+import { prepareCatalogRoute, useHomepageCombined, useMangaDetail } from './useApi';
 import { setSiteAccessRestricted } from '@/lib/siteAccessState';
 import * as covers from '@/lib/coverCache';
 
@@ -31,6 +31,39 @@ afterEach(() => { cleanup(); client.clear(); setSiteAccessRestricted(false); vi.
 const wrapper = ({ children }: { children: React.ReactNode }) =>
   <QueryClientProvider client={client}>{children}</QueryClientProvider>;
 
+it('joins the authorized Home requests started while the page code is loading', async () => {
+  const pending = deferred();
+  vi.mocked(mangaApi.getMangaDexHomeBanner).mockReturnValue(pending.promise);
+  prepareCatalogRoute(client, '/', true);
+  expect(mangaApi.getHomepage).toHaveBeenCalledOnce();
+  expect(mangaApi.getMangaDexHomeBanner).toHaveBeenCalledWith(expect.objectContaining({ showMature: true }));
+  const { result } = renderHook(() => useHomepageCombined(120, true), { wrapper });
+  expect(result.current.data).toBeUndefined();
+  await act(async () => pending.resolve(page('MangaDex', 'mangadex')));
+  await waitFor(() => expect(result.current.data?.latestFeed).toHaveLength(2));
+  expect(mangaApi.getHomepage).toHaveBeenCalledOnce();
+  expect(mangaApi.getMangaDexHomeBanner).toHaveBeenCalledOnce();
+  expect(mangaApi.getFeatured).toHaveBeenCalledOnce();
+});
+
+it('shares the normal detail keys and leaves unrelated or private routes alone', async () => {
+  const qq = vi.spyOn(mangaApi, 'getDetail').mockResolvedValue({ data: { item: page('QQ').data.items[0] } });
+  const md = vi.spyOn(mangaApi, 'getMangaDexDetail').mockResolvedValue({ manga: { title: 'MD' } });
+  for (const path of ['/manga/dcn--private', '/chapter/dcn--private', '/chapter/no-id', '/manga/', '/login']) {
+    prepareCatalogRoute(client, path, true);
+  }
+  expect(client.getQueryCache().getAll()).toHaveLength(0);
+  for (const id of [mdxId, 'book-123']) {
+    prepareCatalogRoute(client, '/manga/' + id, false);
+    const { result } = renderHook(() => useMangaDetail(id, {
+      maxMangaDexChapters: id === mdxId ? 100 : 'all',
+    }), { wrapper });
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+  }
+  expect(qq).toHaveBeenCalledOnce();
+  expect(md).toHaveBeenCalledOnce();
+});
+
 it('starts fast-source covers before the slower catalog settles without publishing a partial feed', async () => {
   vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
   const pending = deferred();
@@ -41,7 +74,7 @@ it('starts fast-source covers before the slower catalog settles without publishi
   const { result } = renderHook(() => useHomepageCombined(), { wrapper });
   await waitFor(() => expect(covers.warmCovers).toHaveBeenCalledWith([
     expect.stringContaining('/api/manga/truyenqq/cover/book-123'),
-  ], 'near'));
+  ], 'visible'));
   expect(result.current.data).toBeUndefined();
   await act(async () => pending.resolve(page('MDX ready', 'mangadex')));
   await waitFor(() => expect(result.current.data?.latestFeed).toHaveLength(2));
@@ -458,7 +491,7 @@ it('warms the small cards and correctly sized banner before the other source res
   const { result } = renderHook(() => useHomepageCombined(), { wrapper });
   await waitFor(() => expect(covers.warmCovers).toHaveBeenCalledWith([
     expect.stringContaining(encodeURIComponent(original + '.512.jpg')),
-  ], 'near'));
+  ], 'visible'));
   expect(covers.warmCovers).toHaveBeenCalledWith([
     expect.stringContaining(encodeURIComponent(original + '.256.jpg')),
   ]);

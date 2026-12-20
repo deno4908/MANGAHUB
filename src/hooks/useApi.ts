@@ -1,7 +1,7 @@
 /**
  * React Query hooks for all API endpoints.
  */
-import { queryOptions, useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { queryOptions, useQuery, useMutation, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useMemo } from 'react';
 import { searchPageOptions } from '@/lib/searchQuery';
 import { catalogRetryDelay } from '@/lib/retryAfter';
@@ -27,10 +27,11 @@ import {
   adaptCategories,
   thumbUrl,
 } from "@/lib/adapters";
-import { MANGADEX_ID_RE, normalizeMangaDexId } from "@/lib/mangaLinks";
-import { chapterQueryOptions } from "@/lib/chapterQuery";
+import { MANGADEX_ID_RE, normalizeMangaDexId, resolveMangaRoute } from "@/lib/mangaLinks";
+import { chapterQueryOptions, prepareReader } from "@/lib/chapterQuery";
 import { invalidateMangaRealtimeQueries } from "@/lib/querySync";
-import { mangaDetailQueryKey } from "@/lib/mangaDetailQuery";
+import { mangaDetailQueryKey, MANGADEX_FAST_CHAPTER_LIMIT } from "@/lib/mangaDetailQuery";
+import { parseQQChapter } from "@/lib/readerMetadata";
 import type { Manga } from "@/types/manga";
 import { isMatureManga } from "@/lib/contentFilter";
 import { MANGADEX_TAGS } from "@/lib/mangaDexTags";
@@ -208,16 +209,15 @@ function warmHomepageCovers(items: Manga[], signal: AbortSignal, showMature: boo
        ...visible.slice(0, 3).map(item => item.source !== 'uploaded' ? resolveCardCover(item).primary : item.cover)];
   const unique = [...new Set(urls)];
   if (!unique.length) return;
-  const releaseFirst = warmCovers(unique.slice(0, 1), 'near');
+  // A fetch already sent at low priority cannot be promoted when the hero
+  // mounts. Give only the leading artwork of each feed the foreground slot.
+  const releaseFirst = warmCovers(unique.slice(0, 1), 'visible');
   const releaseRest = unique.length > 1 ? warmCovers(unique.slice(1)) : undefined;
   signal.addEventListener('abort', () => { releaseFirst(); releaseRest?.(); }, { once: true });
 }
 
-/** Publish one initial snapshot; recover missing sources without blocking it. */
-export function useHomepageCombined(maxChapters = 120, showMature = false) {
-  const client = useQueryClient();
-  const queryKey = ["manga", "homepage", "complete-latest-v3", maxChapters, showMature];
-  const featuredQuery = useQuery({
+function featuredOptions(showMature: boolean) {
+  return queryOptions({
     queryKey: ["manga", "featured", 12],
     queryFn: async ({ signal }) => {
       const featured = adaptListData(await mangaApi.getFeatured(12));
@@ -229,7 +229,11 @@ export function useHomepageCombined(maxChapters = 120, showMature = false) {
     retry: 1,
     refetchOnWindowFocus: false,
   });
-  const homeQuery = useQuery({
+}
+
+function homepageOptions(client: QueryClient, maxChapters: number, showMature: boolean) {
+  const queryKey = ["manga", "homepage", "complete-latest-v3", maxChapters, showMature];
+  return queryOptions<HomepageSnapshot>({
     queryKey,
     queryFn: async ({ signal }) => {
       const previous = client.getQueryData<HomepageSnapshot>(queryKey);
@@ -325,6 +329,13 @@ export function useHomepageCombined(maxChapters = 120, showMature = false) {
     },
     refetchIntervalInBackground: false,
   });
+}
+
+/** Publish one initial snapshot; recover missing sources without blocking it. */
+export function useHomepageCombined(maxChapters = 120, showMature = false) {
+  const client = useQueryClient();
+  const featuredQuery = useQuery(featuredOptions(showMature));
+  const homeQuery = useQuery(homepageOptions(client, maxChapters, showMature));
   const data = useMemo(() => homeQuery.data ? { ...homeQuery.data, featured: featuredQuery.data } : undefined,
     [homeQuery.data, featuredQuery.data]);
   return { ...homeQuery, data };
@@ -529,6 +540,31 @@ export function mangaDetailOptions(
 
 export function useMangaDetail(slug: string | undefined, options: UseMangaDetailOptions = {}) {
   return useQuery(mangaDetailOptions(slug, options));
+}
+
+// On a cold navigation the shell can start the selected screen's normal
+// requests while React is still waiting for the rest of its page code.
+// Never predict another route, inspect a private book, or retry on unmount.
+export function prepareCatalogRoute(client: QueryClient, path: string, showMature: boolean) {
+  if (path === '/') {
+    void client.prefetchQuery(homepageOptions(client, 120, showMature));
+    void client.prefetchQuery(featuredOptions(showMature));
+    return;
+  }
+  const match = /^\/(manga|chapter)\/([a-zA-Z0-9._-]+)\/?$/.exec(path);
+  if (!match || match[2].startsWith('dcn--')) return;
+  const [, route, id] = match;
+  if (route === 'chapter') {
+    const token = normalizeMangaDexId(id) || (parseQQChapter(id) && id);
+    if (token && !client.getQueryState(chapterQueryOptions(token).queryKey)) void prepareReader(client, token);
+    return;
+  }
+  const { identifier, source } = resolveMangaRoute(undefined, id);
+  if (!identifier) return;
+  const options = mangaDetailOptions(identifier, {
+    maxMangaDexChapters: source === 'mangadex' ? MANGADEX_FAST_CHAPTER_LIMIT : 'all',
+  });
+  if (!client.getQueryState(options.queryKey)) void client.prefetchQuery({ ...options, retry: false });
 }
 
 export function useChapter(chapterId: string | undefined) {

@@ -1,10 +1,11 @@
 import { useState, useRef, useEffect, useLayoutEffect, useCallback, useContext, memo } from 'react';
 import { ImageFailureContext } from './ImageFailureContext';
-import { acquireCover, cachedCover, canCacheCover, invalidateCover, pendingCover } from '@/lib/coverCache';
+import { acquireCover, cachedCover, cachedThumbnail, canCacheCover, invalidateCover, pendingCover, retainCachedCover } from '@/lib/coverCache';
 import { imageLookahead } from '@/lib/readerViewport';
 import { nativeCoverState } from '@/lib/nativeCoverWarmup';
 import { cardPreview } from '@/lib/cardPreviews';
 import { recordImageDemand, recordImagePaint } from '@/lib/imageTiming';
+import { watchImageReady } from '@/lib/imageReady';
 import { motion } from 'framer-motion';
 import { ImageOff, RefreshCw } from 'lucide-react';
 import { useThemeStore } from '@/store/themeStore';
@@ -115,7 +116,10 @@ const OptimizedImage = memo(({
   const [recoverAttempts, setRecoverAttempts] = useState(0);
   const [coverResource, setCoverResource] = useState<{ source: string; attempt: number; url: string }>();
   const [visible, setVisible] = useState(priority || alreadyCached);
-  const preview = cacheCover && !error && !alreadyCached && cardPreview(normalizedSrc);
+  const thumbnail = priority && cacheCover && !loaded && !error && !warmPrimary ? cachedThumbnail(normalizedSrc) : undefined;
+  const previewKey = thumbnail?.key;
+  useLayoutEffect(() => previewKey ? retainCachedCover(previewKey) : undefined, [previewKey]);
+  const preview = thumbnail?.src || (cacheCover && !error && !alreadyCached && cardPreview(normalizedSrc));
   const [retryAfterAt, setRetryAfterAt] = useState(0);
   const [recoveryWake, setRecoveryWake] = useState(0);
 
@@ -458,18 +462,17 @@ const OptimizedImage = memo(({
   // enters the existing bounded recovery. Queued/network downloads have their
   // own deadline and must never be cancelled by this timer.
   useEffect(() => {
-    if (!useCoverCache || !imgSrc || loaded || error || document.hidden) return;
-    const check = () => {
-      const image = imageRef.current;
-      if (image?.complete && image.naturalWidth > 0) { handleLoad(); return true; }
-      return false;
-    };
-    if (check()) return;
+    const image = imageRef.current;
+    if (!image || !imgSrc || loaded || error || document.hidden || !inView) return;
+    const stop = watchImageReady(image, () => { if (!loadedRef.current) handleLoad(); });
+    if (!useCoverCache || loadedRef.current) return stop;
     const timer = window.setTimeout(() => {
-      if (!document.hidden && !check()) coverErrorRef.current();
+      if (document.hidden || loadedRef.current || imageRef.current !== image) return;
+      if (image.complete && image.naturalWidth > 0) handleLoad();
+      else coverErrorRef.current();
     }, 10_000);
-    return () => window.clearTimeout(timer);
-  }, [useCoverCache, imgSrc, loaded, error, handleLoad, recoveryWake]);
+    return () => { stop?.(); window.clearTimeout(timer); };
+  }, [useCoverCache, inView, imgSrc, loaded, error, handleLoad, recoveryWake]);
 
   return (
     <div

@@ -603,7 +603,7 @@ function MangaRoute({ chapter = false }: { chapter?: boolean }) {
 // Only mount inside the successful access and maintenance gates. On a cold
 // route, start its data alongside the chunk instead of waiting for Suspense.
 function RouteLoading() {
-  const { pathname, search } = useLocation();
+  const { pathname, search, state } = useLocation();
   const viewer = useUserStore(state => state.hasCheckedSession && state.isLoggedIn &&
     !state.isRestoringSession && state.user);
   const mature = useSettingsStore(state => state.settings.privacy.showMatureContent);
@@ -621,8 +621,18 @@ function RouteLoading() {
       const page = Math.max(1, Math.floor(Number(params.get('page')) || 1));
       void queryClient.prefetchQuery(mixedBrowseOptions(queryClient, mixedFilters(params), mature, page,
         owner, !!owner && source === 'damconuong'));
+    } else if (pathname === '/' || pathname.startsWith('/chapter/') ||
+        (pathname.startsWith('/manga/') && !state?.previewManga)) {
+      // A card with a preview may use a resolved QQ slug instead of the
+      // URL's legacy ID. Its own intent handler already prepares that key.
+      if (/^\/(manga|chapter)\/dcn--/.test(pathname)) return;
+      let current = true;
+      void import('./hooks/useApi').then(({ prepareCatalogRoute }) => {
+        if (current) prepareCatalogRoute(queryClient, pathname, mature);
+      }).catch(() => { /* The actual page still owns loading and errors. */ });
+      return () => { current = false; };
     }
-  }, [pathname, search, viewer, mature]);
+  }, [pathname, search, state, viewer, mature]);
   return <PageLoader />;
 }
 

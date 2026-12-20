@@ -39,6 +39,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 const deny = {
+  standbyTicket: false,
   enabled: true,
   allowed: false,
   authenticated: false,

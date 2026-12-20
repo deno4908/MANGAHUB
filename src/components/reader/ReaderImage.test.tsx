@@ -63,6 +63,33 @@ it('renders a preloaded page synchronously and does not issue a second image req
   expect(fetchPage).toHaveBeenCalledTimes(1);
 });
 
+it('uses an already recovered MangaDex page even when a new CDN host is healthy', async () => {
+  vi.stubGlobal('IntersectionObserver', class { observe() {} unobserve() {} disconnect() {} });
+  vi.stubGlobal('URL', class extends URL {
+    static createObjectURL = vi.fn(() => 'blob:recovered-first');
+    static revokeObjectURL = vi.fn();
+  });
+  const cdn = `https://cdn-one.mangadex.network/data-saver/${'a'.repeat(32)}/1-${'b'.repeat(64)}.jpg`;
+  const proxy = (import.meta.env.VITE_API_URL || 'http://localhost:8000') + '/api/images/img?url=' + encodeURIComponent(cdn);
+  const fetchPage = vi.spyOn(transport, 'fetchImageResponse').mockResolvedValue(
+    new Response('image', { headers: { 'Content-Type': 'image/jpeg' } }));
+  const page = acquireReaderImage(proxy, 'near');
+  await page.promise;
+  page.release();
+  const next = cdn.replace('cdn-one', 'cdn-two');
+  const reader = (src: string) => <ReaderImage src={src} index={0} imageFit="width" pageGap={0} alt="Page" priority />;
+  const view = render(reader(next));
+  expect(screen.getByAltText('Page')).toHaveAttribute('src', 'blob:recovered-first');
+  const original = next.replace('data-saver', 'data');
+  view.rerender(reader(original));
+  expect(screen.getByAltText('Page')).toHaveAttribute('src', original);
+  view.unmount();
+  clearCoverCache();
+  render(reader(next));
+  expect(screen.getByAltText('Page')).toHaveAttribute('src', next);
+  expect(fetchPage).toHaveBeenCalledOnce();
+});
+
 it('uses the proxy for subsequent MangaDex pages after the same CDN host fails', async () => {
   vi.useFakeTimers();
   vi.stubGlobal('IntersectionObserver', class { observe() {} unobserve() {} disconnect() {} });
@@ -465,9 +492,60 @@ it('reveals already decoded pixels after a missed load event without downloading
   await act(async()=>{});
   const image=screen.getByRole('img');
   Object.defineProperties(image,{complete:{value:true},naturalWidth:{value:600},naturalHeight:{value:900}});
-  await act(async()=>{await vi.advanceTimersByTimeAsync(10000);});
+  await act(async()=>{await vi.advanceTimersByTimeAsync(250);});
   expect(image).not.toHaveClass('invisible');
   expect(request).toHaveBeenCalledTimes(1);
+});
+
+it('reveals slow first pages on a WebView missing both decode and load events', async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal('IntersectionObserver', class { observe() {} unobserve() {} disconnect() {} });
+  const request = vi.spyOn(transport, 'fetchImageResponse');
+  const src = 'https://late.mangadex.network/data-saver/late-hash/1.jpg';
+  render(<ReaderImage src={src} index={0} alt="Late first" imageFit="width" pageGap={0} priority />);
+  await act(async () => { await vi.advanceTimersByTimeAsync(1_300); });
+  const img = screen.getByAltText('Late first');
+  expect(img).toHaveClass('invisible');
+  Object.defineProperties(img, { complete:{ value:true }, naturalWidth:{ value:480 }, naturalHeight:{ value:720 } });
+  await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+  expect(img).not.toHaveClass('invisible');
+  await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
+  expect(screen.getByAltText('Late first')).toBe(img);
+  expect(request).not.toHaveBeenCalled();
+});
+
+it('reveals the native first MangaDex page on decode and ignores the previous chapter finishing late', async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal('IntersectionObserver', class { observe() {} unobserve() {} disconnect() {} });
+  const decode = new Map<HTMLImageElement, () => void>();
+  const old = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'decode');
+  Object.defineProperty(HTMLImageElement.prototype, 'decode', {
+    configurable: true, value(this: HTMLImageElement) {
+      return new Promise<void>(resolve => decode.set(this, resolve));
+    },
+  });
+  const request = vi.spyOn(transport, 'fetchImageResponse');
+  const page = (hash: string) => <ReaderImage src={`https://fresh.mangadex.network/data-saver/${hash}/1.jpg`}
+    index={0} alt="First" imageFit="width" pageGap={0} priority />;
+  try {
+    const view = render(page('old'));
+    const first = screen.getByRole('img') as HTMLImageElement;
+    view.rerender(page('new'));
+    const current = screen.getByRole('img') as HTMLImageElement;
+    for (const element of [first, current]) {
+      Object.defineProperties(element, {complete: {value: true}, naturalWidth: {value: 640}, naturalHeight: {value: 960}});
+    }
+    await act(async () => decode.get(first)!());
+    expect(current).toHaveClass('invisible');
+    await act(async () => decode.get(current)!());
+    expect(current).not.toHaveClass('invisible');
+    await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
+    expect(screen.getByRole('img')).toBe(current);
+    expect(request).not.toHaveBeenCalled();
+  } finally {
+    if (old) Object.defineProperty(HTMLImageElement.prototype, 'decode', old);
+    else Reflect.deleteProperty(HTMLImageElement.prototype, 'decode');
+  }
 });
 
 it('resumes a paused failed page as soon as it reenters the near-view area, before it is visible', async () => {

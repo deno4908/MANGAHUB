@@ -53,6 +53,27 @@ it('skips a known cold cache lookup briefly and discards late previews after log
   expect(cardPreview(mdURL)).toBeUndefined();
 });
 
+it('negotiates only regular details and displays larger artwork without claiming a card batch hit', () => {
+  vi.useFakeTimers();
+  for (const path of ['detail/comic-5', 'mangadex/detail/' + id + '?max_chapters=100']) {
+    const request = previewRequest(origin + '/api/manga/' + path, {})!;
+    const result = { _mh_previews: { 'p:q:comic-5': webp, ['p:m:' + md]: webp, ['p:d:' + id]: webp } };
+    request.take(result);
+    expect(result).toEqual({});
+    expect(cardPreview(qq)).toContain(webp);
+    expect(cardPreview(mdURL.replace('256.jpg', '512.jpg'))).toContain(webp);
+    expect(knownCardMiss('q:comic-5')).toBe(true);
+    expect(knownCardMiss('m:' + md)).toBe(true);
+    expect(savedCardKey(new URL(origin + '/api/manga/mangadex-cover/' + id + '?size=256'))).toBeUndefined();
+    vi.advanceTimersByTime(15_001);
+    expect(knownCardMiss('q:comic-5')).toBe(false);
+    expect(cardPreview(qq)).toContain(webp);
+  }
+  for (const path of ['detail/dcn--comic-5', 'detail/comic-5/hidden', 'chapter/qq--demo-123--1']) {
+    expect(previewRequest(origin + '/api/manga/' + path, {})).toBeUndefined();
+  }
+});
+
 it('batches only the validated saved 256px file and clears the filename with its preview', () => {
   vi.useFakeTimers();
   const take = previewRequest(url, {})!.take;

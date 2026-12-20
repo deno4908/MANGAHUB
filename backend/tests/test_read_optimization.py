@@ -184,6 +184,47 @@ def test_qq_detail_fetches_independent_metadata_together_without_losing_fields(m
     assert ch["local_published_at"] == result["local_last_published_at"] == "2026-10-02T00:00:00Z"
 
 
+def test_repeat_qq_detail_reuses_only_verified_dates_and_rechecks_new_chapters(monkeypatch):
+    slug = 'reader-book-1234'
+    ids = [f'qq--{slug}--{n}' for n in (1, 2)]
+    db = object()
+    reads = AsyncMock(side_effect=[{ids[0]: 'first'}, None, {ids[0]: 'first', ids[1]: 'second'}])
+    access = AsyncMock(return_value={})
+    monkeypatch.setattr(manga, '_get_hidden_slugs', access)
+    monkeypatch.setattr(manga, '_detail_upload', AsyncMock(return_value=None))
+    monkeypatch.setattr(manga, '_detail_stat', AsyncMock(return_value=None))
+    monkeypatch.setattr(manga, '_read_first_seen', reads)
+    monkeypatch.setattr(manga, 'get_supabase', Mock(side_effect=AssertionError('unverified write')))
+    monkeypatch.setattr(manga, '_first_seen_dates', manga.OrderedDict())
+    count = 1
+
+    async def source(*args):
+        item = {'chapters': [{'server_data': [
+            {'chapter_api_data': '/api/manga/chapter/' + cid} for cid in ids[:count]
+        ]}]}
+        return item, item
+
+    monkeypatch.setattr(manga, '_qq_detail_with_metadata', source)
+
+    async def detail():
+        result = await manga.manga_detail(slug, db)
+        return [row.get('first_seen_at') for row in result['chapters'][0]['server_data']]
+
+    for _ in range(2):
+        assert asyncio.run(detail()) == ['first']
+    assert reads.await_count == 1
+    assert manga._recent_first_seen(object(), slug) is None
+    count = 2
+    assert asyncio.run(detail()) == [None, None]
+    assert asyncio.run(detail()) == ['first', 'second']
+    assert asyncio.run(detail()) == ['first', 'second']
+    assert reads.await_count == 3
+    assert access.await_count == 5
+    manga.get_supabase.assert_not_called()
+    monkeypatch.setattr(manga.time, 'monotonic', lambda: float('inf'))
+    assert manga._recent_first_seen(db, slug) is None
+
+
 @pytest.mark.parametrize("generic_route", [True, False])
 def test_mangadex_detail_overlaps_source_views_and_overrides(monkeypatch, generic_route):
     gate = threading.Barrier(3, timeout=3)

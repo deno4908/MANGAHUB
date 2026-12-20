@@ -12,6 +12,7 @@ import random
 import re
 import time
 import unicodedata
+from collections import OrderedDict
 from datetime import datetime, timedelta, timezone
 from html import escape as html_escape, unescape as html_unescape
 from typing import Any, Annotated
@@ -5450,6 +5451,9 @@ async def _detail_upload(db, slug):
 
 
 _DETAIL_METADATA_WAIT = 0.65
+# Public first-seen dates are stable. Keep only complete short lists, scoped
+# to the public DB client and route, never a missing row or a failed lookup.
+_first_seen_dates = OrderedDict()
 
 
 async def _detail_stat(db, key, read, default=None, *, ttl=10):
@@ -5466,6 +5470,45 @@ async def _detail_stat(db, key, read, default=None, *, ttl=10):
         ("detail-stat", db, key), read, default,
         ttl=ttl, wait_seconds=_DETAIL_METADATA_WAIT, fresh_only=True,
     )
+
+
+async def _read_first_seen(db, slug):
+    result = await _detail_stat(
+        db, ("first-seen", slug),
+        lambda: db.table("chapter_first_seen").select("chapter_id,first_seen_at")
+        .eq("manga_slug", slug).execute(),
+        ttl=0,
+    )
+    rows = getattr(result, "data", None)
+    if not isinstance(rows, list):
+        return None
+    return {str(r["chapter_id"]): r.get("first_seen_at") for r in rows if r.get("chapter_id")}
+
+
+def _recent_first_seen(db, slug):
+    try:
+        entry = _first_seen_dates.get((db, slug))
+    except TypeError:
+        return None
+    if entry and entry[0] > time.monotonic():
+        return entry[1]
+    return None
+
+
+def _remember_first_seen(db, slug, chapter_meta, dates):
+    if (not dates or not 0 < len(chapter_meta) <= 512 or
+            not all(dates.get(cid) for cid, _ in chapter_meta)):
+        return
+    if sum(len(cid) + len(str(dates[cid])) for cid, _ in chapter_meta) > 64 * 1024:
+        return
+    key = (db, slug)
+    try:
+        _first_seen_dates[key] = (time.monotonic() + 60, {cid: dates[cid] for cid, _ in chapter_meta})
+    except TypeError:
+        return
+    _first_seen_dates.move_to_end(key)
+    while len(_first_seen_dates) > 16:
+        _first_seen_dates.popitem(last=False)
 
 
 async def _mangadex_detail_with_metadata(db, manga_id, **options):
@@ -5629,16 +5672,10 @@ async def manga_detail(slug: str, db=Depends(get_supabase_public)):
         return await _mangadex_detail_with_metadata(db, mangadex_id, max_chapters=None)
 
     # Chapter timestamps always use the route slug, even for legacy titles.
-    (detail, item), first_seen_result, uploads_result = await asyncio.gather(
+    recent = _recent_first_seen(db, normalized_slug)
+    (detail, item), first_seen_map, uploads_result = await asyncio.gather(
         _qq_detail_with_metadata(db, normalized_slug, hidden),
-        # Never infer a missing timestamp from a timeout, or cache an
-        # incomplete snapshot across the first-seen backfill below.
-        _detail_stat(
-            db, ("first-seen", normalized_slug),
-            lambda: db.table("chapter_first_seen").select("chapter_id,first_seen_at")
-            .eq("manga_slug", normalized_slug).execute(),
-            ttl=0,
-        ),
+        _read_first_seen(db, normalized_slug) if recent is None else asyncio.sleep(0, result=recent),
         _detail_stat(
             db, ("local-dates", normalized_slug),
             lambda: db.table("chapter_uploads").select("chapter_number,published_at,created_at")
@@ -5658,15 +5695,13 @@ async def manga_detail(slug: str, db=Depends(get_supabase_public)):
             chapter_no = str(ch.get("chapter_name") or "").strip()
             chapter_meta.append((chapter_id, chapter_no))
 
-    first_seen_map = {}
-    if first_seen_result and hasattr(first_seen_result, "data"):
-        first_seen_map = {
-            str(r.get("chapter_id")): r.get("first_seen_at")
-            for r in (first_seen_result.data or [])
-            if r.get("chapter_id")
-        }
-
-    if chapter_meta and first_seen_result is not None:
+    # A new chapter is never evidence of a missing DB row. Verify against
+    # the current table before a backfill, even with a warm date snapshot.
+    if recent is not None and any(cid not in recent for cid, _ in chapter_meta):
+        first_seen_map = await _read_first_seen(db, normalized_slug)
+    if first_seen_map is not recent:
+        _remember_first_seen(db, normalized_slug, chapter_meta, first_seen_map)
+    if chapter_meta and first_seen_map is not None:
         missing_rows = [
             {
                 "chapter_id": cid,

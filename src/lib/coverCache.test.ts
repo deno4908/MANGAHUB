@@ -468,6 +468,27 @@ it('still starts a visible reader page when slow cover timing cuts the queue lim
   jobs.forEach(job => job.release());
 });
 
+it.each(['qq', 'md'])('starts the first %s page while earlier reader requests fill the reduced mobile limit', async source => {
+  vi.stubGlobal('innerWidth', 390);
+  recordImageDownload('slow', 0, 3600);
+  const old = Array.from({length: 5}, (_, i) =>
+    acquireReaderImage(origin + '/api/manga/truyenqq/image/book-123/2/' + (i + 2), 'visible'));
+  const nextUrl = source === 'qq'
+    ? origin + '/api/manga/truyenqq/image/book-123/3/1?retry=1'
+    : origin + '/api/images/img?url=first-md-page';
+  const second = acquireReaderImage(origin + '/api/images/img?url=second-page', 'visible');
+  const first = acquireReaderImage(nextUrl, 'visible', source === 'md');
+  const joined = acquireReaderImage(nextUrl, 'visible', true);
+  expect(second.queued).toBe(true);
+  expect(first.queued).toBe(false);
+  expect(first.promise).toBe(joined.promise);
+  expect(vi.mocked(fetch).mock.calls[5][0]).toBe(nextUrl);
+  const jobs = [...old, second, first, joined];
+  await Promise.all(jobs.map(job => job.promise));
+  expect(fetch).toHaveBeenCalledTimes(7);
+  jobs.forEach(job => job.release());
+});
+
 it('limits active downloads and aborts queued covers after leaving a page', async () => {
   const finish: Array<() => void> = [];
   vi.mocked(fetch).mockImplementation((_, options) => new Promise((resolve, reject) => {

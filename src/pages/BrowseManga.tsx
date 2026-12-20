@@ -2398,7 +2398,7 @@ const SingleSourceBrowseManga = () => {
       const fast = navigator.hardwareConcurrency > 2 && (!connection?.effectiveType || connection.effectiveType === '4g');
       const coverLimit = fast || useOTruyenFilteredServerMode || useQQListMode ? 6 : 4;
       prefetchedCovers.current = warmCovers((data?.items || []).slice(0, coverLimit)
-        .map(item => [getMangaSource(item.id, item.source) !== 'uploaded'
+        .map(item => [item.source !== 'uploaded'
           ? resolveCardCover(item).primary : item.cover, item.coverProxy]
           .find(url => !!url && canCacheCover(url)) || '').filter(Boolean));
     }).finally(() => { pagePrefetchBusy.current = false; });

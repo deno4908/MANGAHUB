@@ -1,4 +1,5 @@
 import { mangaApi, getAccessToken, isSiteAccessRestricted } from "@/lib/api";
+import { preparedMangaDexPage } from "./coverCache";
 
 const API_BASE = import.meta.env.VITE_API_URL || "http://localhost:8000";
 const MANGADEX_EDGE_BASE = String(
@@ -131,12 +132,13 @@ export function rememberMangaDexImageFailure(value: string) {
   while (failedImageHosts.size > 16) failedImageHosts.delete(failedImageHosts.keys().next().value!);
 }
 
-/** Prefer the existing proxy briefly after a real CDN failure. */
+/** Reuse a downloaded page; otherwise prefer the proxy only after a real CDN failure. */
 export function getPreferredMangaDexImageUrl(value: string): string {
   if (!isMangaDexImageUrl(value)) return value;
   const url = new URL(value, 'https://mangadex.org');
-  return (failedImageHosts.get(url.hostname) || 0) > Date.now()
-    ? getMangaDexImageFallback(url.href) || value : value;
+  const proxy = `${API_BASE}/api/images/img?url=${encodeURIComponent(url.href)}`;
+  if ((failedImageHosts.get(url.hostname) || 0) > Date.now()) return proxy;
+  return url.hostname.endsWith('.mangadex.network') && preparedMangaDexPage(proxy) ? proxy : value;
 }
 
 export async function getLocalMangaDexChapterPages(

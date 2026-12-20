@@ -34,7 +34,7 @@ function source(path: string | null, encodedKeyword?: string | null): Source | n
 function remember(key: string, result: Recovery) {
   let until = result.retryAt ?? Date.now() + 30_000;
   try {
-    const metadata = JSON.parse(atob((result.snapshot?.proof.split('.')[0] || '').replaceAll('-', '+').replaceAll('_', '/')));
+    const metadata = JSON.parse(atob((result.snapshot?.proof.split('.')[0] || '').replace(/-/g, '+').replace(/_/g, '/')));
     if (Number.isFinite(metadata.expires)) until = Math.min(until, metadata.expires * 1000 - 1000);
   } catch { /* An older relay can omit its signed expiry. */ }
   if (until <= Date.now()) return;

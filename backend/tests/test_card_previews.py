@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import hashlib
 from io import BytesIO
 import json
 import time
@@ -75,6 +76,89 @@ def test_no_previews_on_errors_streams_writes_or_without_negotiation(monkeypatch
     assert client(data, 403).get(path, headers=HEADERS).status_code == 403
     assert client(data).post(path, headers=HEADERS).status_code == 405
     assert client(data, stream=True).get(path, headers=HEADERS).json() == {"data": []}
+
+
+@pytest.mark.parametrize("source", ["mangadex", "truyenqq"])
+def test_detail_previews_from_exact_larger_file_are_not_card_hits(tmp_path, monkeypatch, source):
+    from fastapi_app.routers import truyenqq
+    monkeypatch.setattr(cards.images, "CACHE_DIR", tmp_path)
+    monkeypatch.setattr(truyenqq, "IMAGE_CACHE_DIR", tmp_path)
+    monkeypatch.setattr(cards, "_MAX_SECONDS", 1)
+    if source == "truyenqq":
+        data = {"data": {"item": QQ}}
+        path = "/api/manga/detail/comic-5"
+        file = tmp_path / ("qq-v1-" + hashlib.sha256(b"cover:comic-5").hexdigest() + ".jpg")
+        key = "q:comic-5"
+    else:
+        data = {"manga": ITEMS[1]}
+        path = "/api/manga/mangadex/detail/" + UID
+        file = tmp_path / cards.images._cache_key(ITEMS[1]["cover_url"])
+        key = "m:" + MD + ".256.jpg"
+
+    Image.new("RGB", (512, 750), "teal").save(file, format="JPEG")
+    api = client(data)
+    assert api.get(path).json() == data
+    assert client(data, 403).get(path, headers=HEADERS).json() == data
+    assert api.get("/api/manga/detail/dcn--comic-5", headers=HEADERS).json() == data
+    assert api.get("/api/manga/detail/comic-5/extra", headers=HEADERS).json() == data
+    result = api.get(path, headers=HEADERS)
+    assert result.headers["cache-control"] == "private, no-store"
+    payload = result.json()
+    previews = payload.pop("_mh_previews")
+    assert payload == data and set(previews) == {"p:" + key}
+    with Image.open(BytesIO(base64.b64decode(previews["p:" + key]))) as thumb:
+        assert thumb.width == 64 and thumb.format == "WEBP"
+    assert cards._slot_for(key, False) is None
+    assert cards._read_slot(cards._slot_for(key, False, True)) == previews["p:" + key]
+    # The old preview cannot outlive the file, be used for a different
+    # filename or stand in for a small thumbnail in a batch.
+    file.rename(tmp_path / "wrong.jpg")
+    assert api.get(path, headers=HEADERS).json()["_mh_previews"] == {key: ""}
+
+
+def test_concurrent_home_feed_can_read_slots_without_queueing_an_encode(tmp_path, monkeypatch):
+    from starlette.requests import Request
+    monkeypatch.setattr(cards.images, "CACHE_DIR", tmp_path)
+    # Verify the contents independently of executor startup on a busy CI host.
+    monkeypatch.setattr(cards, "_MAX_SECONDS", 1)
+    monkeypatch.setattr(cards, "_LOOKUP_SECONDS", 1)
+    key = "m:" + MD + ".256.jpg"
+    path = tmp_path / cards.images._cache_key("https://uploads.mangadex.org/covers/" + key[2:])
+    path.write_bytes(jpeg())
+    scope = {"type": "http", "method": "GET", "headers": [], "path": "/api/manga/mangadex/home-banner"}
+    raw = json.dumps({"data": {"items": [ITEMS[1]]}}).encode()
+    ready = cards._append(raw, Request(scope), time.monotonic() + 1)
+    assert json.loads(ready)["_mh_previews"][key]
+    def forbid(*args, **kw):
+        pytest.fail("Concurrent feed must not decode an image or access the database")
+    monkeypatch.setattr(cards, "_saved_files", forbid)
+    monkeypatch.setattr(cards, "_preview", forbid)
+    monkeypatch.setattr(cards.images, "_cached_card_bytes", forbid)
+    with cards._slot:
+        assert asyncio.run(cards._with_previews(raw, scope)) == ready
+        with cards._lookup_slot:
+            assert asyncio.run(cards._with_previews(raw, scope)) == raw
+        path.unlink()
+        assert asyncio.run(cards._with_previews(raw, scope)) == raw
+
+
+def test_slow_slot_lookup_returns_original_feed_before_disk_finishes(monkeypatch):
+    import threading
+    release, done = threading.Event(), threading.Event()
+    def slow_lookup(*args, **kwargs):
+        release.wait(timeout=2)
+        done.set()
+        return b'{"late":true}'
+    monkeypatch.setattr(cards, "_append", slow_lookup)
+    scope = {"type": "http", "method": "GET", "path": "/api/manga/homepage", "headers": []}
+    body = b'{"latest":{}}'
+    try:
+        with cards._slot:
+            assert asyncio.run(cards._with_previews(body, scope)) == body
+            assert not done.is_set()
+    finally:
+        release.set()
+        cards._lookup_pool.submit(lambda: None).result(timeout=2)
 
 
 def test_private_non_card_urls_and_partial_cache(monkeypatch):

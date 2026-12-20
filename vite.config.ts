@@ -18,7 +18,8 @@ function preloadCurrentGrid(): Plugin {
           // Small routes can share a chunk with no single facade module.
           const names = file.moduleIds.filter(id => id.replaceAll("\\", "/").includes("/src/pages/"))
             .map(id => path.basename(id, ".tsx")).filter(name =>
-              ["Index", "MixedBrowseManga", "BrowseManga", "FollowingPage", "BookmarksPage", "HistoryPage"].includes(name));
+              ["Index", "MixedBrowseManga", "BrowseManga", "FollowingPage", "BookmarksPage", "HistoryPage",
+                "MangaDetail", "ChapterReader"].includes(name));
           if (!names.length) continue;
           const files = new Set<string>();
           function collect(id: string) {
@@ -34,7 +35,8 @@ function preloadCurrentGrid(): Plugin {
         // An inline script after a stylesheet waits for the CSS to arrive.
         // Keep the hint after the charset and before blocking stylesheets.
         return html.replace("<!-- grid-entry -->", () => `<script>(()=>{const s=new URLSearchParams(location.search).get("source");
-const p={"/":"Index","/manga":s==="truyenqq"||s==="mangadex"?"BrowseManga":"MixedBrowseManga","/following":"FollowingPage","/bookmarks":"BookmarksPage","/history":"HistoryPage"}[location.pathname];
+const path=location.pathname, p={"/":"Index","/manga":s==="truyenqq"||s==="mangadex"?"BrowseManga":"MixedBrowseManga","/following":"FollowingPage","/bookmarks":"BookmarksPage","/history":"HistoryPage"}[path]||
+(/^\\/(manga|chapter)\\/(?!dcn--)[^/]+\\/?$/.test(path)?(path.startsWith("/chapter/")?"ChapterReader":"MangaDetail"):null);
 if(!p||navigator.connection?.saveData)return;
 for(const f of (${manifest})[p]||[]){const l=document.createElement("link");l.rel="modulepreload";l.crossOrigin="";l.href="/"+f;l.fetchPriority="low";document.head.append(l)}})();</script>`);
       },
