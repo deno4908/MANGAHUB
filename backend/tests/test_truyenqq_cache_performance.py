@@ -207,28 +207,7 @@ def test_verified_genres_remain_available_and_share_one_background_refresh(store
     asyncio.run(run())
 
 
-def test_qq_menu_recovers_only_qq_tags_from_published_index(stored, monkeypatch, tmp_path):
-    from fastapi_app.services import mixed_browse
-    catalog = mixed_browse.CatalogStore(tmp_path / 'source.sqlite3')
-    monkeypatch.setattr(mixed_browse, 'store', lambda: catalog)
-    def card(mid, genre):
-        return {'id': mid, 'title': mid, 'tags': [genre], 'raw': {'genres': [genre]}}
-    catalog.replace_source('mangadex', [card('md', 'Villainess')], 'one')
-    assert qq._indexed_categories() is None
-    catalog.replace_source('truyenqq', [card('a', 'Action'), card('b', 'Action'),
-                                      card('c', 'Truyện Màu')], 'two')
-    monkeypatch.setattr(qq, 'run_live', AsyncMock(side_effect=RuntimeError('unavailable')))
-    async def run():
-        first = await qq.get_categories()
-        await asyncio.gather(*list(qq._catalog_jobs.values()))
-        assert [i['slug'] for i in first['data']['items']] == ['action', 'truyen-mau']
-        assert first == await qq.get_categories()
-        assert qq.run_live.await_count == 1
-    asyncio.run(run())
-
-
 def test_empty_source_genres_never_replace_a_verified_filter_list(stored, monkeypatch):
-    monkeypatch.setattr(qq, '_indexed_categories', lambda: None)
     from fastapi import HTTPException
     monkeypatch.setattr(qq, 'run_live', AsyncMock(return_value=[]))
     with pytest.raises(HTTPException):

@@ -35,7 +35,6 @@ import { parseQQChapter } from "@/lib/readerMetadata";
 import type { Manga } from "@/types/manga";
 import { isMatureManga } from "@/lib/contentFilter";
 import { MANGADEX_TAGS } from "@/lib/mangaDexTags";
-import { QQ_GENRES, mergeQQGenres } from "@/lib/truyenqqGenres";
 import { useSettingsStore } from "@/store/settingsStore";
 import { useReaderStore } from '@/store/readerStore';
 import { historyTime, mergeReadingHistory, latestReadingHistory, type ReadingHistory } from '@/lib/readingHistory';
@@ -585,23 +584,20 @@ export function useSearch(keyword: string, page = 1, enabled = true, genres: str
 
 export function useCategories(source: 'all' | 'mangadex' | 'truyenqq' = 'all', enabled = true) {
   const showMature = useSettingsStore(s => s.settings.privacy.showMatureContent);
-  const client = useQueryClient();
-  const queryKey = ["manga", "categories", 'native-v3', source === 'mangadex' ? 'mangadex' : 'truyenqq'];
   return useQuery({
     enabled,
-    queryKey,
-    initialData: source === 'mangadex' ? MANGADEX_TAGS : QQ_GENRES,
-    initialDataUpdatedAt: source === 'mangadex' ? undefined : 0,
-    retry: false,
+    queryKey: ["manga", "categories", 'native-v2', source === 'mangadex' ? 'mangadex' : 'truyenqq'],
+    initialData: source === 'mangadex' ? MANGADEX_TAGS : undefined,
     queryFn: async () => {
       if (source === 'mangadex') return MANGADEX_TAGS;
-      try {
-        const live = adaptCategories(await mangaApi.getCategories());
-        if (live.length) return mergeQQGenres(live);
-      } catch {
-        // A slow or failed refresh cannot remove the verified filter menu.
-      }
-      return client.getQueryData<ReturnType<typeof adaptCategories>>(queryKey) || QQ_GENRES;
+      const data = await mangaApi.getCategories();
+      const otruyenCats = adaptCategories(data);
+      // 'di-gioi' is an OTruyen alias of 'xuyen-khong' (both = isekai) → deduplicate
+      // 'chuyen-sinh'/'reincarnation' are intentionally kept separate (NOT isekai aliases)
+      const ISEKAI_ALIAS_SLUGS = new Set(['di-gioi']);
+      // Remove OTruyen entries that duplicate the merged isekai entry
+      const filteredOtruyen = otruyenCats.filter((c) => !ISEKAI_ALIAS_SLUGS.has(c.slug));
+      return filteredOtruyen;
     },
     select: categories => {
       const existingSlugs = new Set(categories.map(category => category.slug));

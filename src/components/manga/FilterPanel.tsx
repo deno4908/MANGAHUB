@@ -1,8 +1,9 @@
 import { useLibraryOwner } from '@/hooks/usePrivateLibrary';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCategories } from '@/hooks/useApi';
 import { useMangaStore } from '@/store/mangaStore';
 import { mangaApi } from '@/lib/api';
+import { adaptListData } from '@/lib/adapters';
 import TagBadge from './TagBadge';
 import { useSearchParams } from 'react-router-dom';
 import { X, SlidersHorizontal, TrendingUp, Clock3, Star, ArrowUpAZ, Languages, ChevronDown } from 'lucide-react';
@@ -82,6 +83,7 @@ const translatedLanguageOptions = [
 
 const FilterPanel = () => {
   const { filters, setFilter, resetFilters } = useMangaStore();
+  const queryClient = useQueryClient();
   const [searchParams] = useSearchParams();
   const isMangaDexSource = searchParams.get('source') === 'mangadex';
   const isAllSources = !isMangaDexSource && searchParams.get('source') !== 'truyenqq';
@@ -89,18 +91,22 @@ const FilterPanel = () => {
   const isLibrary = Boolean(owner) && searchParams.get('source') === 'damconuong';
   const { data: publicCategories = [] } = useCategories(isAllSources ? 'all' : isMangaDexSource ? 'mangadex' : 'truyenqq', !isLibrary);
   const genres = useQuery({
-    queryKey: ['private-library', owner, 'genres'], enabled: Boolean(owner && isAllSources),
+    queryKey: ['private-library', owner, 'genres'], enabled: isLibrary,
     queryFn: ({ signal }) => mangaApi.libraryGenres(signal), staleTime: 30 * 60_000, retry: 1,
   });
-  // Keep private tags in the owner's query only. Missing/slow private data
-  // must never hold up either public source or leak across a role change.
-  const categoryMap = new Map(publicCategories.map(tag => [tag.slug, tag]));
-  if (owner && isAllSources && !isLibrary) {
-    for (const tag of genres.data || []) {
-      if (tag.slug && tag.name && !categoryMap.has(tag.slug)) categoryMap.set(tag.slug, tag);
-    }
-  }
-  const categories = isLibrary ? genres.data || [] : [...categoryMap.values()];
+  const categories = isLibrary ? genres.data || [] : publicCategories;
+
+  const prefetchGenre = (slug: string, pages: number[] = [1]) => {
+    if (!slug || isAllSources) return;
+    pages.forEach((page) => {
+      queryClient.prefetchQuery({
+        queryKey: ['manga', 'category', slug, page],
+        queryFn: async () => adaptListData(await mangaApi.getCategoryManga(slug, page)),
+        staleTime: 2 * 60 * 1000,
+        gcTime: 2 * 60 * 1000,
+      });
+    });
+  };
 
   const toggleGenre = (slug: string) => {
     if (isLibrary) return setFilter('genres', filters.genres.includes(slug) ? [] : [slug]);
@@ -190,7 +196,16 @@ const FilterPanel = () => {
                     key={cat.slug}
                     tag={cat.name}
                     active={filters.genres.includes(cat.slug)}
-                    onClick={() => toggleGenre(cat.slug)}
+                    onMouseEnter={() => {
+                      if (isMangaDexSource || cat.source === 'mangadex') return;
+                      prefetchGenre(cat.slug, [1]);
+                    }}
+                    onClick={() => {
+                      if (!isMangaDexSource && cat.source !== 'mangadex') {
+                        prefetchGenre(cat.slug, [1]);
+                      }
+                      toggleGenre(cat.slug);
+                    }}
                   />
                 ))}
               </div>
