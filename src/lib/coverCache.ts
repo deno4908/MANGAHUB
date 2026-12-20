@@ -36,6 +36,7 @@ type Entry = {
   queuedAt: number;
   reader: boolean;
   firstPage: boolean;
+  leftViewport?: boolean;
   card?: string;
   coldCard?: boolean;
   thumbnailId?: string;
@@ -338,9 +339,11 @@ function pump(flush = false) {
   // normal throughput automatically when recent transfers become fast again.
   const lead = imageNetworkLead();
   const phone = window.innerWidth <= 768;
-  // At moderate latency a phone used to serialize even short transfers
-  // into multiple round trips. Still back off on a slow body or severe delay.
-  const congested = lead >= 8 || (phone && lead > 0 && !hasFastImageBodies());
+  // A slow first byte alone says little about available bandwidth. Restore
+  // the regular reader queue after two fast bodies, keeping grid caps intact.
+  const slowGrid = lead >= 8 && (packets > 0 || waiting.some(job => !job.reader) ||
+    Array.from(active).some(job => !job.reader));
+  const congested = slowGrid || ((lead >= 8 || phone && lead > 0) && !hasFastImageBodies());
   const limit = congested ? (phone ? 5 : 7) : MAX_ACTIVE;
   // Keep background traffic behind foreground requests. A large grid can
   // use four packets instead of splitting later rows into individual GETs.
@@ -350,6 +353,7 @@ function pump(flush = false) {
     // An image promoted into the viewport no longer occupies a background
     // slot. Count the current priorities, including active reader promotions.
     let prefetching = backgroundPackets;
+    let trailing = 0;
     let opening = false;
     let coldCards = 0;
     let nearReader = false;
@@ -357,8 +361,9 @@ function pump(flush = false) {
     for (const job of active) {
       if (job.coldCard) coldCards++;
       if (background(job.priority)) prefetching++;
+      if (job.leftViewport && background(job.priority)) trailing++;
       if (job.firstPage && job.priority === 'visible' && job.users) opening = true;
-      if (job.reader && job.priority === 'near') nearReader = true;
+      if (job.reader && job.priority === 'near' && !job.leftViewport) nearReader = true;
       if (job.reader && job.priority === 'visible' && job.users) visibleReader = true;
     }
     // If latency rises while the old grid is still in flight, the reduced
@@ -382,12 +387,18 @@ function pump(flush = false) {
       // Bound these alone, reserving capacity for navigation and the reader.
       if (candidate.coldCard && coldCards >= (phone ? 6 : 8)) continue;
       if (reserve && !(candidate.reader && candidate.priority === 'visible')) continue;
-      if (prefetching >= backgroundLimit && background(candidate.priority)) {
+      // A sent page that has scrolled offscreen is still charged to the
+      // connection limit. Restore the reader's forward slots, but only
+      // lend them to imminent pages during startup or on a slow link.
+      const imminent = candidate.reader && candidate.priority === 'near';
+      const forward = imminent || (candidate.reader && !congested && !opening);
+      const used = forward ? prefetching - trailing : prefetching;
+      if (used >= backgroundLimit && background(candidate.priority)) {
         // A slow link can leave both reduced slots occupied by the previous
         // screen. Borrow one of the normal four slots for the next reader
         // page, retaining the final slot for a visible page or chapter jump.
         if (!congested || opening || nearReader || prefetching >= MAX_PREFETCH_ACTIVE ||
-            !candidate.reader || candidate.priority !== 'near') continue;
+            !imminent) continue;
       }
       if (candidate.card && background(candidate.priority) && batchEnabled() &&
           (packets >= maxPackets || phone && packets >= 2 && packets > backgroundPackets)) continue;
@@ -530,6 +541,7 @@ export function acquireCover(key: string, priority: CoverPriority = 'normal', ti
   current.demands.set(owner, priority);
   if (reader) current.reader = true;
   if (reader && firstPage) current.firstPage = true;
+  if (priority === 'visible') current.leftViewport = false;
   if (priorityOrder[priority] < priorityOrder[current.priority]) current.priority = priority;
   current.users++;
   // Touch the entry so eviction favors images from older pages.
@@ -549,6 +561,10 @@ export function acquireCover(key: string, priority: CoverPriority = 'normal', ti
     // The browser keeps its sent fetch. Account for the latest viewport here
     // so an offscreen page no longer occupies the visible reader reservation.
     if (best === current.priority) return;
+    if (current.started && current.reader) {
+      if (best === 'visible') current.leftViewport = false;
+      else if (current.priority === 'visible') current.leftViewport = true;
+    }
     current.priority = best;
     pump();
   }
