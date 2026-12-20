@@ -134,9 +134,15 @@ const ReaderImage = memo(({ src, alt, index, imageFit, pageGap, onVisible, prior
 
   useEffect(() => {
     if (!inView || loaded || error || waiting || managed) return;
-    const timer = window.setTimeout(failed, /\/truyenqq\/image\//.test(activeSrc) ? 25_000 : 18_000);
+    const timer = window.setTimeout(() => {
+      // A delayed timer can run before load when the browser resumes a tab.
+      // Keep the completed image instead of retrying it through the proxy.
+      const image = imageRef.current;
+      if (image?.complete && image.naturalWidth > 0) completeImage(image);
+      else failed();
+    }, /\/truyenqq\/image\//.test(activeSrc) ? 25_000 : 18_000);
     return () => window.clearTimeout(timer);
-  }, [key, activeSrc, inView, loaded, error, waiting, failed, managed]);
+  }, [key, activeSrc, inView, loaded, error, waiting, failed, managed, completeImage]);
 
   // A native MangaDex request can hang without firing onError. Give only
   // one visible, still blank page an early turn on the normal proxy route.
@@ -244,7 +250,7 @@ const ReaderImage = memo(({ src, alt, index, imageFit, pageGap, onVisible, prior
     // Upcoming blobs already have a bounded speculative decode queue.
     // Never create parallel decode jobs for distant pages while scrolling.
     if (!priority && !visible) return;
-    return watchImageReady(image, completeImage);
+    return watchImageReady(image, completeImage, priority);
   }, [imageSrc, key, loaded, waiting, error, priority, visible, recoveryWake, completeImage]);
 
   return (

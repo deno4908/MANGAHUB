@@ -514,6 +514,35 @@ it('reveals slow first pages on a WebView missing both decode and load events', 
   expect(request).not.toHaveBeenCalled();
 });
 
+it.each([150, 2_100, 8_200, 17_850])('reveals a native page finishing after %i ms even when a WebView rejects decode and misses load', async latency => {
+  vi.useFakeTimers();
+  vi.stubGlobal('IntersectionObserver', class { observe() {} unobserve() {} disconnect() {} });
+  const request = vi.spyOn(transport, 'fetchImageResponse');
+  const prototype = HTMLImageElement.prototype;
+  const descriptor = Object.getOwnPropertyDescriptor(prototype, 'decode');
+  Object.defineProperty(prototype, 'decode', {
+    configurable: true, value: () => Promise.reject(new Error('decode unavailable')),
+  });
+  try {
+    const src = 'https://slow-webview.mangadex.network/data-saver/hash/1.jpg';
+    render(<ReaderImage src={src} index={0} alt="WebView" imageFit="width" pageGap={0} priority />);
+    const image = screen.getByAltText('WebView');
+    // Slow but progressing image. The browser knows its dimensions already.
+    Object.defineProperties(image, { complete:{ value:false, configurable:true }, naturalWidth:{ value:800 }, naturalHeight:{ value:1200 } });
+    await act(async () => { await vi.advanceTimersByTimeAsync(latency); });
+    expect(image).toHaveClass('invisible');
+    Object.defineProperty(image, 'complete', { value: true });
+    await act(async () => { await vi.advanceTimersByTimeAsync(latency === 150 ? 32 : 500); });
+    expect(image).not.toHaveClass('invisible');
+    await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
+    expect(screen.getByAltText('WebView')).toBe(image);
+    expect(request).not.toHaveBeenCalled();
+  } finally {
+    if (descriptor) Object.defineProperty(prototype, 'decode', descriptor);
+    else Reflect.deleteProperty(prototype, 'decode');
+  }
+});
+
 it('reveals the native first MangaDex page on decode and ignores the previous chapter finishing late', async () => {
   vi.useFakeTimers();
   vi.stubGlobal('IntersectionObserver', class { observe() {} unobserve() {} disconnect() {} });
