@@ -202,6 +202,17 @@ def test_bulk_merge_retains_new_titles_and_genres(ctx):
     assert catalog.page(mature=True, sort="latest")["items"][0]["title"] == "Updated"
 
 
+def test_chapter_labels_are_independent_of_positions_and_use_known_tags(ctx, monkeypatch):
+    row = {"id": "sample", "name": "Sample"}
+    fmp.catalog().refresh([dict(row, category=[{"slug": "drama", "name": "Drama"}])])
+    chapters = [dict(manga_id="sample", id=f"sample--chap-{name.replace('.', '-')}", order=pos, chapter_name=name)
+                for name, pos in [("131", 125), ("45", 22), ("12.5", 9)]]
+    monkeypatch.setattr(source, "read", AsyncMock(return_value={"item": dict(row, chapters=chapters)}))
+    detail = ctx[0].get("/detail/fmp:sample").json()
+    assert detail["category"][0]["slug"] == "drama"
+    assert [(c["name"], c["order"]) for c in detail["chapters"]] == [("131", 125), ("45", 22), ("12.5", 9)]
+
+
 def test_recent_chapter_forces_one_detail_refresh(ctx, monkeypatch):
     data = {"id":"test-series", "name":"Sample", "chaptersLatest":[{"id":"test-series--chap-2"}]}
     fmp.catalog().refresh([data])

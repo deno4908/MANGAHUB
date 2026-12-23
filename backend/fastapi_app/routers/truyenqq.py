@@ -30,7 +30,7 @@ def image_response(result):
         "X-Content-Type-Options": "nosniff"})
 
 
-def _cached_image(key, request, ttl):
+def _cached_image_file(key, ttl):
     existing = []
     now = time.time()
     for ext in IMAGE_TYPES.values():
@@ -41,9 +41,14 @@ def _cached_image(key, request, ttl):
             continue
         if stat.S_ISREG(info.st_mode) and info.st_size > 0 and now - info.st_mtime < ttl:
             existing.append((path, info))
-    if not existing:
+    return max(existing, key=lambda entry: entry[1].st_mtime_ns, default=None)
+
+
+def _cached_image(key, request, ttl):
+    current = _cached_image_file(key, ttl)
+    if current is None:
         return None
-    path, info = max(existing, key=lambda entry: entry[1].st_mtime_ns)
+    path, info = current
     headers = {"Cache-Control": "public, max-age=3600",
                "Vercel-CDN-Cache-Control": "public, s-maxage=3600, stale-while-revalidate=86400",
                "X-Content-Type-Options": "nosniff", "X-Cache": "HIT"}

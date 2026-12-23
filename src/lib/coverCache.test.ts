@@ -418,69 +418,6 @@ it('keeps a high-latency phone on the regular queue after two fast transfers wit
   jobs.forEach(job => job.release());
 });
 
-it.each(['qq','md'])('keeps the upcoming %s pages moving while previous pages finish after scrolling', async source => {
-  vi.stubGlobal('innerWidth', 390);
-  const page = (i: number) => origin + (source === 'qq'
-    ? '/api/manga/truyenqq/image/book-123/2/' + i
-    : '/api/images/img?url=page-' + i);
-  const jobs = [2,3,4,5].map(i => acquireReaderImage(page(i), 'visible'));
-  jobs.forEach(job => job.setVisible(false));
-  const near = [6,7,8,9,10].map(i => acquireReaderImage(page(i), 'near'));
-  const distant = acquireReaderImage(page(11), 'prefetch');
-  const all = [...jobs, ...near, distant];
-  const immediate = near.map(job => job.queued);
-  const held = distant.queued;
-  await Promise.all(all.map(job => job.promise));
-  all.forEach(job => job.release());
-  expect(immediate).toEqual([false, false, false, false, true]);
-  expect(held).toBe(true);
-  expect(fetch).toHaveBeenCalledTimes(all.length);
-});
-
-it.each([false, true])('allows only the regular reader queue to reuse trailing slots for prefetch (slow=%s)', async slow => {
-  vi.stubGlobal('innerWidth', 390);
-  if (slow) recordImageDownload('slow', 0, 3400);
-  const page = (i: number) => origin + '/api/manga/truyenqq/image/book-123/2/' + i;
-  const previous = [2,3].map(i => acquireReaderImage(page(i), 'visible'));
-  previous.forEach(job => job.setVisible(false));
-  const next = [4,5,6,7,8].map(i => acquireReaderImage(page(i), 'prefetch'));
-  const queued = next.map(job => job.queued);
-  const jobs = [...previous, ...next];
-  await Promise.all(jobs.map(job => job.promise));
-  jobs.forEach(job => job.release());
-  expect(queued).toEqual(slow ? [true, true, true, true, true] : [false, false, false, false, true]);
-  expect(fetch).toHaveBeenCalledTimes(jobs.length);
-});
-
-it('does not serialize a chapter on a high-RTT phone when consecutive bodies arrive fast', async () => {
-  vi.stubGlobal('innerWidth', 390);
-  vi.stubGlobal('navigator', { connection: { effectiveType: '4g' } });
-  recordImageDownload('one', 0, 3100, 3000, 'app;dur=220');
-  recordImageDownload('two', 0, 2950, 2830, 'app;dur=240');
-  const jobs = [2,3,4,5,6,7].map(i => acquireReaderImage(
-    origin + '/api/manga/truyenqq/image/book-123/2/' + i, i === 2 ? 'visible' : 'near'));
-  const immediate = jobs.map(job => job.queued);
-  await Promise.all(jobs.map(job => job.promise));
-  jobs.forEach(job => job.release());
-  expect(immediate).toEqual([false, false, false, false, false, true]);
-  expect(fetch).toHaveBeenCalledTimes(6);
-});
-
-it.each(['save-data', 'slow-body', 'cover-grid'])('retains the reduced queue for %s despite high latency', async setting => {
-  vi.stubGlobal('innerWidth', 390);
-  vi.stubGlobal('navigator', { connection: { effectiveType: '4g', saveData: setting === 'save-data' } });
-  recordImageDownload('one', 0, 3100, 3000, 'app;dur=220');
-  recordImageDownload('two', 0, 2950, setting === 'slow-body' ? 1300 : 2830, 'app;dur=240');
-  const jobs = [2,3,4,5].map(i => setting === 'cover-grid'
-    ? acquireCover(cover(i), 'near')
-    : acquireReaderImage(origin + '/api/manga/truyenqq/image/book-123/2/' + i, 'near'));
-  const immediate = jobs.map(job => job.queued);
-  await Promise.all(jobs.map(job => job.promise));
-  jobs.forEach(job => job.release());
-  expect(immediate).toEqual([false, false, true, true]);
-  expect(fetch).toHaveBeenCalledTimes(4);
-});
-
 it('limits competing work while opening the first QQ page on a slow phone and restores normal capacity', async () => {
   vi.stubGlobal('innerWidth', 390);
   recordImageDownload('slow',0,3600);
@@ -528,27 +465,6 @@ it('still starts a visible reader page when slow cover timing cuts the queue lim
   const jobs = [...thumbs, chapter, next];
   await Promise.all(jobs.map(job => job.promise));
   expect(fetch).toHaveBeenCalledTimes(jobs.length);
-  jobs.forEach(job => job.release());
-});
-
-it.each(['qq', 'md'])('starts the first %s page while earlier reader requests fill the reduced mobile limit', async source => {
-  vi.stubGlobal('innerWidth', 390);
-  recordImageDownload('slow', 0, 3600);
-  const old = Array.from({length: 5}, (_, i) =>
-    acquireReaderImage(origin + '/api/manga/truyenqq/image/book-123/2/' + (i + 2), 'visible'));
-  const nextUrl = source === 'qq'
-    ? origin + '/api/manga/truyenqq/image/book-123/3/1?retry=1'
-    : origin + '/api/images/img?url=first-md-page';
-  const second = acquireReaderImage(origin + '/api/images/img?url=second-page', 'visible');
-  const first = acquireReaderImage(nextUrl, 'visible', source === 'md');
-  const joined = acquireReaderImage(nextUrl, 'visible', true);
-  expect(second.queued).toBe(true);
-  expect(first.queued).toBe(false);
-  expect(first.promise).toBe(joined.promise);
-  expect(vi.mocked(fetch).mock.calls[5][0]).toBe(nextUrl);
-  const jobs = [...old, second, first, joined];
-  await Promise.all(jobs.map(job => job.promise));
-  expect(fetch).toHaveBeenCalledTimes(7);
   jobs.forEach(job => job.release());
 });
 

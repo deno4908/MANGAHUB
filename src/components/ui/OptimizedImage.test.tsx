@@ -339,34 +339,13 @@ describe('managed MangaDex cover recovery', () => {
     expect(screen.getByRole('img')).toHaveAttribute('src', 'blob:cover-1');
   });
 
-  it.each(['qq', 'md'])('keeps the %s card visible during the full-size detail download', async kind => {
-    const id = '5272da37-6c69-4ecc-a1e0-d25db7b3e80f';
-    const md = api + '/api/images/img?url=' + encodeURIComponent('https://uploads.mangadex.org/covers/' + id + '/art.jpg.');
-    const full = kind === 'md' ? md + '512.jpg' : api + '/api/manga/truyenqq/cover/book-992';
-    const small = kind === 'md' ? md + '256.jpg' : full + '?size=256';
-    let finish!: (value: Response) => void;
-    vi.mocked(fetch).mockResolvedValueOnce(response()).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
-    const card = acquireCover(small);
-    const blob = await card.promise;
-    card.release();
-    const view = render(<OptimizedImage src={full} alt="Detail" priority />);
-    expect(view.container.querySelector('img[aria-hidden]')).toHaveAttribute('src', blob);
-    expect(fetch).toHaveBeenCalledTimes(2);
-    await act(async () => finish(response()));
-    fireEvent.load(screen.getByAltText('Detail'));
-    expect(screen.getByAltText('Detail')).not.toHaveAttribute('src', blob);
-    expect(view.container.querySelector('img[aria-hidden]')).toBeNull();
-    expect(fetch).toHaveBeenCalledTimes(2);
-  });
-
-  it.each(['resume', 'early check'])('reveals a decoded blob after a missed load event without another download (%s)', async how => {
+  it('reveals an already decoded blob after a missed load event without downloading again', async () => {
     vi.mocked(fetch).mockResolvedValue(response());
     render(<OptimizedImage src={source} alt="Decoded" priority />);
     await act(async () => {});
     const image = screen.getByRole('img');
     Object.defineProperties(image, { complete: { configurable: true, value: true }, naturalWidth: { configurable: true, value: 256 } });
-    if (how === 'resume') fireEvent(document, new Event('visibilitychange'));
-    else await act(async () => { await vi.advanceTimersByTimeAsync(250); });
+    fireEvent(document, new Event('visibilitychange'));
     expect(document.querySelector('.animate-pulse')).toBeNull();
     expect(fetch).toHaveBeenCalledTimes(1);
   });

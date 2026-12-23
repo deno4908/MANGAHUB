@@ -70,6 +70,7 @@ function normalizeReaderChapter(chapter: any): ReaderChapter {
       : [];
   return {
     id: String(chapter?.id || '').trim(),
+    readOrder: Number.isFinite(chapter?.readOrder) ? chapter.readOrder : undefined,
     number: Number.isFinite(rawNumber) ? rawNumber : 0,
     title: String(chapter?.title || chapter?.chapter_title || '').trim(),
     scanlationGroup: String(chapter?.scanlationGroup || chapter?.scanlation_group || chapter?.group || '').trim(),
@@ -435,7 +436,8 @@ const ChapterReader = ({ library }: { library?: LibraryReaderData } = {}) => {
   const cleanChapterTitle = String(chapterTitle || '').trim();
   const chapterDisplayTitle = chapterNumberLabel !== '?' && cleanChapterTitle !== chapterFallbackLabel ? cleanChapterTitle : '';
   const currentLabel = chapterNumberLabel === '?' ? cleanChapterTitle || chapterFallbackLabel : `Ch. ${chapterNumberLabel}`;
-  const chapterHistoryName = cleanChapterTitle || chapterFallbackLabel;
+  const chapterHistoryName = currentChapterFromList?.readOrder != null && chapterNumberLabel !== '?'
+    ? chapterFallbackLabel : cleanChapterTitle || chapterFallbackLabel;
 
   const chapterSourceOptions = useMemo(() => {
     const options = new Map<string, { id: string; label: string; count: number; rank: number }>();
@@ -523,7 +525,7 @@ const ChapterReader = ({ library }: { library?: LibraryReaderData } = {}) => {
   const orderedChapters = useMemo(
     () => {
       const order = (ch: ReaderChapter) => releaseTitle && ch.id === currentChapterId && ch.number < 0
-        ? Number.MAX_SAFE_INTEGER : chapterSortNumber(ch.number);
+        ? Number.MAX_SAFE_INTEGER : ch.readOrder ?? chapterSortNumber(ch.number);
       return [...navigationChapters].sort((a, b) => order(a) - order(b));
     },
     [navigationChapters, currentChapterId, releaseTitle]
@@ -1061,11 +1063,11 @@ const ChapterReader = ({ library }: { library?: LibraryReaderData } = {}) => {
               <ChevronLeft className="w-5 h-5" />
             </button>
             <AnimatePresence mode="wait">
-              <motion.div key={readingPage} initial={{ opacity: 0, x: store.pageDirection === 'rtl' ? -20 : 20 }}
+              <motion.div key={store.currentPage} initial={{ opacity: 0, x: store.pageDirection === 'rtl' ? -20 : 20 }}
                 animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0 }} transition={{ duration: 0.15 }}
                 className={`w-full mx-auto ${store.imageFit === 'width' ? 'max-w-4xl' : ''} ${store.imageFit === 'original' ? '[&_img]:max-h-[90vh]' : ''}`}>
-                <ReaderImage key={currentChapterId} src={pages[readingPage] || ''} fallbackSrc={pageFallbacks[readingPage]}
-                  alt={`Trang ${readingPage + 1}`} index={readingPage} imageFit={store.imageFit} pageGap={0} priority />
+                <ReaderImage src={pages[store.currentPage] || ''} fallbackSrc={pageFallbacks[store.currentPage]}
+                  alt={`Trang ${store.currentPage + 1}`} index={store.currentPage} imageFit={store.imageFit} pageGap={0} priority />
               </motion.div>
             </AnimatePresence>
             <button onClick={e => { e.stopPropagation(); const dir = store.pageDirection === 'rtl' ? -1 : 1; store.setCurrentPage(Math.min(totalPages - 1, store.currentPage + dir)); }}

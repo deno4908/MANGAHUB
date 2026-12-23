@@ -1,6 +1,7 @@
 /**
  * Adapters — transform OTruyenAPI responses into frontend types.
  */
+import { fmpChapterNumber } from "./fmp";
 import { parseChapterNumber } from "@/lib/readerMetadata";
 import type { Manga, Chapter } from "@/types/manga";
 import { normalizeMangaDexId, toOTruyenRouteId } from "@/lib/mangaLinks";
@@ -401,15 +402,17 @@ export function adaptMangaItem(item: any): Manga {
   // Never run private cards through public QQ identity, cover or chapter resolvers.
   if (item.source === 'fapmanga') {
     const latest = String(item.latest || '');
-    const number = parseChapterNumber(latest) ?? -1;
+    const number = fmpChapterNumber(latest);
+    const categories = (item.category || []).filter((g: { name?: string }) => g?.name?.trim());
     return {
       id: item.id, slug: item.id, source: 'fapmanga', title: item.name, altTitle: item.origin_name?.[0],
       author: item.author?.join(', ') || 'FapManga', artist: item.artist?.join(', ') || '',
       description: cleanReadableText(item.content).replace(/<[^>]*>/g, ''), cover: item.cover_url,
       status: mapStatus(item.status), type: 'manga', year: Number(item.year || 0), isMature: true,
       contentRating: 'mature', libraryTagsResolved: true, libraryGroups: ['latest'],
-      genres: (item.category || []).map((g: {name:string}) => g.name),
-      tags: (item.category || []).map((g: {slug:string}) => g.slug),
+      libraryCardTags: categories.length ? [] : ['Chưa phân loại', '18+'],
+      genres: categories.map((g: {name:string}) => g.name),
+      tags: categories.map((g: {slug:string}) => g.slug),
       views: Number(item.views || 0), follows: Number(item.follows || 0), rating: Number(item.rating_average || 0),
       ratingCount: Number(item.rating_count || 0), lastUpdated: item.updatedAt || '',
       chapters: item.latestToken ? [{ id: item.latestToken, mangaId: item.id, translationSource: 'fapmanga',

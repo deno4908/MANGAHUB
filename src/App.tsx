@@ -607,7 +607,7 @@ function MangaRoute({ chapter = false }: { chapter?: boolean }) {
 // route, start its data alongside the chunk instead of waiting for Suspense.
 function RouteLoading() {
   const fmp = useFmpOwner();
-  const { pathname, search, state } = useLocation();
+  const { pathname, search } = useLocation();
   const viewer = useUserStore(state => state.hasCheckedSession && state.isLoggedIn &&
     !state.isRestoringSession && state.user);
   const mature = useSettingsStore(state => state.settings.privacy.showMatureContent);
@@ -625,19 +625,9 @@ function RouteLoading() {
       const owner = source === 'damconuong' && dcn ? dcn : fmp || dcn;
       const page = Math.max(1, Math.floor(Number(params.get('page')) || 1));
       void queryClient.prefetchQuery(mixedBrowseOptions(queryClient, mixedFilters(params), mature, page,
-        owner, !!dcn && source === 'damconuong' || !!fmp && source === 'fapmanga'));
-    } else if (pathname === '/' || pathname.startsWith('/chapter/') ||
-        (pathname.startsWith('/manga/') && !state?.previewManga)) {
-      // A card with a preview may use a resolved QQ slug instead of the
-      // URL's legacy ID. Its own intent handler already prepares that key.
-      if (/^\/(manga|chapter)\/(?:fmp|dcn)--/.test(pathname)) return;
-      let current = true;
-      void import('./hooks/useApi').then(({ prepareCatalogRoute }) => {
-        if (current) prepareCatalogRoute(queryClient, pathname, mature);
-      }).catch(() => { /* The actual page still owns loading and errors. */ });
-      return () => { current = false; };
+        owner, (!!dcn && source === 'damconuong') || (!!fmp && source === 'fapmanga')));
     }
-  }, [pathname, search, state, viewer, mature, fmp]);
+  }, [pathname, search, viewer, mature, fmp]);
   return <PageLoader />;
 }
 

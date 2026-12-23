@@ -57,10 +57,13 @@ const ChapterList = ({
   const navigate = useNavigate();
 
   const sorted = useMemo(
-    () => (sortAsc ? [...chapters].sort((a, b) => (a.number ?? 0) - (b.number ?? 0)) : [...chapters].sort((a, b) => (b.number ?? 0) - (a.number ?? 0))),
+    () => [...chapters].sort((a, b) => (sortAsc ? 1 : -1) *
+      ((a.readOrder ?? a.number ?? 0) - (b.readOrder ?? b.number ?? 0))),
     [chapters, sortAsc]
   );
 
+  const newest = sortAsc ? sorted[sorted.length - 1] : sorted[0];
+  const showLatest = mangaId.startsWith('fmp-') && newest?.number >= 0 && newest.number !== chapters.length;
   const totalPages = Math.ceil(sorted.length / CHAPTERS_PER_PAGE);
   const paged = sorted.slice((page - 1) * CHAPTERS_PER_PAGE, page * CHAPTERS_PER_PAGE);
 
@@ -93,7 +96,9 @@ const ChapterList = ({
   return (
     <div>
       <div id="chapter-list-top" className="flex items-center justify-between mb-4">
-        <h3 className="text-lg font-comic text-gradient">{chapters.length} Chương</h3>
+        <h3 className="text-lg font-comic text-gradient">{chapters.length} Chương
+          {showLatest && <span className="ml-2 text-xs font-medium text-muted-foreground">Mới nhất · Chương {newest.number}</span>}
+        </h3>
         <div className="flex items-center gap-2">
           {totalPages > 1 && (
             <span className="text-xs text-muted-foreground">

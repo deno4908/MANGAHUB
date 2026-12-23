@@ -118,6 +118,9 @@ function chapterDisplay(
 
   if (!lastChapter) return fallbackLabel;
 
+  if (lastChapter.translationSource === 'fapmanga' && lastChapter.number < 0) {
+    return lastChapter.title || fallbackLabel;
+  }
   const chapterNumber = resolveReadableChapterNumber(lastChapter);
   if (isValidChapterNumber(chapterNumber)) {
     const formatted = formatChapterNumber(chapterNumber);

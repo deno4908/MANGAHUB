@@ -1110,10 +1110,7 @@ export const mangaApi = {
     if (options.lightweight) params.set('lightweight', 'true');
     if (options.includeOngoing === false) params.set('include_ongoing', 'false');
     const query = params.toString();
-    return publicApi<any>(`/api/manga/homepage${query ? `?${query}` : ''}`, {
-      timeoutMs: options.timeoutMs ?? 20_000, signal: options.signal,
-      priority: options.lightweight ? 'high' : 'auto',
-    });
+    return publicApi<any>(`/api/manga/homepage${query ? `?${query}` : ''}`, { timeoutMs: options.timeoutMs ?? 20_000, signal: options.signal });
   },
   getFeatured: (limit = 12) => publicApi<any>(`/api/manga/featured?limit=${limit}`),
   getMangaDexHomeBanner: (
@@ -1137,7 +1134,6 @@ export const mangaApi = {
     return publicApi<any>(`/api/manga/mangadex/home-banner?${query.toString()}`, {
       timeoutMs: options.timeoutMs ?? 15_000,
       signal: options.signal,
-      priority: options.lightweight ? 'high' : 'auto',
     });
   },
   getMangaDexViCatalog: (

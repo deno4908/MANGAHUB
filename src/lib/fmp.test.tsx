@@ -5,7 +5,14 @@ import { useSettingsStore } from '@/store/settingsStore';
 import { useUserStore } from '@/store/userStore';
 import { libraryChapterPath, libraryPath } from '@/hooks/usePrivateLibrary';
 import { adaptListData } from './adapters';
-import { libraryBase, libraryBook, libraryId } from './fmp';
+import { fmpChapterNumber, libraryBase, libraryBook, libraryId } from './fmp';
+
+it('keeps decimal chapters and special names distinct', () => {
+  expect(fmpChapterNumber('Chương 12,5')).toBe(12.5);
+  expect(fmpChapterNumber('0')).toBe(0);
+  expect(fmpChapterNumber('Bonus 3')).toBe(-1);
+  expect(fmpChapterNumber('Oneshot')).toBe(-1);
+});
 
 const initialUser = useUserStore.getState();
 const initialSettings = useSettingsStore.getState();

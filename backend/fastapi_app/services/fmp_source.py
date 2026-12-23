@@ -121,6 +121,9 @@ async def detail(book):
             pass
     if str(row.get("id")) != mid or not (item := card(row)):
         raise HTTPException(404)
+    # Some detail responses omit the tags already supplied by the genre index.
+    if head and head["tags"] and not item["tags"]:
+        item["raw"].update(category=head["raw"]["category"], tagsResolved=True)
     chapters = {}
     for i, ch in enumerate(row.get("chapters") or []):
         cid = str(ch.get("id") or "")
@@ -129,7 +132,7 @@ async def detail(book):
             continue
         name = str(ch.get("chapter_name") or "").strip()
         title = str(ch.get("chapter_title") or "").strip()
-        chapters[cid] = dict(token="fmp-ch-" + cid, name=name or title or str(i+1),
+        chapters[cid] = dict(token="fmp-ch-" + cid, name=name or title or "Chương chưa có tên",
             title=title, order=ch.get("order") or i+1, available=True,
             uploadDate=ch.get("publish_at") or "", group=ch.get("scanlation_group") or "")
     ordered = sorted(chapters.values(), key=lambda ch: ch["order"], reverse=True)

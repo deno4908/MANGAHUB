@@ -58,8 +58,9 @@ export function useLibraryCard(owner: string, manga: Manga) {
   const ref = useRef<HTMLDivElement>(null);
   const [near, setNear] = useState(false);
   const book = libraryBook(manga.id);
-  const needsTags = manga.source !== 'fapmanga' && !manga.libraryTagsResolved && manga.genres.length < 2;
-  const detail = owner && needsTags
+  const fmp = manga.source === 'fapmanga';
+  const needsTags = !fmp && !manga.libraryTagsResolved && manga.genres.length < 2;
+  const detail = owner && (needsTags || (fmp && !manga.genres.length))
     ? client.getQueryState<LibraryDetail>(['private-library', owner, 'detail', book]) : undefined;
   const known = detail?.data && !detail.isInvalidated && Date.now() - detail.dataUpdatedAt < 180_000
     ? detail.data : undefined;
@@ -67,7 +68,7 @@ export function useLibraryCard(owner: string, manga: Manga) {
     queryKey: ['private-library', owner, 'card', book],
     enabled: Boolean(owner && book && near && needsTags),
     queryFn: ({ signal }) => enqueue(client, owner, book, signal),
-    initialData: () => known && adaptMangaItem({ ...known, source: 'damconuong', id: manga.id, slug: manga.id }),
+    initialData: () => !fmp && known ? adaptMangaItem({ ...known, source: 'damconuong', id: manga.id, slug: manga.id }) : undefined,
     initialDataUpdatedAt: detail?.dataUpdatedAt,
     staleTime: query => query.state.data ? 60 * 60_000 : 30_000,
     gcTime: 20 * 60_000, retry: false,
@@ -86,7 +87,9 @@ export function useLibraryCard(owner: string, manga: Manga) {
     queryKey: ['private-library', owner, 'stats', book],
     queryFn: skipToken, gcTime:180_000,
   });
-  const card = data && needsTags
+  const card = fmp && known?.category?.length
+    ? { ...manga, genres: known.category.map(tag => tag.name), libraryCardTags: [] }
+    : data && needsTags
     ? { ...manga, libraryCardTags: data.libraryCardTags, genres: data.genres.length ? data.genres : manga.genres,
         tags: data.tags.length ? data.tags : manga.tags, author: data.author, status: data.status,
         chapters: manga.chapters[0]?.uploadDate ? manga.chapters : data.chapters }

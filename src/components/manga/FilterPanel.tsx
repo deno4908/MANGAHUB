@@ -1,10 +1,9 @@
 import { useFmpOwner } from '@/hooks/useFmpOwner';
 import { useLibraryOwner } from '@/hooks/usePrivateLibrary';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import { useCategories } from '@/hooks/useApi';
 import { useMangaStore } from '@/store/mangaStore';
 import { mangaApi } from '@/lib/api';
-import { adaptListData } from '@/lib/adapters';
 import TagBadge from './TagBadge';
 import { useSearchParams } from 'react-router-dom';
 import { X, SlidersHorizontal, TrendingUp, Clock3, Star, ArrowUpAZ, Languages, ChevronDown } from 'lucide-react';
@@ -84,7 +83,6 @@ const translatedLanguageOptions = [
 
 const FilterPanel = () => {
   const { filters, setFilter, resetFilters } = useMangaStore();
-  const queryClient = useQueryClient();
   const [searchParams] = useSearchParams();
   const isMangaDexSource = searchParams.get('source') === 'mangadex';
   const isAllSources = !isMangaDexSource && searchParams.get('source') !== 'truyenqq';
@@ -94,7 +92,7 @@ const FilterPanel = () => {
   const isLibrary = Boolean(owner) && searchParams.get('source') === 'damconuong';
   const { data: publicCategories = [] } = useCategories(isAllSources ? 'all' : isMangaDexSource ? 'mangadex' : 'truyenqq', !isLibrary && !onlyFmp);
   const genres = useQuery({
-    queryKey: ['private-library', owner, 'genres'], enabled: isLibrary,
+    queryKey: ['private-library', owner, 'genres'], enabled: Boolean(owner && isAllSources && !onlyFmp),
     queryFn: ({ signal }) => mangaApi.libraryGenres(signal), staleTime: 30 * 60_000, retry: 1,
   });
   const includeFmp = !!fmp && isAllSources && !isLibrary;
@@ -102,21 +100,18 @@ const FilterPanel = () => {
     queryKey: ['private-library', fmp, 'genres'], enabled: includeFmp,
     queryFn: ({signal}) => mangaApi.libraryGenres(signal, fmp), staleTime: 30 * 60_000, retry: 1,
   });
-  const categories = isLibrary ? genres.data || [] : onlyFmp ? extra.data || [] : includeFmp && extra.data
-    ? [...publicCategories, ...extra.data.filter(g => !publicCategories.some(c => c.slug === g.slug))] : publicCategories;
-
-  const prefetchGenre = (slug: string, pages: number[] = [1]) => {
-    if (!slug || isAllSources) return;
-    pages.forEach((page) => {
-      queryClient.prefetchQuery({
-        queryKey: ['manga', 'category', slug, page],
-        queryFn: async () => adaptListData(await mangaApi.getCategoryManga(slug, page)),
-        staleTime: 2 * 60 * 1000,
-        gcTime: 2 * 60 * 1000,
-      });
-    });
-  };
-
+  // Keep private tags in the owner's query only. Missing/slow private data
+  // must never hold up either public source or leak across a role change.
+  const categoryMap = new Map(publicCategories.map(tag => [tag.slug, tag]));
+  if (owner && isAllSources && !isLibrary) {
+    for (const tag of genres.data || []) {
+      if (tag.slug && tag.name && !categoryMap.has(tag.slug)) categoryMap.set(tag.slug, tag);
+    }
+  }
+  if (includeFmp) for (const tag of extra.data || []) {
+    if (tag.slug && tag.name && !categoryMap.has(tag.slug)) categoryMap.set(tag.slug, tag);
+  }
+  const categories = isLibrary ? genres.data || [] : onlyFmp ? extra.data || [] : [...categoryMap.values()];
   const toggleGenre = (slug: string) => {
     if (isLibrary) return setFilter('genres', filters.genres.includes(slug) ? [] : [slug]);
     const genres = filters.genres.includes(slug)
@@ -205,16 +200,7 @@ const FilterPanel = () => {
                     key={cat.slug}
                     tag={cat.name}
                     active={filters.genres.includes(cat.slug)}
-                    onMouseEnter={() => {
-                      if (isMangaDexSource || cat.source === 'mangadex') return;
-                      prefetchGenre(cat.slug, [1]);
-                    }}
-                    onClick={() => {
-                      if (!isMangaDexSource && cat.source !== 'mangadex') {
-                        prefetchGenre(cat.slug, [1]);
-                      }
-                      toggleGenre(cat.slug);
-                    }}
+                    onClick={() => toggleGenre(cat.slug)}
                   />
                 ))}
               </div>

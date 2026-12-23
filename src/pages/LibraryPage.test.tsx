@@ -152,6 +152,36 @@ it('opens an opted-in admin’s FMP title in the shared reader and closes it whe
   expect(screen.queryByAltText('Trang 1')).toBeNull();
 });
 
+it.each([[131, 125], [45, 22]])('keeps chapter %i separate from its position %i', async (number, count) => {
+  viewer('admin');
+  const chapters = Array.from({ length: count }, (_, i) => {
+    const label = i ? count - i : number;
+    return { token: 'fmp-ch-series--chap-' + label, name: String(label), order: count - i, available: true };
+  });
+  vi.spyOn(mangaApi, 'libraryDetail').mockResolvedValue({ ...detailFixture, chapters });
+  vi.spyOn(mangaApi, 'libraryPreferences').mockResolvedValue({ follow: [], bookmark: [] });
+  vi.spyOn(mangaApi, 'libraryChapter').mockResolvedValue({ pages: ['/fixture.jpg'] });
+  openLibrary('/manga/fmp--series');
+  expect(await screen.findByText('Mới nhất · Chương ' + number)).toBeInTheDocument();
+  fireEvent.click(screen.getByText(/Cũ.*Mới/));
+  expect(screen.queryByText('Chương ' + count)).toBeNull();
+  fireEvent.click(screen.getByText('Chương ' + number));
+  expect(await screen.findByText('/chapter/fmp--series.fmp-ch-series--chap-' + number)).toBeInTheDocument();
+  expect(await screen.findByText('Ch. ' + number)).toBeInTheDocument();
+});
+
+it('shows real FMP genres or marks missing genres without querying the other sources', () => {
+  viewer('admin');
+  const more = vi.spyOn(mangaApi, 'libraryMetadata');
+  const book = { source: 'fapmanga', id: 'fmp-sample', name: 'Sample', category: [{slug: 'drama', name: 'Drama'}] };
+  render(<QueryClientProvider client={client}><MemoryRouter>
+    <MangaGrid manga={[adaptMangaItem(book), adaptMangaItem({ ...book, id: 'fmp-other', name: 'Other', category: [] })]} />
+  </MemoryRouter></QueryClientProvider>);
+  expect(screen.getByText('Drama')).toBeInTheDocument();
+  expect(screen.getByText('Chưa phân loại')).toBeInTheDocument();
+  expect(more).not.toHaveBeenCalled();
+});
+
 it('rejects a direct FMP chapter link before requesting data with a different viewer’s 18+ setting', async () => {
   viewer('admin');
   useSettingsStore.setState({ loaded: true, matureViewer: 'reader' });

@@ -1,5 +1,5 @@
 import { useFmpOwner } from '@/hooks/useFmpOwner';
-import { isFmp, libraryId } from '@/lib/fmp';
+import { fmpChapterNumber, isFmp, libraryId } from '@/lib/fmp';
 import { lazy, useEffect, useMemo } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, Navigate, useNavigate, useParams } from 'react-router-dom';
@@ -80,15 +80,15 @@ function LibraryContent({ owner, book, token }: { owner: string; book: string; t
   const latest = saved && migratedId ? { ...saved, chapter_id: migratedId } : saved;
   // Keep the newest-first source list intact for follow notifications.
   const chapters = useMemo<Chapter[]>(() => (data?.chapters || []).map(ch => {
-    const number = isFmp(book) && ch.order != null ? ch.order : parseChapterNumber(ch.name) ?? ch.order ?? -1;
+    const number = isFmp(book) ? fmpChapterNumber(ch.name) : parseChapterNumber(ch.name) ?? ch.order ?? -1;
     const simple = /^(?:chap(?:ter)?|chương)?\s*\d+(?:[.,]\d+)?$/i.test(ch.name.trim());
     return {
-      id: ch.token, mangaId: id, number, title: ch.title || (simple ? 'Chương ' + number :
+      id: ch.token, mangaId: id, number, readOrder: isFmp(book) ? ch.order : undefined, title: ch.title || (simple ? 'Chương ' + number :
         (number >= 0 ? ch.name.replace(/^\s*\[(?:chap(?:ter)?|chương)\s*\d+(?:[.,]\d+)?\]\s*[-:]?\s*/i, '') || 'Chương ' + number : ch.name)),
       pages: [], uploadDate: ch.uploadDate || '', scanlationGroup: ch.group || data?.uploader || '',
       translationSourceLabel: isFmp(book) ? 'FapManga' : 'DCN',
     };
-  }).sort((a, b) => a.number - b.number), [id, book, data?.chapters, data?.uploader]);
+  }).sort((a, b) => (a.readOrder ?? a.number) - (b.readOrder ?? b.number)), [id, book, data?.chapters, data?.uploader]);
   const readerChapters = useMemo(() => token ? chapters.map(ch => ({ ...ch, translationSource: source, translationSourceLabel: isFmp(book) ? 'FapManga' : 'Dâm Cô Nương' })) : [], [chapters, token, book, source]);
   const migrated = token && data?.chapters.find(ch => ch.legacyToken === token);
   if (migrated) return <Navigate replace to={libraryChapterPath(book, migrated.token)} />;

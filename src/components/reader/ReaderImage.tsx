@@ -4,7 +4,6 @@ import { getMangaDexImageFallback, getPreferredMangaDexImageUrl, isMangaDexImage
 import { acquireReaderImage, cachedCover, canCacheReaderImage, invalidateCover } from '@/lib/coverCache';
 import { observeReaderPage, observeReaderRecovery } from '@/lib/readerViewport';
 import { recordImageDemand, recordImagePaint, recordNativePage } from '@/lib/imageTiming';
-import { watchImageReady } from '@/lib/imageReady';
 
 interface ReaderImageProps {
   src: string;
@@ -35,8 +34,6 @@ const ReaderImage = memo(({ src, alt, index, imageFit, pageGap, onVisible, prior
   const [naturalSize, setNaturalSize] = useState<{ w: number; h: number } | null>(null);
   const [download, setDownload] = useState<{ key: string; url: string }>();
   const imgRef = useRef<HTMLDivElement>(null);
-  const imageRef = useRef<HTMLImageElement>(null);
-  const delivered = useRef<HTMLImageElement | null>(null);
   const resourceRef = useRef<ReturnType<typeof acquireReaderImage>>();
   const began = useRef(0);
   const failedAt = useRef(0);
@@ -68,8 +65,7 @@ const ReaderImage = memo(({ src, alt, index, imageFit, pageGap, onVisible, prior
     });
   }, [index]);
 
-  useLayoutEffect(() => {
-    delivered.current = null;
+  useEffect(() => {
     began.current = 0;
     setLoaded(false);setError(false);setWaiting(false);setAttempt(0);setNaturalSize(null);
   }, [src, cycle]);
@@ -93,8 +89,6 @@ const ReaderImage = memo(({ src, alt, index, imageFit, pageGap, onVisible, prior
   const key = `${activeSrc}:${cycle}:${attempt}`;
   const managed = inView && canCacheReaderImage(activeSrc);
   const completeImage = useCallback((image: HTMLImageElement) => {
-    if (image !== imageRef.current || delivered.current === image) return;
-    delivered.current = image;
     if (managed) recordImagePaint(url);
     else recordNativePage(image.currentSrc || image.src, true);
     setNaturalSize({ w:image.naturalWidth, h:image.naturalHeight });setLoaded(true);
@@ -112,20 +106,20 @@ const ReaderImage = memo(({ src, alt, index, imageFit, pageGap, onVisible, prior
   // Own proxies need the verified website token and QQ relay recovery. Native
   // CDN URLs remain ordinary images, preserving their direct download speed.
   useEffect(() => {
-    if (!inView || error || waiting || !managed || delivered.current) return;
+    if (!inView || error || waiting || !managed) return;
     let disposed = false;
     // The observer already limits this to the lookahead window. Set the network
     // hint before dispatch, since promotion cannot reprioritize a sent fetch.
     const connection = (navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
     const constrained = document.hidden || connection?.saveData || connection?.effectiveType?.endsWith('2g');
-    const resource = acquireReaderImage(url, visible ? 'visible' : constrained ? 'prefetch' : ahead ?? 'prefetch', index === 0);
+    const resource = acquireReaderImage(url, visible ? 'visible' : constrained ? 'prefetch' : ahead ?? 'prefetch');
     resourceRef.current = resource;
     void resource.promise.then(objectUrl => { if (!disposed) setDownload({ key, url: objectUrl }); },
       reason => { if (!disposed) failed(reason); });
     return () => { disposed = true;resource.release();if (resourceRef.current === resource) resourceRef.current = undefined; };
     // Visibility only sets the priority at acquisition. Scrolling must not
     // cancel an in-flight download or replace an already decoded <img>.
-  }, [key, inView, managed, error, waiting, url, failed, index]);
+  }, [key, inView, managed, error, waiting, url, failed]);
 
   useEffect(() => {
     resourceRef.current?.setVisible(visible);
@@ -134,15 +128,9 @@ const ReaderImage = memo(({ src, alt, index, imageFit, pageGap, onVisible, prior
 
   useEffect(() => {
     if (!inView || loaded || error || waiting || managed) return;
-    const timer = window.setTimeout(() => {
-      // A delayed timer can run before load when the browser resumes a tab.
-      // Keep the completed image instead of retrying it through the proxy.
-      const image = imageRef.current;
-      if (image?.complete && image.naturalWidth > 0) completeImage(image);
-      else failed();
-    }, /\/truyenqq\/image\//.test(activeSrc) ? 25_000 : 18_000);
+    const timer = window.setTimeout(failed, /\/truyenqq\/image\//.test(activeSrc) ? 25_000 : 18_000);
     return () => window.clearTimeout(timer);
-  }, [key, activeSrc, inView, loaded, error, waiting, failed, managed, completeImage]);
+  }, [key, activeSrc, inView, loaded, error, waiting, failed, managed]);
 
   // A native MangaDex request can hang without firing onError. Give only
   // one visible, still blank page an early turn on the normal proxy route.
@@ -219,7 +207,7 @@ const ReaderImage = memo(({ src, alt, index, imageFit, pageGap, onVisible, prior
         if (waiting || error) {
           if (error || retryAfterAt.current <= Date.now()) setCycle(value => value + 1);
           else wakeRecovery(value => value + 1);
-        } else if (!managed || download?.key === key) wakeRecovery(value => value + 1);
+        } else if (managed && download?.key === key) wakeRecovery(value => value + 1);
       }
     };
     // A long-hidden, distant page can exhaust its recovery window. Resume it
@@ -244,15 +232,6 @@ const ReaderImage = memo(({ src, alt, index, imageFit, pageGap, onVisible, prior
     if (managed && imageSrc) recordImageDemand(url);
   }, [managed, imageSrc, url]);
 
-  useEffect(() => {
-    const image = imageRef.current;
-    if (!image || !imageSrc || loaded || waiting || error || document.hidden) return;
-    // Upcoming blobs already have a bounded speculative decode queue.
-    // Never create parallel decode jobs for distant pages while scrolling.
-    if (!priority && !visible) return;
-    return watchImageReady(image, completeImage, priority);
-  }, [imageSrc, key, loaded, waiting, error, priority, visible, recoveryWake, completeImage]);
-
   return (
     <div ref={imgRef} data-reader-page={index} style={{ marginBottom: `${pageGap}px` }} className="relative w-full min-w-0 max-w-full overflow-hidden">
       {!loaded && !error && <div className={`flex w-full items-center justify-center bg-secondary/50 ${inView ? 'animate-pulse' : ''}`} style={placeholder}>
@@ -264,7 +243,7 @@ const ReaderImage = memo(({ src, alt, index, imageFit, pageGap, onVisible, prior
           className="flex items-center gap-2 px-4 py-2 rounded-lg bg-primary text-primary-foreground text-sm font-bold hover:opacity-90 transition-opacity">
           <RefreshCw className="w-4 h-4" /> Thử lại
         </button>
-      </div> : inView && !waiting && imageSrc ? <img ref={imageRef} key={key} src={imageSrc} alt={alt}
+      </div> : inView && !waiting && imageSrc ? <img key={key} src={imageSrc} alt={alt}
         className={`${fitClass} select-none ${loaded ? '' : 'invisible absolute'}`} loading="eager" decoding="async"
         fetchPriority={visible || ahead === 'near' ? 'high' : 'auto'} referrerPolicy="no-referrer" draggable={false}
         onLoad={event => completeImage(event.currentTarget)}

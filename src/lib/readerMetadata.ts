@@ -44,6 +44,7 @@ export function mergeReaderChapters(lists: ReaderChapter[][], currentId: string)
 }
 
 export interface ReaderChapter {
+  readOrder?: number;
   id: string;
   number: number;
   title: string;

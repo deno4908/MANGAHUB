@@ -348,6 +348,12 @@ def _looks_like_mangadex_hotlink_placeholder(data: bytes) -> bool:
                 return False
 
             sample = image.convert("RGB").resize((64, 64))
+            # White requires all three channels >= 235. Even one channel
+            # below the required pixel count rules out the placeholder.
+            # Histogram counts are computed by Pillow in native code.
+            hist = sample.histogram()
+            if any(sum(hist[c + 235:c + 256]) < 0.62 * 4096 for c in (0, 256, 512)):
+                return False
             stat = ImageStat.Stat(sample)
             mean = stat.mean
             extrema = stat.extrema
@@ -1060,18 +1066,31 @@ def _compact_card(body: bytes) -> bytes:
         _variant_encoder.release()
 
 
-def _cached_card_bytes(key: str, request: Request) -> bytes | None:
-    """Only the same small, validated local files as the protected card endpoint."""
+def _card_file(key: str):
     if _QQ_CARD.fullmatch(key):
         from fastapi_app.routers import truyenqq
         identity = f"cover:{key[2:]}:256"
         digest = "qq-v1-" + hashlib.sha256(identity.encode()).hexdigest()
-        hit = truyenqq._cached_image(digest, request, 86400)
-    elif _MD_CARD.fullmatch(key):
+        return truyenqq._cached_image_file(digest, 86400)
+    if _MD_CARD.fullmatch(key):
         source = "https://uploads.mangadex.org/covers/" + key[2:]
-        hit = _cached_image_response(CACHE_DIR / _cache_key(source), request)
-    else:
+        path = CACHE_DIR / _cache_key(source)
+        try:
+            return path, path.stat()
+        except OSError:
+            return None
+
+
+def _cached_card_bytes(key: str, request: Request) -> bytes | None:
+    """Only the same small, validated local files as the protected card endpoint."""
+    current = _card_file(key)
+    if not current:
         return None
+    path, info = current
+    if key.startswith('q:'):
+        hit = _serve_cached_file(path, info, request, EXT_CONTENT_TYPE[path.suffix], {})
+    else:
+        hit = _cached_image_response(path, request)
     body = getattr(hit, "body", None)
     return body if body and len(body) <= 128 * 1024 else None
 

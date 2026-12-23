@@ -50,6 +50,7 @@ export interface Manga {
 export type ChapterTranslationSource = 'mangadex' | 'local' | 'truyenqq' | 'damconuong' | 'fapmanga';
 
 export interface Chapter {
+  readOrder?: number;
   id: string;
   mangaId: string;
   number: number;

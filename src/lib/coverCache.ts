@@ -35,8 +35,7 @@ type Entry = {
   timeout: number;
   queuedAt: number;
   reader: boolean;
-  firstPage: boolean;
-  leftViewport?: boolean;
+  firstQQ: boolean;
   card?: string;
   coldCard?: boolean;
   thumbnailId?: string;
@@ -222,7 +221,7 @@ async function complete(entry: Entry, response: Response, sentAt: number, packet
   entry.expires = Date.now() + lifetime(entry);
   if (entry.thumbnailId) entry.borrowedUntil = Date.now() + TTL;
   bytes += blob.size;
-  if ((background(entry.priority) || entry.firstPage) && blob.size <= 512 * 1024) {
+  if ((background(entry.priority) || entry.firstQQ) && blob.size <= 512 * 1024) {
     void decodeSoon(entry.objectUrl).catch(() => {});
   }
   return entry.objectUrl;
@@ -339,11 +338,9 @@ function pump(flush = false) {
   // normal throughput automatically when recent transfers become fast again.
   const lead = imageNetworkLead();
   const phone = window.innerWidth <= 768;
-  // A slow first byte alone says little about available bandwidth. Restore
-  // the regular reader queue after two fast bodies, keeping grid caps intact.
-  const slowGrid = lead >= 8 && (packets > 0 || waiting.some(job => !job.reader) ||
-    Array.from(active).some(job => !job.reader));
-  const congested = slowGrid || ((lead >= 8 || phone && lead > 0) && !hasFastImageBodies());
+  // At moderate latency a phone used to serialize even short transfers
+  // into multiple round trips. Still back off on a slow body or severe delay.
+  const congested = lead >= 8 || (phone && lead > 0 && !hasFastImageBodies());
   const limit = congested ? (phone ? 5 : 7) : MAX_ACTIVE;
   // Keep background traffic behind foreground requests. A large grid can
   // use four packets instead of splitting later rows into individual GETs.
@@ -353,7 +350,6 @@ function pump(flush = false) {
     // An image promoted into the viewport no longer occupies a background
     // slot. Count the current priorities, including active reader promotions.
     let prefetching = backgroundPackets;
-    let trailing = 0;
     let opening = false;
     let coldCards = 0;
     let nearReader = false;
@@ -361,16 +357,14 @@ function pump(flush = false) {
     for (const job of active) {
       if (job.coldCard) coldCards++;
       if (background(job.priority)) prefetching++;
-      if (job.leftViewport && background(job.priority)) trailing++;
-      if (job.firstPage && job.priority === 'visible' && job.users) opening = true;
-      if (job.reader && job.priority === 'near' && !job.leftViewport) nearReader = true;
+      if (job.firstQQ && job.priority === 'visible' && job.users) opening = true;
+      if (job.reader && job.priority === 'near') nearReader = true;
       if (job.reader && job.priority === 'visible' && job.users) visibleReader = true;
     }
     // If latency rises while the old grid is still in flight, the reduced
     // limit can already be exceeded. Keep one reader slot even then, without
     // exceeding the normal ceiling or cancelling work that's being delivered.
-    const openingOnly = active.size + packets >= limit && visibleReader;
-    if (openingOnly && opening) return;
+    if (active.size + packets >= limit && visibleReader) return;
     const backgroundLimit = opening && (phone || congested) ? 1 : congested ? 2 : MAX_PREFETCH_ACTIVE;
     // On a slow connection reserve one slot for a newly opened chapter.
     // Never interrupt an active download to make room for the first page.
@@ -380,32 +374,23 @@ function pump(flush = false) {
     let next = -1, best = Infinity;
     for (let i = 0; i < waiting.length; i++) {
       const candidate = waiting[i];
-      // A page still in flight from the last chapter can count as visible
-      // during navigation. Allow only the new first page past that soft cap.
-      if (openingOnly && !(candidate.firstPage && candidate.priority === 'visible')) continue;
       // An empty server cache turns packets into individual source reads.
       // Bound these alone, reserving capacity for navigation and the reader.
       if (candidate.coldCard && coldCards >= (phone ? 6 : 8)) continue;
       if (reserve && !(candidate.reader && candidate.priority === 'visible')) continue;
-      // A sent page that has scrolled offscreen is still charged to the
-      // connection limit. Restore the reader's forward slots, but only
-      // lend them to imminent pages during startup or on a slow link.
-      const imminent = candidate.reader && candidate.priority === 'near';
-      const forward = imminent || (candidate.reader && !congested && !opening);
-      const used = forward ? prefetching - trailing : prefetching;
-      if (used >= backgroundLimit && background(candidate.priority)) {
+      if (prefetching >= backgroundLimit && background(candidate.priority)) {
         // A slow link can leave both reduced slots occupied by the previous
         // screen. Borrow one of the normal four slots for the next reader
         // page, retaining the final slot for a visible page or chapter jump.
         if (!congested || opening || nearReader || prefetching >= MAX_PREFETCH_ACTIVE ||
-            !imminent) continue;
+            !candidate.reader || candidate.priority !== 'near') continue;
       }
       if (candidate.card && background(candidate.priority) && batchEnabled() &&
           (packets >= maxPackets || phone && packets >= 2 && packets > backgroundPackets)) continue;
-      // A freshly opened chapter takes the first free slot even while the
+      // A freshly opened QQ chapter takes the first free slot even while the
       // last screen's images are still handing over. Respect background caps.
       const rank = priorityOrder[candidate.priority] * 3 +
-        (candidate.firstPage ? 0 : candidate.reader ? 1 : 2);
+        (candidate.firstQQ ? 0 : candidate.reader ? 1 : 2);
       if (rank >= best) continue;
       next = i;
       best = rank;
@@ -465,32 +450,6 @@ export function cachedCover(value: string): string | undefined {
   return entry?.objectUrl && (entry.expires > Date.now() || entry.users > 0) ? entry.objectUrl : undefined;
 }
 
-// A recovered At-Home page can outlive the 60s host failure cooldown.
-// Accept only a validated content-addressed proxy entry, including when
-// MangaDex has rotated delivery hosts. Never match other quality variants.
-export function preparedMangaDexPage(proxy: string): boolean {
-  if (!entries.size) return false;
-  const entry = sharedEntry(proxy);
-  return !!entry?.pageIdentity && !entry.controller.signal.aborted &&
-    (entry.objectUrl ? entry.expires > Date.now() : entry.users > 0);
-}
-
-// A card -> detail or banner transition can display the already downloaded
-// card while waiting for full resolution. Never resolve the large request
-// with the small blob, and only match the exact artwork on our own origin.
-export function cachedThumbnail(value: string) {
-  if (!value?.startsWith(API_BASE + '/api/')) return;
-  let key: string;
-  if (/^\/api\/manga\/(?:truyenqq\/cover|mangadex-cover)\/[\w-]+(?:\?size=512)?$/.test(value.slice(API_BASE.length))) {
-    key = value.replace(/\?size=512$/, '') + '?size=256';
-  } else if (value.endsWith('.512.jpg') && value.startsWith(API_BASE + '/api/images/img?url=') &&
-             !/[&#]/.test(value) && mangaDexThumbnail(value, false)) {
-    key = value.slice(0, -8) + '.256.jpg';
-  } else return;
-  const entry = entries.get(key);
-  if (entry?.objectUrl && entry.expires > Date.now()) return { key, src: entry.objectUrl };
-}
-
 // The previous grid releases its preload handles immediately after navigation.
 // Subscribe in the same commit, before the new grid's first observer callback.
 export function pendingCover(value: string): boolean {
@@ -518,7 +477,7 @@ export function invalidateCover(value: string) {
   if (entry?.objectUrl) discard(entry);
 }
 
-export function acquireCover(key: string, priority: CoverPriority = 'normal', timeout = 15_000, reader = false, firstPage = false) {
+export function acquireCover(key: string, priority: CoverPriority = 'normal', timeout = 15_000, reader = false) {
   let entry = sharedEntry(key);
   if (entry?.objectUrl && entry.expires <= Date.now() && !entry.users) { discard(entry); entry = sharedEntry(key); }
   if (!entry) {
@@ -526,7 +485,7 @@ export function acquireCover(key: string, priority: CoverPriority = 'normal', ti
     const promise = new Promise<string>((yes, no) => { resolve = yes; reject = no; });
     entry = { key, users: 0, controller: new AbortController(), started: false, promise, resolve, reject,
       bytes: 0, expires: 0, priority, demands: new Map(), timeout, reader, queuedAt: performance.now(),
-      firstPage: reader && (firstPage || key.startsWith(API_BASE + '/api/manga/truyenqq/image/') && /\/1(?:\?|$)/.test(key)),
+      firstQQ: reader && key.startsWith(API_BASE + '/api/manga/truyenqq/image/') && key.endsWith('/1'),
       card: reader ? undefined : batchCard(key), thumbnailId: mangaDexThumbnail(key, false),
       pageIdentity: mangaDexPage(key) };
     if (entry.card && knownCardMiss(entry.card)) {
@@ -540,8 +499,6 @@ export function acquireCover(key: string, priority: CoverPriority = 'normal', ti
   const owner = Symbol();
   current.demands.set(owner, priority);
   if (reader) current.reader = true;
-  if (reader && firstPage) current.firstPage = true;
-  if (priority === 'visible') current.leftViewport = false;
   if (priorityOrder[priority] < priorityOrder[current.priority]) current.priority = priority;
   current.users++;
   // Touch the entry so eviction favors images from older pages.
@@ -558,13 +515,8 @@ export function acquireCover(key: string, priority: CoverPriority = 'normal', ti
     for (const value of current.demands.values()) {
       if (priorityOrder[value] < priorityOrder[best]) best = value;
     }
-    // The browser keeps its sent fetch. Account for the latest viewport here
-    // so an offscreen page no longer occupies the visible reader reservation.
-    if (best === current.priority) return;
-    if (current.started && current.reader) {
-      if (best === 'visible') current.leftViewport = false;
-      else if (current.priority === 'visible') current.leftViewport = true;
-    }
+    // A sent fetch cannot be reprioritized. Let it finish without restarting.
+    if (best === current.priority || current.started && priorityOrder[best] > priorityOrder[current.priority]) return;
     current.priority = best;
     pump();
   }
@@ -633,8 +585,8 @@ export function canCacheReaderImage(url: string) {
   return typeof URL.createObjectURL === 'function' && isProtectedImage(url);
 }
 
-export function acquireReaderImage(url: string, priority: CoverPriority = 'normal', firstPage = false) {
-  return acquireCover(url, priority, 25_000, true, firstPage);
+export function acquireReaderImage(url: string, priority: CoverPriority = 'normal') {
+  return acquireCover(url, priority, 25_000, true);
 }
 
 // A fast scroll can leave skipped pages in the one-shot observer queue.
@@ -655,7 +607,7 @@ export function prioritizeReaderImages(urls: string[]) {
 
 export function warmReaderImages(urls: string[], priority: 'visible' | 'near' | 'prefetch' = 'prefetch'): () => void {
   const resources = [...new Set(urls)].filter(canCacheReaderImage).slice(0, 6)
-    .map((url, index) => acquireReaderImage(url, priority, priority === 'visible' && index === 0));
+    .map(url => acquireReaderImage(url, priority));
   resources.forEach(resource => { void resource.promise.then(resource.release, resource.release); });
   return () => resources.forEach(resource => resource.release());
 }

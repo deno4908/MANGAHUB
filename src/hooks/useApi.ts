@@ -1,7 +1,7 @@
 /**
  * React Query hooks for all API endpoints.
  */
-import { queryOptions, useQuery, useMutation, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { queryOptions, useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useMemo } from 'react';
 import { searchPageOptions } from '@/lib/searchQuery';
 import { catalogRetryDelay } from '@/lib/retryAfter';
@@ -27,14 +27,14 @@ import {
   adaptCategories,
   thumbUrl,
 } from "@/lib/adapters";
-import { MANGADEX_ID_RE, normalizeMangaDexId, resolveMangaRoute } from "@/lib/mangaLinks";
-import { chapterQueryOptions, prepareReader } from "@/lib/chapterQuery";
+import { MANGADEX_ID_RE, normalizeMangaDexId } from "@/lib/mangaLinks";
+import { chapterQueryOptions } from "@/lib/chapterQuery";
 import { invalidateMangaRealtimeQueries } from "@/lib/querySync";
-import { mangaDetailQueryKey, MANGADEX_FAST_CHAPTER_LIMIT } from "@/lib/mangaDetailQuery";
-import { parseQQChapter } from "@/lib/readerMetadata";
+import { mangaDetailQueryKey } from "@/lib/mangaDetailQuery";
 import type { Manga } from "@/types/manga";
 import { isMatureManga } from "@/lib/contentFilter";
 import { MANGADEX_TAGS } from "@/lib/mangaDexTags";
+import { QQ_GENRES, mergeQQGenres } from "@/lib/truyenqqGenres";
 import { useSettingsStore } from "@/store/settingsStore";
 import { useReaderStore } from '@/store/readerStore';
 import { historyTime, mergeReadingHistory, latestReadingHistory, type ReadingHistory } from '@/lib/readingHistory';
@@ -208,15 +208,16 @@ function warmHomepageCovers(items: Manga[], signal: AbortSignal, showMature: boo
        ...visible.slice(0, 3).map(item => item.source !== 'uploaded' ? resolveCardCover(item).primary : item.cover)];
   const unique = [...new Set(urls)];
   if (!unique.length) return;
-  // A fetch already sent at low priority cannot be promoted when the hero
-  // mounts. Give only the leading artwork of each feed the foreground slot.
-  const releaseFirst = warmCovers(unique.slice(0, 1), 'visible');
+  const releaseFirst = warmCovers(unique.slice(0, 1), 'near');
   const releaseRest = unique.length > 1 ? warmCovers(unique.slice(1)) : undefined;
   signal.addEventListener('abort', () => { releaseFirst(); releaseRest?.(); }, { once: true });
 }
 
-function featuredOptions(showMature: boolean) {
-  return queryOptions({
+/** Publish one initial snapshot; recover missing sources without blocking it. */
+export function useHomepageCombined(maxChapters = 120, showMature = false) {
+  const client = useQueryClient();
+  const queryKey = ["manga", "homepage", "complete-latest-v3", maxChapters, showMature];
+  const featuredQuery = useQuery({
     queryKey: ["manga", "featured", 12],
     queryFn: async ({ signal }) => {
       const featured = adaptListData(await mangaApi.getFeatured(12));
@@ -228,11 +229,7 @@ function featuredOptions(showMature: boolean) {
     retry: 1,
     refetchOnWindowFocus: false,
   });
-}
-
-function homepageOptions(client: QueryClient, maxChapters: number, showMature: boolean) {
-  const queryKey = ["manga", "homepage", "complete-latest-v3", maxChapters, showMature];
-  return queryOptions<HomepageSnapshot>({
+  const homeQuery = useQuery({
     queryKey,
     queryFn: async ({ signal }) => {
       const previous = client.getQueryData<HomepageSnapshot>(queryKey);
@@ -328,13 +325,6 @@ function homepageOptions(client: QueryClient, maxChapters: number, showMature: b
     },
     refetchIntervalInBackground: false,
   });
-}
-
-/** Publish one initial snapshot; recover missing sources without blocking it. */
-export function useHomepageCombined(maxChapters = 120, showMature = false) {
-  const client = useQueryClient();
-  const featuredQuery = useQuery(featuredOptions(showMature));
-  const homeQuery = useQuery(homepageOptions(client, maxChapters, showMature));
   const data = useMemo(() => homeQuery.data ? { ...homeQuery.data, featured: featuredQuery.data } : undefined,
     [homeQuery.data, featuredQuery.data]);
   return { ...homeQuery, data };
@@ -541,31 +531,6 @@ export function useMangaDetail(slug: string | undefined, options: UseMangaDetail
   return useQuery(mangaDetailOptions(slug, options));
 }
 
-// On a cold navigation the shell can start the selected screen's normal
-// requests while React is still waiting for the rest of its page code.
-// Never predict another route, inspect a private book, or retry on unmount.
-export function prepareCatalogRoute(client: QueryClient, path: string, showMature: boolean) {
-  if (path === '/') {
-    void client.prefetchQuery(homepageOptions(client, 120, showMature));
-    void client.prefetchQuery(featuredOptions(showMature));
-    return;
-  }
-  const match = /^\/(manga|chapter)\/([a-zA-Z0-9._-]+)\/?$/.exec(path);
-  if (!match || /^(dcn|fmp)--/.test(match[2])) return;
-  const [, route, id] = match;
-  if (route === 'chapter') {
-    const token = normalizeMangaDexId(id) || (parseQQChapter(id) && id);
-    if (token && !client.getQueryState(chapterQueryOptions(token).queryKey)) void prepareReader(client, token);
-    return;
-  }
-  const { identifier, source } = resolveMangaRoute(undefined, id);
-  if (!identifier) return;
-  const options = mangaDetailOptions(identifier, {
-    maxMangaDexChapters: source === 'mangadex' ? MANGADEX_FAST_CHAPTER_LIMIT : 'all',
-  });
-  if (!client.getQueryState(options.queryKey)) void client.prefetchQuery({ ...options, retry: false });
-}
-
 export function useChapter(chapterId: string | undefined) {
   return useQuery(chapterQueryOptions(chapterId, true));
 }
@@ -584,20 +549,23 @@ export function useSearch(keyword: string, page = 1, enabled = true, genres: str
 
 export function useCategories(source: 'all' | 'mangadex' | 'truyenqq' = 'all', enabled = true) {
   const showMature = useSettingsStore(s => s.settings.privacy.showMatureContent);
+  const client = useQueryClient();
+  const queryKey = ["manga", "categories", 'native-v3', source === 'mangadex' ? 'mangadex' : 'truyenqq'];
   return useQuery({
     enabled,
-    queryKey: ["manga", "categories", 'native-v2', source === 'mangadex' ? 'mangadex' : 'truyenqq'],
-    initialData: source === 'mangadex' ? MANGADEX_TAGS : undefined,
+    queryKey,
+    initialData: source === 'mangadex' ? MANGADEX_TAGS : QQ_GENRES,
+    initialDataUpdatedAt: source === 'mangadex' ? undefined : 0,
+    retry: false,
     queryFn: async () => {
       if (source === 'mangadex') return MANGADEX_TAGS;
-      const data = await mangaApi.getCategories();
-      const otruyenCats = adaptCategories(data);
-      // 'di-gioi' is an OTruyen alias of 'xuyen-khong' (both = isekai) → deduplicate
-      // 'chuyen-sinh'/'reincarnation' are intentionally kept separate (NOT isekai aliases)
-      const ISEKAI_ALIAS_SLUGS = new Set(['di-gioi']);
-      // Remove OTruyen entries that duplicate the merged isekai entry
-      const filteredOtruyen = otruyenCats.filter((c) => !ISEKAI_ALIAS_SLUGS.has(c.slug));
-      return filteredOtruyen;
+      try {
+        const live = adaptCategories(await mangaApi.getCategories());
+        if (live.length) return mergeQQGenres(live);
+      } catch {
+        // A slow or failed refresh cannot remove the verified filter menu.
+      }
+      return client.getQueryData<ReturnType<typeof adaptCategories>>(queryKey) || QQ_GENRES;
     },
     select: categories => {
       const existingSlugs = new Set(categories.map(category => category.slug));
