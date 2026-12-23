@@ -5,7 +5,7 @@ export interface Manga {
   id: string;
   /** Source-native human slug. OTruyen detail APIs still resolve by slug. */
   slug?: string;
-  source?: 'truyenqq' | 'mangadex' | 'uploaded' | 'damconuong';
+  source?: 'truyenqq' | 'mangadex' | 'uploaded' | 'damconuong' | 'fapmanga';
   title: string;
   altTitle?: string;
   author: string;
@@ -47,7 +47,7 @@ export interface Manga {
   externalUrl?: string;
 }
 
-export type ChapterTranslationSource = 'mangadex' | 'local' | 'truyenqq' | 'damconuong';
+export type ChapterTranslationSource = 'mangadex' | 'local' | 'truyenqq' | 'damconuong' | 'fapmanga';
 
 export interface Chapter {
   id: string;

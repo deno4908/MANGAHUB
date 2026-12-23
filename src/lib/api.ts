@@ -1,4 +1,5 @@
 import { fetchWithTimeout } from "./http";
+import { libraryBase } from './fmp';
 import { readLibraryLines, readLibrarySuggestions } from './libraryStream';
 import { batchReadUrl, usesStandbyTicket } from './bootstrapOrigin';
 import { previewRequest } from './cardPreviews';
@@ -636,6 +637,7 @@ function isKnownSessionRequest(url: string): boolean {
       path === "/auth/change-password" ||
       path === "/auth/reset-password" ||
       path.startsWith("/api/admin/") ||
+      path.startsWith("/api/fmp/") ||
       path.startsWith("/api/users/") ||
       path.startsWith("/api/bookmarks/") ||
       path.startsWith("/api/history/") ||
@@ -862,7 +864,7 @@ function apiResponse(path: string, options?: ApiRequestInit) {
 }
 
 function adminURL(path: string) {
-  const local = path.startsWith('/api/admin/library/') && typeof window !== 'undefined' &&
+  const local = (path.startsWith('/api/admin/library/') || path.startsWith('/api/fmp/')) && typeof window !== 'undefined' &&
     window.location.origin === 'https://standby.mangahub.art';
   return (local ? window.location.origin : API_BASE) + path;
 }
@@ -1058,7 +1060,7 @@ export type LibraryStats = { rating_average:number; rating_count:number; my_scor
 export type LibraryDetail = Partial<LibraryStats> & {
   name: string; cover_url: string; content: string; author?: string[]; uploader?: string; translator?: boolean; category?: { name: string; slug?: string }[];
   status?: string; updatedAt?: string; latest?: string; latestToken?: string;
-  chapters: { token: string; legacyToken?: string; name: string; uploadDate?: string; path?: string; available: boolean }[];
+  chapters: { token: string; order?: number; title?: string; group?: string; legacyToken?: string; name: string; uploadDate?: string; path?: string; available: boolean }[];
 };
 export type LibraryMetadata = Omit<LibraryDetail, 'content' | 'chapters'> & {
   id: string; tagsResolved?: boolean; cardTags?: string[];
@@ -1082,18 +1084,18 @@ export const mangaApi = {
     });
     return rows;
   },
-  libraryUpdates: (signal: AbortSignal) =>
-    admin<import('@/types/manga').Notification[]>('/api/admin/library/updates', { signal, cache: 'no-store' }),
-  editLibraryUpdates: (change: {id: string; op: 'read' | 'delete'}) =>
-    admin<import('@/types/manga').Notification[]>('/api/admin/library/updates', {
+  libraryUpdates: (signal: AbortSignal, owner = '') =>
+    admin<import('@/types/manga').Notification[]>(libraryBase(owner) + '/updates', { signal, cache: 'no-store' }),
+  editLibraryUpdates: (change: {id: string; op: 'read' | 'delete'}, owner = '') =>
+    admin<import('@/types/manga').Notification[]>(libraryBase(owner) + '/updates', {
       method: 'POST', body: JSON.stringify(change), cache: 'no-store',
     }),
-  libraryGenres: (signal: AbortSignal) =>
-    admin<{slug: string; name: string; source?: string}[]>('/api/admin/library/genres', { signal, cache: 'no-store' }),
-  libraryPreferences: (signal: AbortSignal) =>
-    admin<LibraryPreferences>('/api/admin/library/preferences', { signal, cache: 'no-store' }),
+  libraryGenres: (signal: AbortSignal, owner = '') =>
+    admin<{slug: string; name: string; source?: string}[]>(libraryBase(owner) + '/genres', { signal, cache: 'no-store' }),
+  libraryPreferences: (signal: AbortSignal, owner = '') =>
+    admin<LibraryPreferences>(libraryBase(owner) + '/preferences', { signal, cache: 'no-store' }),
   setLibraryPreference: (choice: LibraryChoice & { kind: keyof LibraryPreferences; active: boolean }) =>
-    admin<LibraryPreferences>('/api/admin/library/preferences', {
+    admin<LibraryPreferences>(libraryBase(choice.book) + '/preferences', {
       method: 'POST', body: JSON.stringify(choice), cache: 'no-store',
     }),
   getCardMetadata: (identifiers: string[], titles?: Record<string, string>) => publicApi<{ items: Record<string, any> }>(
@@ -1333,25 +1335,28 @@ export const mangaApi = {
     publicApi<any>(`/api/manga/list-combined/${type}?page=${page}&max_chapters=${maxChapters}`),
   libraryDetail: (book: string, signal: AbortSignal) =>
     admin<LibraryDetail>(
-      `/api/admin/library/detail/${encodeURIComponent(book)}`, { signal, cache: 'no-store' }),
+      `${libraryBase(book)}/detail/${encodeURIComponent(book)}`, { signal, cache: 'no-store' }),
   libraryChapter: (token: string, signal: AbortSignal) =>
-    admin<{ pages: string[]; availability?: 'source_reader'; source_url?: string }>(`/api/admin/library/chapter/${encodeURIComponent(token)}`, { signal, cache: 'no-store' }),
+    admin<{ pages: string[]; availability?: 'source_reader'; source_url?: string }>(`${libraryBase(token)}/chapter/${encodeURIComponent(token)}`, { signal, cache: 'no-store' }),
   rateLibraryBook: (book: string, score: number) =>
-    admin<LibraryStats>('/api/admin/library/rating/' + encodeURIComponent(book), {
+    admin<LibraryStats>(libraryBase(book) + '/rating/' + encodeURIComponent(book), {
       method:'POST', body:JSON.stringify({ score }), cache:'no-store',
     }),
   countLibraryView: (book: string, data: { chapter:string; elapsed:number; progress:number; page_seen:number; total:number }) =>
-    admin<LibraryStats>('/api/admin/library/view/' + encodeURIComponent(book), {
+    admin<LibraryStats>(libraryBase(book) + '/view/' + encodeURIComponent(book), {
       method:'POST', body:JSON.stringify(data), cache:'no-store',
     }),
-  libraryHistory: (book: string, signal: AbortSignal) =>
-    admin<import('./readingHistory').ReadingHistory[]>('/api/admin/library/history?book=' + encodeURIComponent(book), { signal, cache: 'no-store' }),
+  libraryHistory: (book: string, signal: AbortSignal, owner = '') =>
+    admin<import('./readingHistory').ReadingHistory[]>(libraryBase(owner || book) + '/history?book=' + encodeURIComponent(book), { signal, cache: 'no-store' }),
   saveLibraryProgress: (row: import('./readingHistory').ReadingHistory, keepalive: boolean) =>
-    admin<import('./readingHistory').ReadingHistory>('/api/admin/library/history', {
+    admin<import('./readingHistory').ReadingHistory>((row.manga_slug.startsWith('fmp-') ? '/api/fmp' : '/api/admin/library') + '/history', {
       method: 'POST', body: JSON.stringify(row), keepalive, cache: 'no-store',
     }),
-  clearLibraryHistory: (book: string) =>
-    admin('/api/admin/library/history?book=' + encodeURIComponent(book), { method: 'DELETE' }),
+  clearLibraryHistory: (book: string, owner = '') =>
+    admin(libraryBase(owner || book) + '/history?book=' + encodeURIComponent(book), { method: 'DELETE' }),
+  fmpCards: (keyword: string, page: number, limit: number, signal: AbortSignal, genres = '', home = false) =>
+    admin<any>('/api/fmp/browse?' + new URLSearchParams({ keyword, page: String(page), limit: String(limit),
+      genre_slugs: genres, sort: 'latest', home: String(home) }), { signal, cache: 'no-store' }),
   libraryPreview: (keyword: string, signal: AbortSignal) =>
     admin<any>(`/api/admin/library/preview?keyword=${encodeURIComponent(keyword)}`, { signal, cache: 'no-store' }),
   librarySearch: async (keyword: string, page: number, signal: AbortSignal,
@@ -1364,7 +1369,7 @@ export const mangaApi = {
     return readLibrarySuggestions(response, signal, onItems);
   },
   getMixedBrowse: (options: {
-    libraryScope?: 'all' | 'damconuong';
+    libraryScope?: 'all' | 'damconuong' | 'fapmanga' | 'fmp-all';
     page: number; sort: string; genreSlugs: string[]; status?: string; year?: number | null;
     minRating: number; keyword: string; showMature: boolean; snapshot?: string; signal?: AbortSignal;
   }) => {
@@ -1374,6 +1379,10 @@ export const mangaApi = {
       feed_snapshot: options.snapshot || '' });
     if (options.year) query.set('year', String(options.year));
     if (options.libraryScope) {
+      if (options.libraryScope === 'fapmanga' || options.libraryScope === 'fmp-all') {
+        query.set('scope', options.libraryScope === 'fapmanga' ? 'fapmanga' : 'all');
+        return admin<any>(`/api/fmp/browse?${query}`, { signal: options.signal, cache: 'no-store', timeoutMs: 12_000 });
+      }
       query.set('scope', options.libraryScope);
       query.set('defer_count', 'true');
       return admin<any>(`/api/admin/library/browse?${query}`, { signal: options.signal, cache: 'no-store', timeoutMs: 12_000 });
@@ -1745,7 +1754,7 @@ export const historyApi = {
 
 // ─── Comments API ───
 export function libraryCommentApi(book: string) {
-  const path = '/api/admin/library/comments/' + encodeURIComponent(book);
+  const path = libraryBase(book) + '/comments/' + encodeURIComponent(book);
   const mutate = (body: object) => admin<any>(path, { method: 'POST', body: JSON.stringify(body), cache: 'no-store' });
   return {
     // Keep admin attachments in the private thread, never in the public image bucket.

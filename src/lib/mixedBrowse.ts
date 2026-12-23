@@ -1,3 +1,4 @@
+import { isFmp } from '@/lib/fmp';
 import { queryOptions, type QueryClient } from '@tanstack/react-query';
 import { mangaApi } from '@/lib/api';
 import { adaptListData } from '@/lib/adapters';
@@ -49,7 +50,7 @@ export function mixedBrowseOptions(client: QueryClient, filters: MixedBrowseFilt
     } : undefined,
     initialDataUpdatedAt: preview?.dataUpdatedAt,
     queryFn: async ({ signal }) => {
-      const result = await mangaApi.getMixedBrowse({ page, libraryScope: owner ? (onlyLibrary ? 'damconuong' : 'all') : undefined, sort: filters.sort, genreSlugs: filters.genres,
+      const result = await mangaApi.getMixedBrowse({ page, libraryScope: isFmp(owner) ? (onlyLibrary ? 'fapmanga' : 'fmp-all') : owner ? (onlyLibrary ? 'damconuong' : 'all') : undefined, sort: filters.sort, genreSlugs: filters.genres,
         status: filters.status || '', year: filters.year, minRating: filters.minRating,
         keyword: filters.search, showMature: mature, signal,
         snapshot: page > 1 ? snapshots.get(snapshotKey) : '' });
@@ -86,6 +87,7 @@ export function mixedBrowseOptions(client: QueryClient, filters: MixedBrowseFilt
         return temporaryCatalogFailure(query.state.error) && attempts <= 3
           ? Math.max(catalogRetryDelay(attempts, query.state.error), 1000) : false;
       }
+      if (owner.startsWith('fmp:') && page === 1 && !filters.search && filters.sort === 'latest') return 25_000;
       return owner && page === 1 && !filters.search && (onlyLibrary || filters.sort === 'latest') ? 60_000 : false;
     },
     refetchIntervalInBackground: false,

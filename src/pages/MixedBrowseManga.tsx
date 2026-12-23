@@ -1,3 +1,5 @@
+import { useFmpOwner } from '@/hooks/useFmpOwner';
+import { privateSource, isFmp } from '@/lib/fmp';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -20,8 +22,12 @@ export default function MixedBrowseManga() {
   const [showFilter, setShowFilter] = useState(false);
   const filters = useMangaStore(state => state.filters);
   const mature = useSettingsStore(state => state.settings.privacy.showMatureContent);
-  const owner = useLibraryOwner();
-  const onlyLibrary = Boolean(owner) && params.get('source') === 'damconuong';
+  const dcn = useLibraryOwner();
+  const fmp = useFmpOwner();
+  const active: BrowseSource = dcn && params.get('source') === 'damconuong' ? 'damconuong'
+    : fmp && params.get('source') === 'fapmanga' ? 'fapmanga' : 'all';
+  const owner = active === 'damconuong' ? dcn : fmp || dcn;
+  const onlyLibrary = active !== 'all';
   const url = params.toString();
   const selected = useMemo(() => mixedFilters(new URLSearchParams(url)), [url]);
   const selectedKey = JSON.stringify(selected);
@@ -35,7 +41,7 @@ export default function MixedBrowseManga() {
       useMangaStore.setState({ filters: selected });
     } else if (last.current.filters !== storeKey) {
       last.current.filters = storeKey;
-      const next = new URLSearchParams({ source: onlyLibrary ? 'damconuong' : 'all', sort: filters.sort });
+      const next = new URLSearchParams({ source: active, sort: filters.sort });
       if (filters.genres.length) next.set('genre', filters.genres.join(','));
       if (filters.status) next.set('status', filters.status);
       if (filters.year) next.set('year', String(filters.year));
@@ -43,7 +49,7 @@ export default function MixedBrowseManga() {
       if (filters.search) next.set('q', filters.search);
       setParams(next);
     }
-  }, [url, selectedKey, storeKey, filters, selected, setParams, onlyLibrary]);
+  }, [url, selectedKey, storeKey, filters, selected, setParams, active]);
   const page = Math.max(1, Math.floor(Number(params.get('page')) || 1));
   const query = useQuery(mixedBrowseOptions(client, selected, mature, page, owner, onlyLibrary));
   const changePage = (number: number) => {
@@ -53,17 +59,17 @@ export default function MixedBrowseManga() {
     window.scrollTo({ top: 0, behavior: 'instant' });
   };
   const changeSource = (source: BrowseSource) => {
-    if (source === (onlyLibrary ? 'damconuong' : 'all')) return;
+    if (source === active) return;
     const next = new URLSearchParams(params);
     next.delete('page');
-    if (onlyLibrary || source === 'damconuong') next.delete('genre');
+    if (onlyLibrary || privateSource(source)) next.delete('genre');
     next.set('source', source);
     setParams(next);
   };
   const data = query.data;
   const count = useQuery({
     queryKey: ['private-library', owner, 'count'],
-    enabled: Boolean(owner && data?.publicCount !== undefined),
+    enabled: Boolean(owner && !isFmp(owner) && data?.publicCount !== undefined),
     queryFn: ({ signal }) => mangaApi.libraryCount(signal),
     staleTime: 15 * 60_000, gcTime: 15 * 60_000, retry: false,
   });
@@ -78,7 +84,7 @@ export default function MixedBrowseManga() {
         {showFilter ? <X className="w-4 h-4" /> : <SlidersHorizontal className="w-4 h-4" />} Bộ lọc
       </button>
     </div>
-    <BrowseSourceTabs active={onlyLibrary ? 'damconuong' : 'all'} onChange={changeSource} />
+    <BrowseSourceTabs active={active} onChange={changeSource} />
     <div className="flex gap-8">
       <div className="hidden lg:block w-64 shrink-0"><div className="sticky top-20 ed-card p-4"><FilterPanel /></div></div>
       <AnimatePresence>{showFilter && <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }} exit={{ opacity: 0, height: 0 }} className="lg:hidden fixed inset-x-0 top-0 z-40 bg-card/95 backdrop-blur-md border-b border-border p-4 overflow-y-auto max-h-[70vh] pt-16">

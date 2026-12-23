@@ -11,6 +11,7 @@ const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:8000';
 export function isProtectedImage(value: string): boolean {
   try {
     const url = new URL(value, window.location.origin);
+    if (url.pathname === "/api/images/dcn") return url.origin === window.location.origin || url.origin === new URL(API_BASE).origin;
     return url.origin === new URL(API_BASE).origin && (url.pathname === '/api/images/img' ||
       /^\/api\/manga\/(?:mangadex-cover|truyenqq\/(?:image|cover))\//.test(url.pathname));
   } catch { return false; }
@@ -28,7 +29,7 @@ export function fetchImageResponse(url: string, options: RequestInit = {}, timeo
       headers.set('Accept', 'image/webp, image/*');
     }
   }
-  if (owned && isSiteAccessRestricted() && getAccessToken()) {
+  if (owned && (isSiteAccessRestricted() || new URL(url, window.location.origin).pathname === '/api/images/dcn') && getAccessToken()) {
     headers.set('Authorization', `Bearer ${getAccessToken()}`);
   }
   const request = { ...options, headers, credentials: owned ? 'include' as const : 'omit' as const, referrerPolicy: 'no-referrer' as const };

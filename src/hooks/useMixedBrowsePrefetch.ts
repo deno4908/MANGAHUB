@@ -1,3 +1,4 @@
+import { privateSource } from '@/lib/fmp';
 import { useCallback, useEffect, useRef } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { mixedBrowseOptions, type MixedBrowseFilters } from '@/lib/mixedBrowse';
@@ -55,11 +56,11 @@ export function useMixedBrowsePrefetch(enabled: boolean, filters: MixedBrowseFil
         warmed = page;
         release?.();
         release = warmLibraryRow(data.items.slice(0, small ? 2 : fast ? 6 : 4)
-          .filter(item => item.source === 'damconuong').map(item => item.cover));
+          .filter(item => privateSource(item.source)).map(item => item.cover));
         return;
       }
       const urls = data.items.slice(0, small ? 2 : fast && !owner ? 6 : 4)
-        .filter(item => item.source !== 'damconuong' && item.source !== 'uploaded')
+        .filter(item => !privateSource(item.source) && item.source !== 'uploaded')
         .map(item => resolveCardCover(item).primary);
       if (urls.length) {
         warmed = page;

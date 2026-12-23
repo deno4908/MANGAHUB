@@ -62,6 +62,11 @@ beforeEach(() => {
 afterEach(() => { access.admin = false; cleanup(); client.clear(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 it('merges dated private updates into the existing latest section only for admins', async () => {
   access.admin = true;
+  useSettingsStore.setState({ loaded: true, matureViewer: 'admin' });
+  vi.spyOn(mangaApi, 'fmpCards').mockResolvedValue(page([{
+    id: 'fmp-test-series', source: 'fapmanga', name: 'New sample', latest: 'Chapter 2',
+    latestToken: 'fmp-ch-test-series--chap-2', updatedAt: new Date(Date.now() - 60_000).toISOString(),
+  }]));
   useSettingsStore.setState(state => ({ settings: { ...state.settings,
     privacy: { ...state.settings.privacy, showMatureContent: true } } }));
   const privateItem = { source: 'damconuong', id: 'dcn-sample', slug: 'dcn-sample', name: 'Private sample',
@@ -74,6 +79,7 @@ it('merges dated private updates into the existing latest section only for admin
   expect((await latest.findByText('Private sample')).closest('a')).toHaveAttribute('href', '/manga/dcn--sample');
   expect(screen.getByRole('heading', { name: 'Private sample', level: 2 })).toBeInTheDocument();
   expect(screen.getByRole('link', { name: 'Chi tiết' })).toHaveAttribute('href', '/manga/dcn--sample');
+  expect((await latest.findByText('New sample')).closest('a')).toHaveAttribute('href', '/manga/fmp--test-series');
   expect(latest.queryByText('Undated')).toBeNull();
   expect(screen.queryByRole('heading', { name: 'Dâm Cô Nương' })).toBeNull();
   expect(JSON.stringify(vi.mocked(ratingApi.getBatchRatings).mock.calls)).not.toContain('dcn-sample');
@@ -81,6 +87,11 @@ it('merges dated private updates into the existing latest section only for admin
 
 it('uses dated releases for the banner and only viewed titles from the site ranking for popular', async () => {
   access.admin = true;
+  useSettingsStore.setState({ loaded: true, matureViewer: 'admin' });
+  vi.spyOn(mangaApi, 'fmpCards').mockResolvedValue({ data: { items: [], popular: [
+    { source: 'fapmanga', id: 'fmp-rank', name: 'Private ranked', views: 12 },
+    { source: 'fapmanga', id: 'fmp-ignored', name: 'Private unranked', views: 0 },
+  ] } });
   useSettingsStore.setState(state => ({ settings: { ...state.settings,
     privacy: { ...state.settings.privacy, showMatureContent: true } } }));
   const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
@@ -111,7 +122,8 @@ it('uses dated releases for the banner and only viewed titles from the site rank
     expect(screen.getByRole('heading', { level: 2, name: titles[i] })).toBeInTheDocument();
   });
   expect(within(section('Phổ biến nhất')).getAllByRole('heading', { level: 3 })
-    .map(node => node.textContent)).toEqual([mdx.name]);
+    .map(node => node.textContent)).toEqual([mdx.name, 'Private ranked']);
+  expect(JSON.stringify(vi.mocked(ratingApi.getBatchRatings).mock.calls)).not.toContain('fmp-rank');
 });
 
 function show() {

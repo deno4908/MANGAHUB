@@ -1,3 +1,4 @@
+import { useFmpOwner } from '@/hooks/useFmpOwner';
 import { useEffect } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useUserStore } from '@/store/userStore';
@@ -10,10 +11,14 @@ export default function ReadingHistorySync() {
   const client = useQueryClient();
   const viewer = useUserStore(s => s.isLoggedIn && !s.isRestoringSession ? s.user?.id : undefined);
   const owner = useLibraryOwner();
+  const fmp = useFmpOwner();
   useEffect(() => {
-    if (!owner) return;
+    if (!owner && !fmp) return;
     const recover = () => {
-      if (!document.hidden && navigator.onLine !== false) recoverLibraryProgress(client, owner);
+      if (!document.hidden && navigator.onLine !== false) {
+        if (owner) recoverLibraryProgress(client, owner);
+        if (fmp) recoverLibraryProgress(client, fmp);
+      }
     };
     recover();
     window.addEventListener('online', recover);
@@ -22,7 +27,7 @@ export default function ReadingHistorySync() {
       window.removeEventListener('online', recover);
       document.removeEventListener('visibilitychange', recover);
     };
-  }, [client, owner]);
+  }, [client, owner, fmp]);
   useEffect(() => {
     if (!viewer) return;
     let disposed = false, running = false;

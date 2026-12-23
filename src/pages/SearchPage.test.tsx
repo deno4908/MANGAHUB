@@ -178,7 +178,8 @@ it('puts private matches into the shared search grid only for confirmed admins',
   const session = useUserStore.getState();
   try {
     useUserStore.setState({ user: {id:'admin', role:'admin'} as any, isLoggedIn:true, hasCheckedSession:true, isRestoringSession:false });
-    useSettingsStore.setState(s => ({ settings:{ ...s.settings, privacy:{ ...s.settings.privacy, showMatureContent:true } } }));
+    useSettingsStore.setState(s => ({ loaded: true, matureViewer:'admin', settings:{ ...s.settings, privacy:{ ...s.settings.privacy, showMatureContent:true } } }));
+    vi.spyOn(mangaApi, 'fmpCards').mockResolvedValue({data:{items: []}});
     const search = vi.spyOn(mangaApi, 'librarySearch').mockResolvedValue({data:{
       items:[{source:'damconuong', id:'dcn-one', slug:'dcn-one', name:'One private title'}],
       params:{pagination:{totalItems:1, totalItemsPerPage:6, currentPage:1}},

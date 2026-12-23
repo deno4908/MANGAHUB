@@ -20,7 +20,8 @@ from functools import partial
 from pathlib import Path
 from urllib.parse import urljoin, urlparse
 from typing import Any
-from fastapi import APIRouter, Request, Response
+from fastapi import APIRouter, Depends, Request, Response
+from fastapi_app.routers.private_library import require_library_admin
 from fastapi.responses import FileResponse
 from serverless_runtime import writable_path, create_task, IS_VERCEL
 
@@ -1217,7 +1218,7 @@ async def _proxy_original(url: str, request: Request, retry: int):
     )
 
 
-@router.get("/dcn")
+@router.get("/dcn", dependencies=[Depends(require_library_admin)])
 async def dcn_page(src: str, key: str = ""):
     """Reassemble one live DCN page. The chapter JSON only carries this URL."""
     from fastapi_app.services import dcn_live

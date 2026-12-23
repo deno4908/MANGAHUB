@@ -1,3 +1,4 @@
+import { useFmpOwner } from '@/hooks/useFmpOwner';
 import { useMixedBrowsePrefetch } from '@/hooks/useMixedBrowsePrefetch';
 import { mixedFilters } from '@/lib/mixedBrowse';
 import { memo, useMemo, useEffect, useState, useCallback } from 'react';
@@ -1021,7 +1022,18 @@ const Index = () => {
   const isHomepageCoreReady = !isInitialMergedLoading || hasHomepageLoadFailed;
   const libraryOwner = useLibraryOwner();
   const libraryUpdates = useLibraryPreview();
-  useMixedBrowsePrefetch(Boolean(data) && !isHomepageFetching && !hasHomepageLoadFailed, mixedFilters(), showMatureContent, [1, 2], libraryOwner, false, true);
+  const fmp = useFmpOwner();
+  const {data: fmpUpdates} = useQuery({
+    queryKey: ['private-library', fmp, 'home'],
+    enabled: !!fmp, staleTime: 15_000, refetchInterval: fmp ? 30_000 : false, retry: false,
+    queryFn: async ({signal}) => {
+      const {adaptListData} = await import('@/lib/adapters');
+      const result = await mangaApi.fmpCards('', 1, 10, signal, '', true);
+      const cards = (items = []) => adaptListData({ data: { items } }).items;
+      return { latest: adaptListData(result).items, popular: cards(result.data?.popular), rated: cards(result.data?.rated) };
+    },
+  });
+  useMixedBrowsePrefetch(Boolean(data) && !isHomepageFetching && !hasHomepageLoadFailed, mixedFilters(), showMatureContent, [1, 2], fmp || libraryOwner, false, true);
   const homeBannerData = data?.mangadex;
   const isHomeBannerError = (data?.unavailableSources.includes('mangadex') && !homeBannerData?.items.length)
     || (hasHomepageLoadFailed && !data);
@@ -1475,13 +1487,13 @@ const Index = () => {
 
   const latestHomeDisplay = useMemo(() => {
     // The preview also contains discovery widgets. Only releases belong in this feed.
-    const privateReleases = (libraryUpdates || []).filter(m =>
+    const privateReleases = [...(libraryUpdates || []), ...(fmp && fmpUpdates?.latest || [])].filter(m =>
       (!m.libraryGroups?.length || m.libraryGroups.includes('latest')) && chapterRecencyTime(m) > 0);
     const recent = [...applyBatchRatings(data?.latestFeed || []), ...privateReleases]
       .filter(m => showMatureContent || !isMatureManga(m))
       .sort(compareHomeUpdates);
     return dedupeById(recent).slice(0, 10);
-  }, [data?.latestFeed, applyBatchRatings, showMatureContent, libraryUpdates]);
+  }, [data?.latestFeed, applyBatchRatings, showMatureContent, libraryUpdates, fmp, fmpUpdates]);
 
   const [latestLeft, latestRight, recentlyAdded] = useMemo(() => [
     latestHomeDisplay.slice(0, 5), latestHomeDisplay.slice(5, 10), latestHomeDisplay.slice(0, 6),
@@ -1653,8 +1665,12 @@ const Index = () => {
 
   // Only the site ranking is authoritative. Source-specific hot lists have no local view counts.
   const popularDisplay = useMemo(
-    () => syncMangaDexLatestChapters(popularRatedVisible, popularMangaDexChapterMap as Record<string, MangaDexLatestChapterMeta>),
-    [popularRatedVisible, popularMangaDexChapterMap],
+    () => {
+      const original = syncMangaDexLatestChapters(popularRatedVisible, popularMangaDexChapterMap as Record<string, MangaDexLatestChapterMeta>);
+      const extra = fmp && fmpUpdates?.popular.filter(m => m.views > 0);
+      return extra && extra.length ? [...original, ...extra].sort((a, b) => b.views - a.views) : original;
+    },
+    [popularRatedVisible, popularMangaDexChapterMap, fmp, fmpUpdates],
   );
 
   const topRated = useMemo(() => {
@@ -1696,8 +1712,10 @@ const Index = () => {
     const candidates = isMangaDexUnavailable
       ? dedupeById([...topRated, ...[...popular].sort((a, b) => b.rating - a.rating)])
       : topRated;
-    return syncMangaDexLatestChapters(applyBatchRatings(candidates), topRatedMangaDexChapterMap as Record<string, MangaDexLatestChapterMeta>);
-  }, [topRated, topRatedMangaDexChapterMap, isMangaDexUnavailable, popular, applyBatchRatings]);
+    const original = syncMangaDexLatestChapters(applyBatchRatings(candidates), topRatedMangaDexChapterMap as Record<string, MangaDexLatestChapterMeta>);
+    const extra = fmp && fmpUpdates?.rated.filter(m => m.ratingCount > 0);
+    return extra && extra.length ? [...original, ...extra].sort((a, b) => b.rating - a.rating || b.ratingCount - a.ratingCount) : original;
+  }, [topRated, topRatedMangaDexChapterMap, isMangaDexUnavailable, popular, applyBatchRatings, fmp, fmpUpdates]);
 
   const isHomeSynchronizedLoading = isInitialMergedLoading && !hasHomepageLoadFailed;
   const isTopRatedSectionLoading = isHomeSynchronizedLoading;

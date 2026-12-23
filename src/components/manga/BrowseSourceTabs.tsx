@@ -1,6 +1,7 @@
+import { useFmpOwner } from '@/hooks/useFmpOwner';
 import { useLibraryOwner } from '@/hooks/usePrivateLibrary';
 
-export type BrowseSource = 'all' | 'truyenqq' | 'mangadex' | 'damconuong';
+export type BrowseSource = 'all' | 'truyenqq' | 'mangadex' | 'damconuong' | 'fapmanga';
 
 const sources: Array<{ value: BrowseSource; label: string }> = [
   { value: 'all', label: 'Tất cả truyện' },
@@ -13,7 +14,10 @@ export default function BrowseSourceTabs({ active, onChange }: {
   onChange: (source: BrowseSource) => void;
 }) {
   const owner = useLibraryOwner();
-  const visible = owner ? [...sources, { value: 'damconuong' as const, label: 'Dâm Cô Nương' }] : sources;
+  const fmp = useFmpOwner();
+  const visible = [...sources];
+  if (owner) visible.push({ value: 'damconuong', label: 'Dâm Cô Nương' });
+  if (fmp) visible.push({ value: 'fapmanga', label: 'FapManga' });
   return (
     <div className="mb-6 flex flex-wrap items-center gap-2" aria-label="Nguồn truyện">
       {visible.map(source => (

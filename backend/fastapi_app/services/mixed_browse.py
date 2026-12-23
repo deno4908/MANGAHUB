@@ -336,7 +336,7 @@ async def page(*, db, hidden, catalog=None, **options):
         index: qq._item(card['raw'], card.get('observed'), cover_hints=hints)
         for index, card in enumerate(result['items'])
         if card.get('raw', {}).get('relationships') is None
-        and not (card.get('source') == 'damconuong' and catalog is not None)
+        and not (card.get('source') in ('damconuong', 'fapmanga') and catalog is not None)
     }
     keys = [f'mangadex:cover-url:v2:{mid}{suffix}' for mid in visible_mdx for suffix in ('', ':stale')]
     if keys and hints:
@@ -350,7 +350,7 @@ async def page(*, db, hidden, catalog=None, **options):
             await run_catalog_io(qq._store_cover_hints, hints)
     items = []
     for index, card in enumerate(result['items']):
-        if card.get('source') == 'damconuong' and catalog is not None:
+        if card.get('source') in ('damconuong', 'fapmanga') and catalog is not None:
             item = card['raw']
         elif card.get('raw', {}).get('relationships') is not None:
             row = card['raw']

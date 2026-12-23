@@ -1,3 +1,4 @@
+import { libraryId } from '@/lib/fmp';
 import { mangaDetailQueryKey } from '@/lib/mangaDetailQuery';
 import { notificationReaderState, readReaderMetaFromStorage, writeReaderMetaToStorage, parseChapterNumber, formatChapterNumber, isInvalidMangaSlug, cleanSlug, parseQQChapter, mergeReaderChapters, type ReaderChapter, type PersistedChapterMeta } from '@/lib/readerMetadata';
 import { useParams, useNavigate, Link, useLocation } from 'react-router-dom';
@@ -633,7 +634,7 @@ const ChapterReader = ({ library }: { library?: LibraryReaderData } = {}) => {
   ]);
 
   useReaderProgress({
-    chapter: currentChapterId, manga: library ? 'dcn-' + library.book : safeMangaSlug, mangaId: mangaDetailId,
+    chapter: currentChapterId, manga: library ? libraryId(library.book) : safeMangaSlug, mangaId: mangaDetailId,
     privateHistory: library?.history,
     title: mangaTitle, thumb: library?.cover || mangaThumb, chapterName: chapterHistoryName,
     totalPages, mode: store.mode, currentPage: store.currentPage,
@@ -1117,7 +1118,7 @@ const ChapterReader = ({ library }: { library?: LibraryReaderData } = {}) => {
                 <CommentSection
                   key={library?.token}
                   privateBook={library?.book}
-                  mangaSlug={library ? 'dcn-' + library.book : safeMangaSlug}
+                  mangaSlug={library ? libraryId(library.book) : safeMangaSlug}
                   chapterId={library?.token}
                   postChapterId={id}
                   chapterLabel={chapterFallbackLabel}
@@ -1152,7 +1153,7 @@ const ChapterReader = ({ library }: { library?: LibraryReaderData } = {}) => {
               <CommentSection
                 key={library?.token}
                 privateBook={library?.book}
-                mangaSlug={library ? 'dcn-' + library.book : safeMangaSlug}
+                mangaSlug={library ? libraryId(library.book) : safeMangaSlug}
                 chapterId={library?.token}
                 postChapterId={id}
                 chapterLabel={chapterFallbackLabel}

@@ -1,3 +1,5 @@
+import { useAdultAdmin, useFmpOwner } from '@/hooks/useFmpOwner';
+import { isFmp, libraryBook, libraryId } from '@/lib/fmp';
 import { toast } from 'sonner';
 import { useEffect, useState } from 'react';
 import { queryOptions, useMutation, useMutationState, useQueryClient, useQuery } from '@tanstack/react-query';
@@ -33,7 +35,7 @@ export function useLibraryHistory(owner: string, book = '') {
     },
     queryFn: async ({ signal }) => {
       const started = Date.now();
-      const rows = await mangaApi.libraryHistory(book, signal);
+      const rows = isFmp(owner) ? await mangaApi.libraryHistory(book, signal, owner) : await mangaApi.libraryHistory(book, signal);
       if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
       // A write can finish while this GET is still returning an older list.
       const fresh = client.getQueriesData<ReadingHistory[]>({ queryKey: prefix,
@@ -48,7 +50,7 @@ export function useLibraryHistory(owner: string, book = '') {
 function mergeHistory(rows: ReadingHistory[], pending: ReadingHistory[], book: string) {
   const latest = new Map<string, ReadingHistory>();
   for (const row of [...rows, ...pending]) {
-    if (book && row.manga_slug !== 'dcn-' + book) continue;
+    if (book && row.manga_slug !== libraryId(book)) continue;
     if (!latest.has(row.manga_slug) || historyTime(row) > historyTime(latest.get(row.manga_slug))) {
       latest.set(row.manga_slug, row);
     }
@@ -57,9 +59,8 @@ function mergeHistory(rows: ReadingHistory[], pending: ReadingHistory[], book: s
 }
 
 export function saveLibraryProgress(client: QueryClient, owner: string, row: ReadingHistory, keepalive: boolean, recovering = false) {
-  const user = useUserStore.getState();
-  if (!owner || user.user?.id !== owner || user.user.role !== 'admin' || !user.isLoggedIn) return;
-  const book = row.manga_slug.slice(4);
+  const book = libraryBook(row.manga_slug);
+  if (!canEditLibrary(owner) || isFmp(owner) !== isFmp(book)) return;
   const prefix = ['private-library', owner, 'history'];
   const previous = client.getQueryData<ReadingHistory[]>([...prefix, book])?.[0];
   if (historyTime(previous) > historyTime(row)) {
@@ -79,8 +80,7 @@ export function saveLibraryProgress(client: QueryClient, owner: string, row: Rea
     rows => rows && update(row)(rows));
   const write = async () => {
     for (let attempt = 0; attempt < 2; attempt++) {
-      const state = useUserStore.getState();
-      if (state.user?.id !== owner || state.user.role !== 'admin' || !state.isLoggedIn) return;
+      if (!canEditLibrary(owner)) return;
       const current = () => client.getQueryData<ReadingHistory[]>([...prefix, book])?.[0]?.client_read_at === row.client_read_at;
       if (!current()) return;
       try {
@@ -122,24 +122,22 @@ export async function removeLibraryHistory(client: QueryClient, owner: string, b
   if (!owner) return;
   const key = ['private-library', owner, 'history'];
   await waitForProgress(client, owner);
-  if (useUserStore.getState().user?.id !== owner) return;
+  if (!canEditLibrary(owner)) return;
   await client.cancelQueries({ queryKey: key });
-  await mangaApi.clearLibraryHistory(book);
+  if (isFmp(owner)) await mangaApi.clearLibraryHistory(book, owner);
+  else await mangaApi.clearLibraryHistory(book);
   forgetLibraryRow(owner, book);
   client.setQueriesData<ReadingHistory[]>({ queryKey: key }, rows => book === '*' ? [] :
-    rows?.filter(row => row.manga_slug !== 'dcn-' + book));
+    rows?.filter(row => row.manga_slug !== libraryId(book)));
 }
 
 export function useLibraryOwner(): string {
-  const mature = useSettingsStore(s => s.settings.privacy.showMatureContent);
-  const admin = useUserStore(s => s.isLoggedIn && s.hasCheckedSession && !s.isRestoringSession
-    && s.user?.role === 'admin' ? s.user.id : '');
-  return mature ? admin : '';
+  return useAdultAdmin();
 }
 
-export const libraryPath = (id: string) => '/manga/dcn--' + encodeURIComponent(id.slice(4));
+export const libraryPath = (id: string) => (id.startsWith('fmp-') ? '/manga/fmp--' : '/manga/dcn--') + encodeURIComponent(id.slice(4));
 export const libraryChapterPath = (book: string, token: string) =>
-  '/chapter/dcn--' + encodeURIComponent(book) + '.' + encodeURIComponent(token);
+  (isFmp(book) ? '/chapter/fmp--' + book.slice(4) : '/chapter/dcn--' + encodeURIComponent(book)) + '.' + encodeURIComponent(token);
 
 export function libraryChapterOptions(owner: string, token: string) {
   return queryOptions({
@@ -159,8 +157,7 @@ export function libraryDetailOptions(owner: string, book: string) {
 }
 
 export function applyLibraryStats(client: QueryClient, owner: string, book: string, stats: LibraryStats) {
-  const state = useUserStore.getState();
-  if (!state.isLoggedIn || state.user?.id !== owner || state.user.role !== 'admin') return;
+  if (!canEditLibrary(owner)) return;
   client.setQueryData<LibraryDetail>(libraryDetailOptions(owner, book).queryKey,
     old => old && { ...old, ...stats });
   client.setQueryData(['private-library', owner, 'stats', book], stats);
@@ -198,17 +195,23 @@ export function libraryPreferenceOptions(owner: string) {
   return queryOptions({
     queryKey: ['private-library', owner, 'preferences'],
     staleTime: 60_000,
-    queryFn: ({ signal }) => mangaApi.libraryPreferences(signal),
+    queryFn: ({ signal }) => isFmp(owner) ? mangaApi.libraryPreferences(signal, owner) : mangaApi.libraryPreferences(signal),
   });
 }
 
 function canEditLibrary(owner: string) {
   const state = useUserStore.getState();
-  return !!owner && state.isLoggedIn && state.user?.id === owner && state.user.role === 'admin';
+  const settings = useSettingsStore.getState();
+  const viewer = state.user?.id;
+  return !!viewer && state.isLoggedIn && state.user?.role === 'admin' &&
+    (owner === viewer || owner === 'fmp:' + viewer) &&
+    settings.loaded && settings.matureViewer === viewer && settings.settings.privacy.showMatureContent;
 }
 
-export function useLibraryPreferences(enabled = true) {
-  const owner = useLibraryOwner();
+export function useLibraryPreferences(enabled = true, fmp = false) {
+  const dcnOwner = useLibraryOwner();
+  const fmpOwner = useFmpOwner();
+  const owner = fmp ? fmpOwner : dcnOwner;
   const client = useQueryClient();
   const options = libraryPreferenceOptions(owner);
   const queryKey = options.queryKey;
@@ -249,18 +252,17 @@ export function useLibraryPreferences(enabled = true) {
 
 export function useLibraryList(kind: 'follow' | 'bookmark') {
   const { data, query, mutation } = useLibraryPreferences();
-  const items = (data?.[kind] || []).map(choice => ({
-    privateBook: choice.book, manga_slug: 'dcn-' + choice.book, manga_title: choice.title, manga_thumb: choice.cover,
+  const fmp = useLibraryPreferences(true, true);
+  const items = [...(data?.[kind] || []), ...(fmp.data?.[kind] || [])].map(choice => ({
+    privateBook: choice.book, manga_slug: libraryId(choice.book), manga_title: choice.title, manga_thumb: choice.cover,
   }));
-  const remove = (book: string) => mutation.mutate({ kind, book, title: '', cover: '', active: false });
-  return { items, remove, loading: query.isLoading };
+  const remove = (book: string) => (isFmp(book) ? fmp.mutation : mutation).mutate({ kind, book, title: '', cover: '', active: false });
+  return { items, remove, loading: query.isLoading || fmp.query.isLoading };
 }
 
-export function useLibraryNotifications(deferInitialCheck = false) {
-  const owner = useLibraryOwner();
+function useAlerts(owner: string, deferInitialCheck: boolean) {
   const active = useSettingsStore(s => s.settings.notifications.newChapter);
   const client = useQueryClient();
-  const store = useUserStore();
   const key = ['private-library', owner, 'updates'];
   const enabled = Boolean(owner && active);
   // Checking followed series can start three source lookups. Give Home and
@@ -274,28 +276,37 @@ export function useLibraryNotifications(deferInitialCheck = false) {
     return () => clearTimeout(timer);
   }, [enabled, owner, waiting]);
   const updates = useQuery({
-    queryKey: key, queryFn: ({ signal }) => mangaApi.libraryUpdates(signal),
-    enabled: enabled && !waiting, staleTime: 60_000, refetchInterval: enabled ? 60_000 : false, retry: false,
+    queryKey: key, queryFn: ({ signal }) => isFmp(owner) ? mangaApi.libraryUpdates(signal, owner) : mangaApi.libraryUpdates(signal),
+    enabled: enabled && !waiting, staleTime: isFmp(owner) ? 25_000 : 60_000, refetchInterval: enabled ? (isFmp(owner) ? 30_000 : 60_000) : false, retry: false,
   });
   const edit = useMutation({
     scope: { id: 'library-alerts-' + owner },
-    mutationFn: mangaApi.editLibraryUpdates,
+    mutationFn: (change: Parameters<typeof mangaApi.editLibraryUpdates>[0]) => mangaApi.editLibraryUpdates(change, owner),
     onMutate: () => client.cancelQueries({ queryKey: key }),
     onSuccess: data => client.setQueryData(key, data),
     onError: () => toast.error('Chưa cập nhật được thông báo.'),
   });
-  const extra = enabled ? updates.data || [] : [];
+  return { edit, extra: enabled ? updates.data || [] : [] };
+}
+
+export function useLibraryNotifications(deferInitialCheck = false) {
+  const store = useUserStore();
+  const dcn = useAlerts(useLibraryOwner(), deferInitialCheck);
+  const fmp = useAlerts(useFmpOwner(), deferInitialCheck);
+  const extra = [...dcn.extra, ...fmp.extra];
   return {
     notifications: extra.length ? [...extra, ...store.notifications].sort(
       (a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)) : store.notifications,
     markNotificationRead: (id: string) => {
-      if (id.startsWith('dcn:')) edit.mutate({ id, op: 'read' });
+      if (isFmp(id)) fmp.edit.mutate({ id, op: 'read' });
+      else if (id.startsWith('dcn:')) dcn.edit.mutate({ id, op: 'read' });
       else store.markNotificationRead(id);
     },
     markAllNotificationsRead: () => {
-      if (extra.some(n => !n.read)) edit.mutate({ id: '*', op: 'read' });
+      for (const { extra, edit } of [dcn, fmp]) if (extra.some(n => !n.read)) edit.mutate({ id: '*', op: 'read' });
       store.markAllNotificationsRead();
     },
-    deletePrivate: (id: string) => extra.length ? edit.mutateAsync({ id, op: 'delete' }) : Promise.resolve(),
+    deletePrivate: (id: string) => Promise.all([dcn, fmp].filter(group => group.extra.some(n => id === '*' || n.id === id))
+      .map(group => group.edit.mutateAsync({ id, op: 'delete' }))),
   };
 }

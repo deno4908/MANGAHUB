@@ -1,3 +1,4 @@
+import { isFmp } from '@/lib/fmp';
 import { historyLink, usePersonalHistory } from '@/hooks/usePersonalHistory';
 import { removeLibraryHistory } from '@/hooks/usePrivateLibrary';
 import type { LucideIcon } from "lucide-react";
@@ -240,7 +241,7 @@ const Profile = () => {
     toggleBookmarkMutation.mutate({ slug, title: '', thumb: '', isBookmarked: true });
   };
   const removeHistoryItem = async (slug: string, privateBook?: string) => {
-    if (privateBook) return removeLibraryHistory(qc, libraryOwner, privateBook);
+    if (privateBook) return removeLibraryHistory(qc, isFmp(privateBook) ? fmpOwner : libraryOwner, privateBook);
     await historyApi.remove(slug);
     if (user?.id) {
       useReaderStore.getState().removeProgress(user.id, [slug]);
@@ -251,6 +252,7 @@ const Profile = () => {
   const clearHistory = async () => {
     if (!confirm('Xoá tất cả lịch sử đọc?')) return;
     if (libraryOwner) await removeLibraryHistory(qc, libraryOwner, '*');
+    if (fmpOwner) await removeLibraryHistory(qc, fmpOwner, '*');
     await historyApi.clear();
     toast.success('Đã xoá lịch sử');
     if (user?.id) {
@@ -327,7 +329,7 @@ const Profile = () => {
 
   const { data: followedManga = [] } = useFollows();
   const { data: bookmarkedManga = [] } = useBookmarks();
-  const { history: historyItems, owner: libraryOwner, publicHistory } = usePersonalHistory();
+  const { history: historyItems, owner: libraryOwner, fmpOwner, publicHistory } = usePersonalHistory();
   const { data: profileStatsPayload } = useQuery({
     queryKey: ['users', 'stats', 'profile', user?.id || 'anonymous'],
     queryFn: userApi.getStats,

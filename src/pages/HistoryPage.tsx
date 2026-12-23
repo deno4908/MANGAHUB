@@ -1,3 +1,4 @@
+import { isFmp } from '@/lib/fmp';
 import { historyLink, usePersonalHistory } from '@/hooks/usePersonalHistory';
 import { removeLibraryHistory } from '@/hooks/usePrivateLibrary';
 import { historyApi } from '@/lib/api';
@@ -12,13 +13,13 @@ import { useUserStore } from '@/store/userStore';
 import { removeReadingHistoryCache } from '@/lib/readingHistory';
 
 const HistoryPage = () => {
-  const { history, owner, isLoading, library: privateHistory } = usePersonalHistory();
+  const { history, owner, fmpOwner, fmp, isLoading, library: privateHistory } = usePersonalHistory();
   const qc = useQueryClient();
   const viewer = useUserStore(s => s.user?.id);
 
-  const removePrivate = (book: string) => removeLibraryHistory(qc, owner, book);
+  const removePrivate = (book: string) => removeLibraryHistory(qc, isFmp(book) ? fmpOwner : owner, book);
   const handleRemove = async (slug: string, privateBook?: string) => {
-    if (owner && privateBook) {
+    if (privateBook) {
       try { await removePrivate(privateBook); toast.success('Đã xoá khỏi lịch sử'); }
       catch { toast.error('Không thể xoá lịch sử. Vui lòng thử lại.'); }
       return;
@@ -52,6 +53,7 @@ const HistoryPage = () => {
 
     try {
       if (owner) await removePrivate('*');
+      if (fmpOwner) await removeLibraryHistory(qc, fmpOwner, '*');
       await historyApi.clear();
       if (viewer) useReaderStore.getState().removeProgress(viewer);
       if (viewer) removeReadingHistoryCache(qc, viewer);
@@ -89,7 +91,8 @@ const HistoryPage = () => {
       </div>
 
       {owner && privateHistory.isError && <button className="text-primary text-sm" onClick={() => void privateHistory.refetch()}>Thử tải lại lịch sử DCN</button>}
-      {history.length === 0 && owner && privateHistory.isPending ? null : history.length === 0 ? (
+      {fmpOwner && fmp.isError && <button className="text-primary text-sm" onClick={() => void fmp.refetch()}>Thử tải lại lịch sử FapManga</button>}
+      {history.length === 0 && ((owner && privateHistory.isPending) || (fmpOwner && fmp.isPending)) ? null : history.length === 0 ? (
         <div className="text-center py-20">
           <HistoryIcon className="w-10 h-10 text-muted-foreground/30 mx-auto mb-3" />
           <p className="text-muted-foreground font-medium">Chưa đọc truyện nào.</p>

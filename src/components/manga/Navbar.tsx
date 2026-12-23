@@ -1,3 +1,5 @@
+import { useFmpOwner } from '@/hooks/useFmpOwner';
+import { privateSource } from '@/lib/fmp';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { useState, useRef, useEffect } from 'react';
@@ -48,10 +50,11 @@ const Navbar = ({ maintenanceMode = false }: NavbarProps) => {
   );
   const showMature = useSettingsStore(s => s.settings.privacy.showMatureContent);
   const libraryOwner = useLibraryOwner();
+  const fmp = useFmpOwner();
   const searchClient = useQueryClient();
   const search = useMangaSuggestions(searchQuery, { enabled: !maintenanceMode && !dismissedSearch,
-    showMature, library: Boolean(libraryOwner), client: searchClient, viewerKey: isLoggedIn ? user?.id || 'restoring' : 'guest' });
-  const suggestions = search.items.filter(m => m.source !== 'damconuong' || libraryOwner);
+    showMature, fmp: !!fmp, library: Boolean(libraryOwner), client: searchClient, viewerKey: isLoggedIn ? user?.id || 'restoring' : 'guest' });
+  const suggestions = search.items.filter(m => m.source === 'fapmanga' ? !!fmp : m.source !== 'damconuong' || libraryOwner);
   const showSuggestions = suggestions.length > 0 || search.loading || search.settled;
   const searchMessage = search.loading ? 'Đang tìm truyện…'
     : search.failed ? 'Chưa tải được gợi ý. Vui lòng thử lại.' : 'Không tìm thấy truyện phù hợp.';
@@ -194,12 +197,12 @@ const Navbar = ({ maintenanceMode = false }: NavbarProps) => {
                 <motion.div initial={{ opacity: 0, y: -4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -4 }}
                   className="absolute top-full left-0 right-0 mt-1.5 bg-card rounded-lg border border-border p-1 shadow-elevated z-50">
                   {suggestions.map(m => (
-                    <Link key={m.id} to={m.source === 'damconuong' ? libraryPath(m.id) : getMangaDetailPath(m.id)} onClick={() => { setSearchQuery(''); clearSuggestions(); }}
+                    <Link key={m.id} to={privateSource(m.source) ? libraryPath(m.id) : getMangaDetailPath(m.id)} onClick={() => { setSearchQuery(''); clearSuggestions(); }}
                       className="flex items-center gap-3 px-3 py-2 rounded-md hover:bg-muted transition-colors">
                       <SuggestionCover manga={m} />
                       <div className="min-w-0">
                         <p className="text-sm font-semibold line-clamp-1">{m.title}</p>
-                        <p className="text-[10px] text-muted-foreground line-clamp-1">{m.source === 'damconuong' ? m.chapters[0]?.title : <>{compactAuthorText(m.author)} · <SuggestionChapter manga={m} /></>}</p>
+                        <p className="text-[10px] text-muted-foreground line-clamp-1">{privateSource(m.source) ? m.chapters[0]?.title : <>{compactAuthorText(m.author)} · <SuggestionChapter manga={m} /></>}</p>
                       </div>
                     </Link>
                   ))}
@@ -334,12 +337,12 @@ const Navbar = ({ maintenanceMode = false }: NavbarProps) => {
             {showSuggestions && (
               <div className="border-t border-border max-h-72 overflow-y-auto">
                 {suggestions.map(m => (
-                  <Link key={m.id} to={m.source === 'damconuong' ? libraryPath(m.id) : getMangaDetailPath(m.id)} onClick={() => { setSearchQuery(''); clearSuggestions(); setShowSearch(false); }}
+                  <Link key={m.id} to={privateSource(m.source) ? libraryPath(m.id) : getMangaDetailPath(m.id)} onClick={() => { setSearchQuery(''); clearSuggestions(); setShowSearch(false); }}
                     className="flex items-center gap-3 px-4 py-2.5 hover:bg-muted transition-colors">
                     <SuggestionCover manga={m} />
                     <div className="min-w-0">
                       <p className="text-sm font-semibold line-clamp-1">{m.title}</p>
-                      <p className="text-[10px] text-muted-foreground line-clamp-1">{m.source === 'damconuong' ? m.chapters[0]?.title : <>{compactAuthorText(m.author)} · <SuggestionChapter manga={m} /></>}</p>
+                      <p className="text-[10px] text-muted-foreground line-clamp-1">{privateSource(m.source) ? m.chapters[0]?.title : <>{compactAuthorText(m.author)} · <SuggestionChapter manga={m} /></>}</p>
                     </div>
                   </Link>
                 ))}

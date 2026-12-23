@@ -36,7 +36,7 @@ function preloadCurrentGrid(): Plugin {
         // Keep the hint after the charset and before blocking stylesheets.
         return html.replace("<!-- grid-entry -->", () => `<script>(()=>{const s=new URLSearchParams(location.search).get("source");
 const path=location.pathname, p={"/":"Index","/manga":s==="truyenqq"||s==="mangadex"?"BrowseManga":"MixedBrowseManga","/following":"FollowingPage","/bookmarks":"BookmarksPage","/history":"HistoryPage"}[path]||
-(/^\\/(manga|chapter)\\/(?!dcn--)[^/]+\\/?$/.test(path)?(path.startsWith("/chapter/")?"ChapterReader":"MangaDetail"):null);
+(/^\\/(manga|chapter)\\/(?!(?:fmp|dcn)--)[^/]+\\/?$/.test(path)?(path.startsWith("/chapter/")?"ChapterReader":"MangaDetail"):null);
 if(!p||navigator.connection?.saveData)return;
 for(const f of (${manifest})[p]||[]){const l=document.createElement("link");l.rel="modulepreload";l.crossOrigin="";l.href="/"+f;l.fetchPriority="low";document.head.append(l)}})();</script>`);
       },

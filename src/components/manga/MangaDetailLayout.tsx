@@ -1,3 +1,4 @@
+import { privateSource } from '@/lib/fmp';
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { motion } from 'framer-motion';
@@ -153,7 +154,7 @@ export default function MangaDetailLayout({
             )}
 
             <div className="flex flex-wrap gap-1.5 mt-4">
-              {manga.genres.map((g, i) => <TagBadge key={g} tag={g} onClick={() => navigate(`/manga?${manga.source === 'damconuong' ? 'source=damconuong&' : ''}genre=${encodeURIComponent(manga.tags[i] || g)}`)} />)}
+              {manga.genres.map((g, i) => <TagBadge key={g} tag={g} onClick={() => navigate(`/manga?${privateSource(manga.source) ? 'source=' + manga.source + '&' : ''}genre=${encodeURIComponent(manga.tags[i] || g)}`)} />)}
             </div>
 
             <div className="flex flex-wrap gap-3 mt-6">

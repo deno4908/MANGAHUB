@@ -143,7 +143,7 @@ const NotificationsPage = () => {
                       <button onClick={async (e) => {
                         e.stopPropagation();
                         try {
-                          if (notif.id.startsWith('dcn:')) { await deletePrivate(notif.id); return; }
+                          if (/^(dcn|fmp):/.test(notif.id)) { await deletePrivate(notif.id); return; }
                           await notificationApi.delete(notif.id);
                           useUserStore.setState(s => ({
                             notifications: s.notifications.filter(n => n.id !== notif.id),

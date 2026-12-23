@@ -6,7 +6,7 @@ const READER_META_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 /** The MangaDex pages response only contains image URLs. Carry the parent
  * comic and release number from either notification entry point. */
 export function notificationReaderState(notification?: Notification) {
-  if (!notification?.chapterId || notification.chapterId.startsWith('dcn--')) return undefined;
+  if (!notification?.chapterId || /^(dcn|fmp)--/.test(notification.chapterId)) return undefined;
   const slug = notification.mangaId?.trim();
   const mangaId = parseQQChapter(notification.chapterId)?.slug || normalizeMangaDexId(slug) || slug;
   if (!mangaId) return undefined;

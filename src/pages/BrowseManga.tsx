@@ -1727,7 +1727,7 @@ const SingleSourceBrowseManga = () => {
 
     const nextParams = new URLSearchParams(searchParams);
     nextParams.set('source', nextSource);
-    const combined = nextSource === 'all' || nextSource === 'damconuong';
+    const combined = nextSource === 'all' || nextSource === 'damconuong' || nextSource === 'fapmanga';
     applyBrowseFiltersToSearchParams(nextParams, combined ? 'truyenqq' : nextSource, filters);
     const rememberedPage = combined ? 1 : getRememberedBrowsePage(buildBrowsePageMemoryKey(nextSource, filters));
     if (combined && filters.search) nextParams.set('q', filters.search);

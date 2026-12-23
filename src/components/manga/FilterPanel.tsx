@@ -1,3 +1,4 @@
+import { useFmpOwner } from '@/hooks/useFmpOwner';
 import { useLibraryOwner } from '@/hooks/usePrivateLibrary';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCategories } from '@/hooks/useApi';
@@ -88,13 +89,21 @@ const FilterPanel = () => {
   const isMangaDexSource = searchParams.get('source') === 'mangadex';
   const isAllSources = !isMangaDexSource && searchParams.get('source') !== 'truyenqq';
   const owner = useLibraryOwner();
+  const fmp = useFmpOwner();
+  const onlyFmp = !!fmp && searchParams.get('source') === 'fapmanga';
   const isLibrary = Boolean(owner) && searchParams.get('source') === 'damconuong';
-  const { data: publicCategories = [] } = useCategories(isAllSources ? 'all' : isMangaDexSource ? 'mangadex' : 'truyenqq', !isLibrary);
+  const { data: publicCategories = [] } = useCategories(isAllSources ? 'all' : isMangaDexSource ? 'mangadex' : 'truyenqq', !isLibrary && !onlyFmp);
   const genres = useQuery({
     queryKey: ['private-library', owner, 'genres'], enabled: isLibrary,
     queryFn: ({ signal }) => mangaApi.libraryGenres(signal), staleTime: 30 * 60_000, retry: 1,
   });
-  const categories = isLibrary ? genres.data || [] : publicCategories;
+  const includeFmp = !!fmp && isAllSources && !isLibrary;
+  const extra = useQuery({
+    queryKey: ['private-library', fmp, 'genres'], enabled: includeFmp,
+    queryFn: ({signal}) => mangaApi.libraryGenres(signal, fmp), staleTime: 30 * 60_000, retry: 1,
+  });
+  const categories = isLibrary ? genres.data || [] : onlyFmp ? extra.data || [] : includeFmp && extra.data
+    ? [...publicCategories, ...extra.data.filter(g => !publicCategories.some(c => c.slug === g.slug))] : publicCategories;
 
   const prefetchGenre = (slug: string, pages: number[] = [1]) => {
     if (!slug || isAllSources) return;

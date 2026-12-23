@@ -28,23 +28,24 @@ function instantMatches(query: string, previous: Manga[], home: Manga[]) {
 }
 
 export function useMangaSuggestions(keyword: string, options: {
-  enabled?: boolean; showMature?: boolean; viewerKey?: string; library?: boolean; client?: QueryClient;
+  enabled?: boolean; showMature?: boolean; viewerKey?: string; fmp?: boolean; library?: boolean; client?: QueryClient;
 } = {}) {
   const { enabled = true, showMature = false, viewerKey = 'guest', client } = options;
+  const fmp = Boolean(options.fmp && showMature);
   const library = Boolean(options.library && showMature);
   const [state, setState] = useState<State>(empty);
   const cache = useRef(new Map<string, { items: Manga[]; expires: number }>());
   const recent = useRef<{ items: Manga[]; expires: number }>();
-  const owner = useRef({ viewerKey, showMature, library });
+  const owner = useRef({ viewerKey, showMature, library, fmp });
   const query = keyOf(keyword);
 
   useEffect(() => {
-    const sources = library ? [...publicSources, 'damconuong'] as const : publicSources;
-    const sameOwner = owner.current.library === library && owner.current.viewerKey === viewerKey && owner.current.showMature === showMature;
+    const sources = [...publicSources, ...(library ? ['damconuong' as const] : []), ...(fmp ? ['fapmanga' as const] : [])];
+    const sameOwner = owner.current.fmp === fmp && owner.current.library === library && owner.current.viewerKey === viewerKey && owner.current.showMature === showMature;
     if (!sameOwner) {
       cache.current.clear();
       recent.current = undefined;
-      owner.current = { viewerKey, showMature, library };
+      owner.current = { viewerKey, showMature, library, fmp };
     }
     if (!enabled || query.length < 2) { setState(empty); return; }
     const controller = new AbortController();
@@ -104,7 +105,7 @@ export function useMangaSuggestions(keyword: string, options: {
                 controller.signal.removeEventListener('abort', cancelUnused);
               }
             } else {
-              const payload = source === 'damconuong'
+              const payload = source === 'fapmanga' ? await mangaApi.fmpCards(query, 1, 6, controller.signal) : source === 'damconuong'
                 ? await mangaApi.libraryPreview(query, controller.signal)
                 : await mangaApi.searchSuggestions(query, source, { showMature, signal: controller.signal });
               items = (payload?.data?.items || []).map(adaptMangaItem);
@@ -132,7 +133,7 @@ export function useMangaSuggestions(keyword: string, options: {
       }
     }, 120);
     return () => { live = false; window.clearTimeout(timer); controller.abort(); };
-  }, [query, enabled, showMature, viewerKey, library, client]);
+  }, [query, enabled, showMature, viewerKey, library, fmp, client]);
 
-  return owner.current.library === library && owner.current.viewerKey === viewerKey ? state : empty;
+  return owner.current.fmp === fmp && owner.current.library === library && owner.current.viewerKey === viewerKey ? state : empty;
 }

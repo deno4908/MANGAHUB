@@ -1,3 +1,5 @@
+import { useFmpOwner } from '@/hooks/useFmpOwner';
+import { isFmp, libraryId } from '@/lib/fmp';
 import { lazy, useEffect, useMemo } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, Navigate, useNavigate, useParams } from 'react-router-dom';
@@ -22,18 +24,21 @@ const retryTemporary = (count: number, error: Error) =>
 
 export default function LibraryPage({ chapterRoute = false }: { chapterRoute?: boolean }) {
   const params = useParams();
-  const owner = useLibraryOwner();
+  const fmp = params.id?.startsWith('fmp--');
+  const dcnOwner = useLibraryOwner();
+  const fmpOwner = useFmpOwner();
+  const owner = fmp ? fmpOwner : dcnOwner;
   const loaded = useSettingsStore(s => s.loaded);
   if (!owner && !loaded) return null;
   if (!owner) return <Navigate to="/manga" replace />;
 
   const legacy = params.book !== undefined;
   const parts = params.id?.slice('dcn--'.length).split('.') || [];
-  const book = legacy ? params.book : parts[0];
+  const book = legacy ? params.book : fmp ? 'fmp:' + parts[0] : parts[0];
   const token = legacy ? params.token : parts[1];
-  if (!book || !/^[\p{L}\p{N}_!-]{1,300}$/u.test(book)
+  if (!book || (fmp ? !/^fmp:[a-z0-9_][a-z0-9_-]{0,159}$/.test(book) : !/^[\p{L}\p{N}_!-]{1,300}$/u.test(book))
     || (!legacy && parts.length !== (chapterRoute ? 2 : 1))
-    || (token !== undefined && !/^dcn-(ch|p)-[a-zA-Z0-9_-]{1,500}$/.test(token))) {
+    || (token !== undefined && (fmp ? !token.startsWith('fmp-ch-' + parts[0] + '--') || !/^[a-z0-9_-]{1,240}$/.test(token.slice(9 + parts[0].length)) : !/^dcn-(ch|p)-[a-zA-Z0-9_-]{1,500}$/.test(token)))) {
     return <Navigate to="/manga" replace />;
   }
   if (legacy) {
@@ -45,13 +50,13 @@ export default function LibraryPage({ chapterRoute = false }: { chapterRoute?: b
 function LibraryContent({ owner, book, token }: { owner: string; book: string; token?: string }) {
   const navigate = useNavigate();
   const client = useQueryClient();
-  const detail = useQuery({ ...libraryDetailOptions(owner, book), refetchInterval: token ? false : 180_000,
+  const detail = useQuery({ ...libraryDetailOptions(owner, book), refetchInterval: token ? false : isFmp(book) ? 30_000 : 180_000,
     refetchOnMount: query => token && query.state.data &&
       !query.state.data.chapters.some(ch => ch.token === token || ch.legacyToken === token) ? 'always' : true,
     refetchOnWindowFocus: true, retry: retryTemporary, retryDelay: 600 });
   const chapter = useQuery({
     ...libraryChapterOptions(owner, token || ''),
-    enabled: Boolean(token && (token.startsWith('dcn-p-') || detail.data?.chapters.some(ch => ch.token === token))),
+    enabled: Boolean(token && (isFmp(book) || token.startsWith('dcn-p-') || detail.data?.chapters.some(ch => ch.token === token))),
     retry: retryTemporary, retryDelay: 600,
   });
   const data = detail.data;
@@ -64,9 +69,10 @@ function LibraryContent({ owner, book, token }: { owner: string; book: string; t
       ? window.location.origin + page
       : (import.meta.env.VITE_API_URL || 'http://localhost:8000') + page)
     : page), [chapter.data?.pages]);
-  const id = 'dcn-' + book;
+  const id = libraryId(book);
+  const source = isFmp(book) ? 'fapmanga' : 'damconuong';
   const detailPath = libraryPath(id);
-  const prefs = useLibraryPreferences(!token);
+  const prefs = useLibraryPreferences(!token, isFmp(book));
   const history = useLibraryHistory(owner, book);
   const saved = history.data?.[0];
   const migratedId = saved?.chapter_id.startsWith('dcn-ch-')
@@ -74,16 +80,16 @@ function LibraryContent({ owner, book, token }: { owner: string; book: string; t
   const latest = saved && migratedId ? { ...saved, chapter_id: migratedId } : saved;
   // Keep the newest-first source list intact for follow notifications.
   const chapters = useMemo<Chapter[]>(() => (data?.chapters || []).map(ch => {
-    const number = parseChapterNumber(ch.name) ?? -1;
+    const number = isFmp(book) && ch.order != null ? ch.order : parseChapterNumber(ch.name) ?? ch.order ?? -1;
     const simple = /^(?:chap(?:ter)?|chương)?\s*\d+(?:[.,]\d+)?$/i.test(ch.name.trim());
     return {
-      id: ch.token, mangaId: id, number, title: simple ? 'Chương ' + number :
-        (number >= 0 ? ch.name.replace(/^\s*\[(?:chap(?:ter)?|chương)\s*\d+(?:[.,]\d+)?\]\s*[-:]?\s*/i, '') || 'Chương ' + number : ch.name),
-      pages: [], uploadDate: ch.uploadDate || '', scanlationGroup: data?.uploader || '',
-      translationSourceLabel: 'DCN',
+      id: ch.token, mangaId: id, number, title: ch.title || (simple ? 'Chương ' + number :
+        (number >= 0 ? ch.name.replace(/^\s*\[(?:chap(?:ter)?|chương)\s*\d+(?:[.,]\d+)?\]\s*[-:]?\s*/i, '') || 'Chương ' + number : ch.name)),
+      pages: [], uploadDate: ch.uploadDate || '', scanlationGroup: ch.group || data?.uploader || '',
+      translationSourceLabel: isFmp(book) ? 'FapManga' : 'DCN',
     };
-  }).sort((a, b) => a.number - b.number), [id, data?.chapters, data?.uploader]);
-  const readerChapters = useMemo(() => token ? chapters.map(ch => ({ ...ch, translationSource: 'damconuong', translationSourceLabel: 'Dâm Cô Nương' })) : [], [chapters, token]);
+  }).sort((a, b) => a.number - b.number), [id, book, data?.chapters, data?.uploader]);
+  const readerChapters = useMemo(() => token ? chapters.map(ch => ({ ...ch, translationSource: source, translationSourceLabel: isFmp(book) ? 'FapManga' : 'Dâm Cô Nương' })) : [], [chapters, token, book, source]);
   const migrated = token && data?.chapters.find(ch => ch.legacyToken === token);
   if (migrated) return <Navigate replace to={libraryChapterPath(book, migrated.token)} />;
   if (detail.isError && !data) {
@@ -115,12 +121,13 @@ function LibraryContent({ owner, book, token }: { owner: string; book: string; t
       return <ChapterLoadState missing={missing} retry={() => void chapter.refetch()} />;
     }
     return <ChapterReader library={{ token, book, cover: data.cover_url, title: data.name, pages,
-      history: { owner, data: latest, isPending: history.isPending, isError: history.isError },
+      history: { owner, data: history.isPlaceholderData ? undefined : latest,
+        isPending: history.isPending || history.isPlaceholderData, isError: history.isError },
       chapters: readerChapters,
       detailPath, navigate: openChapter }} />;
   }
 
-  const manga = adaptMangaItem({ ...data, source: 'damconuong', id, slug: id });
+  const manga = adaptMangaItem({ ...data, source, id, slug: id });
   const resume = data.chapters.find(ch => ch.token === latest?.chapter_id);
   const start = chapters.find(ch => ch.id === resume?.token) || chapters[0];
   const followed = !!prefs.data?.follow.some(item => item.book === book);

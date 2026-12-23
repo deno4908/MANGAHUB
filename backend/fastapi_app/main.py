@@ -276,6 +276,7 @@ async def lifespan(app: FastAPI):
     database_cleanup_task = asyncio.create_task(_database_cleanup_loop())
     vip_expiry_sweep_task = asyncio.create_task(_vip_expiry_sweep_loop())
     live_catalog_task = asyncio.create_task(catalog_updates.run())
+    fmp_task = asyncio.create_task(fmp.source.watch_updates())
     # Pre-warm MangaDex vi_catalog in background so /manga loads immediately
     manga.schedule_startup_warmup()
     yield
@@ -287,6 +288,7 @@ async def lifespan(app: FastAPI):
     database_cleanup_task.cancel()
     vip_expiry_sweep_task.cancel()
     live_catalog_task.cancel()
+    fmp_task.cancel()
     try:
         await asyncio.gather(
             core_warmup_task,
@@ -296,7 +298,7 @@ async def lifespan(app: FastAPI):
             admin_dashboard_warmup_task,
             database_cleanup_task,
             vip_expiry_sweep_task,
-            live_catalog_task,
+            live_catalog_task, fmp_task,
             return_exceptions=True,
         )
     except asyncio.CancelledError:
@@ -374,7 +376,7 @@ def _minimum_api_role_for_path(path: str) -> str | None:
     boundary so a future endpoint cannot accidentally expose an admin, upload,
     or editor operation just because it missed a dependency declaration.
     """
-    if path.startswith("/api/admin/library/"):
+    if path.startswith(("/api/admin/library/", "/api/fmp/")) or path == "/api/images/dcn":
         return "admin"
     if path.startswith("/api/admin/"):
         return None if path in _PUBLIC_ADMIN_PATHS else "moderator"
@@ -492,7 +494,7 @@ async def enforce_api_access_policy(request: Request, call_next):
             authorization = "AccessTicket " + capability
         # Cookie grants are only for public reads (including <img> requests).
         # Mutations and privileged namespaces always require their bearer token.
-        if not authorization and minimum_role is None and request.method in {"GET", "HEAD"} and path not in {"/api/site-access", "/api/maintenance"}:
+        if not authorization and read_capability and path not in {"/api/site-access", "/api/maintenance"}:
             token = access_policy.asset_token(request.cookies.get(access_policy.COOKIE_NAME))
             if token:
                 authorization = "Bearer " + token
@@ -616,7 +618,8 @@ app.include_router(reports.router, prefix="/api/reports", tags=["Reports"])
 app.include_router(uploads.router, prefix="/api/uploads", tags=["Uploads"])
 app.include_router(groups.router, prefix="/api/groups", tags=["Groups"])
 app.include_router(admin.router, prefix="/api/admin", tags=["Admin"])
-from fastapi_app.routers import private_library
+from fastapi_app.routers import private_library, fmp
+app.include_router(fmp.router, prefix="/api/fmp", include_in_schema=False)
 app.include_router(private_library.router, prefix="/api/admin/library", include_in_schema=False)
 app.include_router(ratings.router, prefix="/api/ratings", tags=["Ratings"])
 app.include_router(images.router, prefix="/api/images", tags=["Image Proxy"])

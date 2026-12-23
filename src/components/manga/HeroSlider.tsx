@@ -1,3 +1,4 @@
+import { privateSource, libraryBook } from '@/lib/fmp';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
@@ -26,7 +27,7 @@ const HeroSlider = ({ manga }: { manga: Manga[] }) => {
 
   const mangaDexId = normalizeMangaDexId(m.id);
   const isMangaDexManga = !!mangaDexId;
-  const privateItem = m.source === 'damconuong';
+  const privateItem = privateSource(m.source);
   const mangaDexCover = privateItem ? { primary: m.cover, fallback: undefined } : resolveSavedMangaCover(m.id, m.cover, m.coverProxy, 512);
   const heroCoverSrc = isMangaDexManga ? mangaDexCover.primary : m.cover;
   const heroCoverFallbackSrc = isMangaDexManga ? mangaDexCover.fallback
@@ -53,7 +54,7 @@ const HeroSlider = ({ manga }: { manga: Manga[] }) => {
   const startChapter = validNumberChapters[0] || null;
   const detailPath = privateItem ? libraryPath(m.id) : getMangaDetailPath(m.id);
   const readNowTarget = privateItem
-    ? startChapter?.id.startsWith('dcn-p-') ? libraryChapterPath(m.id.slice(4), startChapter.id) : detailPath
+    ? startChapter && /^(dcn-p|fmp-ch)-/.test(startChapter.id) ? libraryChapterPath(libraryBook(m.id), startChapter.id) : detailPath
     : startChapter ? `/chapter/${startChapter.id}` : detailPath;
   const readNowState = !privateItem && startChapter
     ? {

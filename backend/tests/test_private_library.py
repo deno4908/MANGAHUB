@@ -1,7 +1,7 @@
 import asyncio
 import json
 import sqlite3
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi import FastAPI
@@ -15,6 +15,9 @@ from fastapi_app.services.mixed_catalog_store import CatalogStore
 
 @pytest.fixture
 def data(tmp_path, monkeypatch):
+    settings = MagicMock()
+    settings.table.return_value.select.return_value.eq.return_value.maybe_single.return_value.execute.return_value.data = {"show_mature_content": True}
+    monkeypatch.setitem(main.app.dependency_overrides, dependencies.get_supabase, lambda: settings)
     path = tmp_path / "private.db"
     monkeypatch.setenv("PRIVATE_LIBRARY_PATH", str(path))
     monkeypatch.setenv("PRIVATE_LIBRARY_DIRECT", "0")
@@ -116,9 +119,10 @@ def test_closing_suggestions_cancels_unfinished_lookups(monkeypatch):
     asyncio.run(run())
 
 
-def test_search_stream_is_private_and_matches_normal_page(monkeypatch):
+def test_search_stream_is_private_and_matches_normal_page(data, monkeypatch):
     app = FastAPI()
     app.include_router(api.router)
+    app.dependency_overrides[dependencies.get_supabase] = main.app.dependency_overrides[dependencies.get_supabase]
     role = "reader"
 
     @app.middleware("http")
@@ -180,6 +184,7 @@ def test_search_summary_fallback_only_for_transient_errors(monkeypatch, status, 
 def test_private_routes(data):
     app = FastAPI()
     app.include_router(api.router)
+    app.dependency_overrides[dependencies.get_supabase] = main.app.dependency_overrides[dependencies.get_supabase]
     role = "admin"
 
     @app.middleware("http")
@@ -240,6 +245,7 @@ def test_admin_browse_hydrates_private_result_without_qq_or_shared_snapshot(data
 def test_activity_is_admin_only_scoped_and_monotonic(data):
     app = FastAPI()
     app.include_router(api.router)
+    app.dependency_overrides[dependencies.get_supabase] = main.app.dependency_overrides[dependencies.get_supabase]
     user = {"id": "a", "role": "reader"}
 
     @app.middleware("http")

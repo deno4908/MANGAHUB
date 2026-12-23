@@ -61,12 +61,17 @@ function applyReaderSettingsToReaderStore(reader: ReaderSettings) {
   readerStore.setShowProgressBar(reader.showProgressBar);
 }
 
-function debouncedSync(settings: UserSettings) {
+let activeViewer = '';
+let revision = 0;
+function debouncedSync(settings: UserSettings, immediate = false) {
+  const viewer = activeViewer;
+  const current = ++revision;
   if (syncTimer) clearTimeout(syncTimer);
   syncTimer = setTimeout(async () => {
     try {
       const { userApi } = await import('@/lib/api');
-      await userApi.updateSettings({
+      if (current !== revision) return;
+      const result = await userApi.updateSettings({
         reading_mode: settings.reader.readingMode,
         page_direction: settings.reader.pageDirection,
         image_fit: settings.reader.imageFit,
@@ -87,14 +92,18 @@ function debouncedSync(settings: UserSettings) {
         show_mature_content: settings.privacy.showMatureContent,
         silent_view_tracking: Boolean(settings.privacy.silentViewTracking),
       });
+      if (viewer && current === revision && activeViewer === viewer) {
+        useSettingsStore.setState({ matureViewer: settings.privacy.showMatureContent && result?.settings?.show_mature_content === true ? viewer : undefined });
+      }
     } catch { /* local update still applies */ }
-  }, 1500);
+  }, immediate ? 0 : 1500);
 }
 
 interface SettingsStore {
   settings: UserSettings;
   loaded: boolean;
-  loadSettings: () => Promise<void>;
+  matureViewer?: string;
+  loadSettings: (viewer?: string) => Promise<void>;
   updateAccount: (data: Partial<UserSettings['account']>) => void;
   updateReader: (data: Partial<ReaderSettings>) => void;
   updateNotifications: (data: Partial<UserSettings['notifications']>) => void;
@@ -106,11 +115,19 @@ export const useSettingsStore = create<SettingsStore>((set, get) => ({
   settings: defaultSettings,
   loaded: false,
 
-  loadSettings: async () => {
+  loadSettings: async (viewer = activeViewer) => {
+    if (viewer !== activeViewer) {
+      activeViewer = viewer;
+      revision++;
+      if (syncTimer) clearTimeout(syncTimer);
+      set({ loaded: false, matureViewer: undefined, settings: defaultSettings });
+      if (!viewer) return;
+    }
     if (get().loaded) return;
     try {
       const { userApi } = await import('@/lib/api');
       const data = await userApi.getSettings();
+      if (viewer !== activeViewer) return;
       const s = data.settings || data;
       if (s) {
         const current = get().settings;
@@ -145,10 +162,10 @@ export const useSettingsStore = create<SettingsStore>((set, get) => ({
           },
         };
 
-        set({ loaded: true, settings: nextSettings });
+        set({ loaded: true, settings: nextSettings, matureViewer: s.show_mature_content === true ? viewer : undefined });
         applyReaderSettingsToReaderStore(nextReader);
       }
-    } catch { set({ loaded: true }); }
+    } catch { if (viewer === activeViewer) set({ loaded: true }); }
   },
 
   updateAccount: (data) => set(s => ({ settings: { ...s.settings, account: { ...s.settings.account, ...data } } })),
@@ -171,10 +188,10 @@ export const useSettingsStore = create<SettingsStore>((set, get) => ({
   updatePrivacy: (data) => {
     set(s => {
       const updated = { ...s.settings, privacy: { ...s.settings.privacy, ...data } };
-      debouncedSync(updated);
-      return { settings: updated };
+      debouncedSync(updated, 'showMatureContent' in data);
+      return { settings: updated, matureViewer: updated.privacy.showMatureContent ? s.matureViewer : undefined };
     });
   },
 
-  resetSettings: () => set({ settings: defaultSettings }),
+  resetSettings: () => set({ settings: defaultSettings, matureViewer: undefined }),
 }));

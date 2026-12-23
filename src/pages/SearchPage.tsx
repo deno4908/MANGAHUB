@@ -1,3 +1,4 @@
+import { useFmpOwner } from '@/hooks/useFmpOwner';
 import { useState, useMemo, useEffect, useCallback, useRef } from "react";
 import { useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -91,7 +92,9 @@ const SearchPage = () => {
   const trimmedDebouncedQuery = debouncedQuery.trim();
   const owner = useLibraryOwner();
   const includeLibrary = Boolean(owner && trimmedDebouncedQuery && !selectedGenres.length);
-  const publicLimit = includeLibrary ? 18 : 24;
+  const fmp = useFmpOwner();
+  const includeFmp = Boolean(fmp && trimmedDebouncedQuery);
+  const publicLimit = 24 - Number(includeLibrary) * 6 - Number(includeFmp) * 6;
   const privateSearch = useQuery({
     ...librarySearchOptions(owner, trimmedDebouncedQuery, page),
     enabled: includeLibrary,
@@ -101,6 +104,12 @@ const SearchPage = () => {
   const { data: homepageData } = useHomepage(!trimmedDebouncedQuery && selectedGenres.length === 0);
   const { data: categories = [] } = useCategories();
   const selectedSlugs = selectedGenres.map(name => categories.find(cat => cat.name === name)?.slug || toSlug(name));
+  const fmpSearch = useQuery({
+    queryKey: ['private-library', fmp, 'search', trimmedDebouncedQuery, selectedSlugs, page],
+    enabled: includeFmp, staleTime: 60_000, retry: false,
+    queryFn: async ({signal}) => adaptListData(await mangaApi.fmpCards(trimmedDebouncedQuery, page, 6, signal, selectedSlugs.join(','))),
+  });
+  const fmpResults = includeFmp ? fmpSearch.data : undefined;
   const combinedQuery = useSearch(trimmedDebouncedQuery, page, true, selectedSlugs, publicLimit);
   const filteredQuery = useQuery({
     queryKey: ["search", "filtered-v2", trimmedDebouncedQuery, selectedSlugs, page, showMatureContent],
@@ -125,7 +134,7 @@ const SearchPage = () => {
   const isSearchFetching = activeQuery.isFetching;
   const isSearchPlaceholderData = activeQuery.isPlaceholderData;
   const genreKey = [...selectedSlugs].sort().join(',');
-  const totalPages = Math.max(searchData?.totalPages || 1, privateResults?.totalPages || 1);
+  const totalPages = Math.max(searchData?.totalPages || 1, privateResults?.totalPages || 1, fmpResults?.totalPages || 1);
   const canWarmSearch = !!trimmedDebouncedQuery && query.trim() === trimmedDebouncedQuery
     && !isSearchFetching && !isSearchPlaceholderData && searchData?.currentPage === page
     && !combinedQuery.data?.unavailableSources.length && page < (searchData?.totalPages || 1);
@@ -174,15 +183,16 @@ const SearchPage = () => {
     if (!showMatureContent) {
       items = items.filter((m) => !isMatureManga(m));
     }
-    if (!privateResults?.items.length) return items;
+    const extra = [...(privateResults?.items || []), ...(fmpResults?.items || [])];
+    if (!extra.length) return items;
     const merged = items.slice(0, publicLimit);
-    privateResults.items.forEach((item, index) => merged.splice(index * 4 + 1, 0, item));
+    extra.forEach((item, index) => merged.splice(index * Math.floor(24 / extra.length) + 1, 0, item));
     return dedupeManga(merged);
-  }, [debouncedQuery, searchData, homepageData, showMatureContent, selectedGenres, privateResults, publicLimit]);
+  }, [debouncedQuery, searchData, homepageData, showMatureContent, selectedGenres, privateResults, fmpResults, publicLimit]);
   const results = allResults.slice(0, 24);
 
   const loadingState =
-    ((isLoading || (includeLibrary && privateSearch.isPending)) && allResults.length === 0) ||
+    ((isLoading || (includeFmp && fmpSearch.isPending) || (includeLibrary && privateSearch.isPending)) && allResults.length === 0) ||
     (
       Boolean(trimmedDebouncedQuery) &&
       isSearchFetching &&
@@ -263,7 +273,7 @@ const SearchPage = () => {
               <div className="text-center py-20">
                 <SearchIcon className="w-10 h-10 text-muted-foreground/30 mx-auto mb-3" />
                 <p className="text-muted-foreground font-medium">
-                  {activeQuery.isError || (includeLibrary && privateSearch.isError) ? 'Chưa tải được kết quả. Vui lòng thử lại.' : 'Không tìm thấy truyện nào. Thử từ khoá khác nhé!'}
+                  {activeQuery.isError || (includeFmp && fmpSearch.isError) || (includeLibrary && privateSearch.isError) ? 'Chưa tải được kết quả. Vui lòng thử lại.' : 'Không tìm thấy truyện nào. Thử từ khoá khác nhé!'}
                 </p>
                 {activeQuery.isError && <button className="mt-3 px-4 py-2 rounded-lg bg-primary text-primary-foreground" onClick={() => void activeQuery.refetch()}>Thử lại</button>}
               </div>

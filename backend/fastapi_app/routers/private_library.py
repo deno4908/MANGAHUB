@@ -10,18 +10,25 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 import httpx
 
-from fastapi_app.dependencies import get_supabase_public
+from fastapi_app.dependencies import get_supabase, get_supabase_public
 from fastapi_app.services import mixed_browse, dcn_live, library_comments
 from fastapi_app.services.private_library import BOOK, TOKEN, image_url, library, library_path
 from fastapi_app.services.mixed_catalog_store import CatalogPreparing
 
-async def require_library_admin(request: Request):
+async def require_library_admin(request: Request, db=Depends(get_supabase)):
     # The API middleware already verified the bearer and fetched a live profile
     # for this exact request. Never reuse a ticket or a previous request's user.
     user = getattr(request.state, "api_user", None)
-    if not user or getattr(request.state, "access_ticket", None):
+    if not user or not user.get("id") or getattr(request.state, "access_ticket", None):
         raise HTTPException(401)
     if user.get("role") != "admin":
+        raise HTTPException(403)
+    try:
+        result = await asyncio.to_thread(lambda: db.table("user_settings")
+            .select("show_mature_content").eq("user_id", user["id"]).maybe_single().execute())
+    except Exception:
+        raise HTTPException(503, "Settings unavailable") from None
+    if not result or not result.data or result.data.get("show_mature_content") is not True:
         raise HTTPException(403)
 
 
@@ -247,14 +254,15 @@ def manage_comment(request: Request, book: str, data: library_comments.CommentAc
 
 
 # Only explicit account choices are persistent. No harvested catalog or chapter data.
-def _preferences(user_id, action=None, *, results=None, alert=None):
+def _preferences(user_id, action=None, *, results=None, alert=None, fmp=False):
     import hashlib
     import json
     import tempfile
     from contextlib import contextmanager
     from fastapi_app.services.private_library import BOOK
 
-    folder = library_path().parent / "preferences"
+    from fastapi_app.services import fmp_catalog
+    folder = (fmp_catalog.root() if fmp else library_path().parent) / "preferences"
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     path = folder / (hashlib.sha256(user_id.encode()).hexdigest() + ".json")
 
@@ -271,21 +279,21 @@ def _preferences(user_id, action=None, *, results=None, alert=None):
         if action:
             kind = action.get("kind")
             book = action.get("book")
-            if kind not in ("follow", "bookmark") or not isinstance(book, str) or not BOOK.fullmatch(book):
+            if kind not in ("follow", "bookmark") or not isinstance(book, str) or not (fmp_catalog.BOOK if fmp else BOOK).fullmatch(book):
                 raise HTTPException(422)
             rows = [row for row in data[kind] if row["book"] != book]
             if action.get("active") is True:
                 rows.insert(0, {"book": book, "title": str(action.get("title") or book)[:500],
-                                "cover": image_url(str(action.get("cover") or "")[:2048])})
+                                "cover": (fmp_catalog.image_url if fmp else image_url)(str(action.get("cover") or "")[:2048])})
             elif action.get("active") is not False:
                 raise HTTPException(422)
             if kind == "follow" and action["active"]:
                 head = action.get("head")
-                if isinstance(head, str) and TOKEN.fullmatch(head):
+                if isinstance(head, str) and (fmp_catalog.TOKEN if fmp else TOKEN).fullmatch(head):
                     rows[0]["head"] = head
             data[kind] = rows
         if results:
-            _apply_updates(data, results)
+            _apply_updates(data, results, fmp=fmp)
         if alert:
             remaining = []
             for row in data.get("alerts", []):
@@ -302,7 +310,7 @@ def _preferences(user_id, action=None, *, results=None, alert=None):
         return data
 
 
-def _apply_updates(data, results):
+def _apply_updates(data, results, *, fmp=False):
     from datetime import datetime, timezone
     import hashlib
     alerts = data.setdefault("alerts", [])
@@ -323,11 +331,11 @@ def _apply_updates(data, results):
         if index is None:
             continue  # Replaced/removed chapters are not a reliable new release.
         for ch in reversed(chapters[:min(index, 50)]):
-            key = "dcn:" + hashlib.sha256(ch["token"].encode()).hexdigest()
+            key = ("fmp:" if fmp else "dcn:") + hashlib.sha256(ch["token"].encode()).hexdigest()
             if not any(a["id"] == key for a in alerts):
                 alerts.insert(0, dict(id=key, type="new_chapter", title=choice["title"],
                     message=ch["name"][:250], read=False, createdAt=datetime.now(timezone.utc).isoformat(),
-                    chapterId="dcn--" + book + "." + ch["token"]))
+                    chapterId=("fmp--" + book[4:] if fmp else "dcn--" + book) + "." + ch["token"]))
     del alerts[50:]
 
 

@@ -22,7 +22,7 @@ export function previewRequest(url: string, options: RequestInit) {
       (options.method || 'GET') !== 'GET' || document.hidden ||
       (!url.startsWith(api + '/') && !url.startsWith(standby + '/'))) return;
   const path = new URL(url).pathname;
-  if (!paths.has(path) && !/^\/api\/manga\/(?:mangadex\/)?detail\/(?!dcn--)[a-zA-Z0-9._-]{1,240}$/.test(path)) return;
+  if (!paths.has(path) && !/^\/api\/manga\/(?:mangadex\/)?detail\/(?!(?:dcn|fmp)--)[a-zA-Z0-9._-]{1,240}$/.test(path)) return;
   const network = (navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
   if (network?.saveData || network?.effectiveType?.includes('2g')) return;
   const headers = new Headers(options.headers);

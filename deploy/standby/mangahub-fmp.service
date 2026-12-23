@@ -1,0 +1,26 @@
+[Unit]
+Description=MangaHub private FapManga catalog
+After=network-online.target
+
+[Service]
+Type=simple
+User=mangahub
+Group=mangahub
+WorkingDirectory=/opt/mangahub/fmp-node-v1
+Environment=HOST=127.0.0.1 PORT=3818 NODE_ENV=production AUTO_SYNC=false REALTIME_ENABLED=false
+Environment=UPSTREAM_CONCURRENCY=2 UPSTREAM_RETRIES=0 SOURCE_TIMEOUT_MS=6000 IMAGE_DIMENSIONS=false
+Environment=UPSTREAM_PAGE_CACHE_MAX=12 DETAIL_DB_TTL_SEC=86400 STORE_AUTOSAVE_SEC=90
+Environment=THUMB_MEMORY_ENTRIES=0 STORE_PATH=/var/lib/mangahub-fmp/catalog.json
+StateDirectory=mangahub-fmp
+StateDirectoryMode=0700
+ExecStart=/usr/bin/node --max-old-space-size=112 src/server.js
+Restart=on-failure
+RestartSec=10
+MemoryMax=190M
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+UMask=0077
+[Install]
+WantedBy=multi-user.target

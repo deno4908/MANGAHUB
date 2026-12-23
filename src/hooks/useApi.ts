@@ -551,7 +551,7 @@ export function prepareCatalogRoute(client: QueryClient, path: string, showMatur
     return;
   }
   const match = /^\/(manga|chapter)\/([a-zA-Z0-9._-]+)\/?$/.exec(path);
-  if (!match || match[2].startsWith('dcn--')) return;
+  if (!match || /^(dcn|fmp)--/.test(match[2])) return;
   const [, route, id] = match;
   if (route === 'chapter') {
     const token = normalizeMangaDexId(id) || (parseQQChapter(id) && id);

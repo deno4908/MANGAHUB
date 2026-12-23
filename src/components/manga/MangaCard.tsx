@@ -1,3 +1,5 @@
+import { useFmpOwner } from '@/hooks/useFmpOwner';
+import { privateSource, libraryBook } from '@/lib/fmp';
 import { Link } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { motion } from 'framer-motion';
@@ -177,13 +179,15 @@ function PublicCard(props: MangaCardProps) {
 }
 
 function PrivateCard(props: MangaCardProps) {
-  const owner = useLibraryOwner();
+  const dcn = useLibraryOwner();
+  const fmp = useFmpOwner();
+  const owner = props.manga.source === 'fapmanga' ? fmp : dcn;
   const { ref, card } = useLibraryCard(owner, props.manga);
   return owner ? <div className="h-full" ref={ref}><CardView {...props} manga={card} owner={owner} /></div> : null;
 }
 
 function MangaCard(props: MangaCardProps) {
-  return props.manga.source === 'damconuong' ? <PrivateCard {...props} /> : <PublicCard {...props} />;
+  return privateSource(props.manga.source) ? <PrivateCard {...props} /> : <PublicCard {...props} />;
 }
 
 const CardView = ({ manga, owner, index = 0, variant = 'default', animateEntrance = true, paginated, deferCover }: MangaCardProps & { owner?: string }) => {
@@ -253,10 +257,10 @@ const CardView = ({ manga, owner, index = 0, variant = 'default', animateEntranc
     if (owner) {
       void import('@/pages/LibraryPage').catch(() => {});
       if (opening) void queryClient.prefetchQuery({ ...libraryPreferenceOptions(owner), retry: false });
-      const options = libraryDetailOptions(owner, manga.id.slice(4));
+      const options = libraryDetailOptions(owner, libraryBook(manga.id));
       const cached = queryClient.getQueryData<Awaited<ReturnType<typeof mangaApi.libraryDetail>>>(options.queryKey);
       const latest = manga.chapters[0]?.id;
-      if (cached && latest?.startsWith('dcn-p-') && !cached.chapters.some(ch => ch.token === latest)) {
+      if (cached && latest && /^(dcn-p|fmp-ch)-/.test(latest) && !cached.chapters.some(ch => ch.token === latest)) {
         void queryClient.invalidateQueries({ queryKey: options.queryKey, refetchType: 'none' });
       }
       void queryClient.prefetchQuery(options);

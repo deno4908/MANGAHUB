@@ -1,3 +1,4 @@
+import { libraryBook } from '@/lib/fmp';
 import { useEffect, useRef, useState } from 'react';
 import { skipToken, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { mangaApi, type LibraryDetail, type LibraryMetadata } from '@/lib/api';
@@ -56,8 +57,8 @@ export function useLibraryCard(owner: string, manga: Manga) {
   const client = useQueryClient();
   const ref = useRef<HTMLDivElement>(null);
   const [near, setNear] = useState(false);
-  const book = manga.id.slice(4);
-  const needsTags = !manga.libraryTagsResolved && manga.genres.length < 2;
+  const book = libraryBook(manga.id);
+  const needsTags = manga.source !== 'fapmanga' && !manga.libraryTagsResolved && manga.genres.length < 2;
   const detail = owner && needsTags
     ? client.getQueryState<LibraryDetail>(['private-library', owner, 'detail', book]) : undefined;
   const known = detail?.data && !detail.isInvalidated && Date.now() - detail.dataUpdatedAt < 180_000

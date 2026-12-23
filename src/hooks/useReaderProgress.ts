@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type RefObject } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useMangaReadingHistory } from './useApi';
 import { useUserStore } from '@/store/userStore';
@@ -81,26 +81,38 @@ export function useReaderProgress(options: Options) {
       const element = current.container.current?.querySelector<HTMLElement>(`[data-reader-page="${page}"]`);
       if (!element) return;
       const bounds = element.getBoundingClientRect();
-      window.scrollTo(0, window.scrollY + bounds.top + (saved.pageOffset || 0) * bounds.height);
+      if (bounds.height <= 0) return;
+      const y = window.scrollY + bounds.top + (saved.pageOffset || 0) * bounds.height;
+      if (Math.abs(y - window.scrollY) > 0.5) window.scrollTo(0, y);
       window.dispatchEvent(new Event('scroll'));
     };
-    const schedule = () => { cancelAnimationFrame(frame); frame = requestAnimationFrame(anchor); };
+    const schedule = () => {
+      if (!stopped && !frame) frame = requestAnimationFrame(() => { frame = 0; anchor(); });
+    };
     const stop = () => { stopped = true; restoring.current = false; cancelAnimationFrame(frame); };
     const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(schedule) : undefined;
-    current.container.current?.querySelectorAll<HTMLElement>('[data-reader-page]').forEach(element => observer?.observe(element));
+    current.container.current?.querySelectorAll<HTMLElement>('[data-reader-page]').forEach(element => {
+      if (Number(element.dataset.readerPage) <= page) observer?.observe(element);
+    });
     const container = current.container.current;
     container?.addEventListener('load', schedule, true);
     // Stop anchoring as soon as the reader moves, including touch and keyboard.
     const interactions = ['wheel', 'touchstart', 'pointerdown', 'keydown'] as const;
     interactions.forEach(event => window.addEventListener(event, stop, { passive: true }));
     schedule();
-    const timeout = window.setTimeout(stop, 8_000);
+    const timeout = window.setTimeout(stop, current.privateHistory ? 30_000 : 8_000);
     return () => {
       stop(); clearTimeout(timeout); observer?.disconnect();
       container?.removeEventListener('load', schedule, true);
       interactions.forEach(event => window.removeEventListener(event, stop));
     };
   }, [key, ready]);
+
+  // Read the final viewport before React detaches the reader and RouteScroll
+  // resets the new route. A fling can finish before the last scroll event.
+  useLayoutEffect(() => () => {
+    if (values.current.privateHistory) captureCurrent.current();
+  }, [key]);
 
   useEffect(() => {
     if (!viewer || !options.manga || !options.chapter || !options.totalPages || !ready) return;
@@ -115,6 +127,7 @@ export function useReaderProgress(options: Options) {
           !container.contains(pages[total - 1])) {
         pages = container.querySelectorAll<HTMLElement>('[data-reader-page]');
       }
+      if (!pages.length) return undefined;
       return readPosition(pages, total);
     };
     const capture = () => {
@@ -128,6 +141,7 @@ export function useReaderProgress(options: Options) {
       const position = current.mode === 'horizontal'
         ? { page: Math.min(useReaderStore.getState().currentPage, current.totalPages - 1), pageOffset: 0 }
         : viewport(current.container.current!, current.totalPages);
+      if (!position) return;
       const height = document.documentElement.scrollHeight - window.innerHeight;
       const progress = current.mode === 'horizontal' ? ((position.page + 1) / current.totalPages) * 100
         : height > 0 ? window.scrollY / height * 100 : 0;
@@ -149,8 +163,8 @@ export function useReaderProgress(options: Options) {
       const state = useUserStore.getState();
       if (!state.isLoggedIn || state.user?.id !== viewer) return;
       if (identity.privateHistory) {
-        if (snapshot && identity.privateHistory.owner === viewer && state.user.role === 'admin') {
-          saveLibraryProgress(client, viewer, snapshot, keepalive);
+        if (snapshot && state.user.role === 'admin' && (identity.privateHistory.owner === 'fmp:' + viewer || identity.privateHistory.owner === viewer)) {
+          saveLibraryProgress(client, identity.privateHistory.owner, snapshot, keepalive);
         }
         snapshot = undefined;
         return;

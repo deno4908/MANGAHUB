@@ -399,6 +399,24 @@ function mapStatus(status: string): Manga["status"] {
 /** Adapt a single OTruyen manga item (from list/home) → frontend Manga */
 export function adaptMangaItem(item: any): Manga {
   // Never run private cards through public QQ identity, cover or chapter resolvers.
+  if (item.source === 'fapmanga') {
+    const latest = String(item.latest || '');
+    const number = parseChapterNumber(latest) ?? -1;
+    return {
+      id: item.id, slug: item.id, source: 'fapmanga', title: item.name, altTitle: item.origin_name?.[0],
+      author: item.author?.join(', ') || 'FapManga', artist: item.artist?.join(', ') || '',
+      description: cleanReadableText(item.content).replace(/<[^>]*>/g, ''), cover: item.cover_url,
+      status: mapStatus(item.status), type: 'manga', year: Number(item.year || 0), isMature: true,
+      contentRating: 'mature', libraryTagsResolved: true, libraryGroups: ['latest'],
+      genres: (item.category || []).map((g: {name:string}) => g.name),
+      tags: (item.category || []).map((g: {slug:string}) => g.slug),
+      views: Number(item.views || 0), follows: Number(item.follows || 0), rating: Number(item.rating_average || 0),
+      ratingCount: Number(item.rating_count || 0), lastUpdated: item.updatedAt || '',
+      chapters: item.latestToken ? [{ id: item.latestToken, mangaId: item.id, translationSource: 'fapmanga',
+        number, title: number < 0 ? latest : 'Chương ' + number, uploadDate: item.updatedAt || '',
+        scanlationGroup: '', pages: [] }] : [],
+    };
+  }
   if (item.source === 'damconuong') {
     const genres = item.category?.map((row: { name: string }) => row.name) || [];
     const authors = Array.isArray(item.author) ? item.author.filter(Boolean) : [];

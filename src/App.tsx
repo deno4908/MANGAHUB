@@ -1,3 +1,4 @@
+import { useFmpOwner } from '@/hooks/useFmpOwner';
 import { Toaster } from "@/components/ui/toaster";
 import ReadingHistorySync from '@/components/ReadingHistorySync';
 import { Toaster as Sonner } from "@/components/ui/sonner";
@@ -448,9 +449,11 @@ const AuthLoader = ({ maintenanceLocked = false }: { maintenanceLocked?: boolean
 
   useEffect(() => {
     if (!maintenanceLocked && isLoggedIn && user) {
-      loadSettings();
+      loadSettings(user.id);
+    } else if (!isLoggedIn && hasCheckedSession) {
+      loadSettings('');
     }
-  }, [isLoggedIn, user?.id, loadSettings, maintenanceLocked]);
+  }, [isLoggedIn, user?.id, loadSettings, maintenanceLocked, hasCheckedSession]);
 
   useEffect(() => {
     if (maintenanceLocked || !isLoggedIn || !user || isRestoringSession) return;
@@ -594,7 +597,7 @@ const isAuthRequiredPath = (pathname: string) => {
 
 function MangaRoute({ chapter = false }: { chapter?: boolean }) {
   const { id } = useParams();
-  if (id?.startsWith('dcn--')) {
+  if (id?.startsWith('fmp--') || id?.startsWith('dcn--')) {
     return <ProtectedRoute allowedRoles={['admin']}><LibraryPage chapterRoute={chapter} /></ProtectedRoute>;
   }
   return chapter ? <ChapterReader /> : <MangaDetail />;
@@ -603,6 +606,7 @@ function MangaRoute({ chapter = false }: { chapter?: boolean }) {
 // Only mount inside the successful access and maintenance gates. On a cold
 // route, start its data alongside the chunk instead of waiting for Suspense.
 function RouteLoading() {
+  const fmp = useFmpOwner();
   const { pathname, search, state } = useLocation();
   const viewer = useUserStore(state => state.hasCheckedSession && state.isLoggedIn &&
     !state.isRestoringSession && state.user);
@@ -617,22 +621,23 @@ function RouteLoading() {
       const params = new URLSearchParams(search);
       const source = params.get('source');
       if (source === 'truyenqq' || source === 'mangadex') return;
-      const owner = viewer.role === 'admin' && mature ? viewer.id : '';
+      const dcn = fmp ? viewer.id : '';
+      const owner = source === 'damconuong' && dcn ? dcn : fmp || dcn;
       const page = Math.max(1, Math.floor(Number(params.get('page')) || 1));
       void queryClient.prefetchQuery(mixedBrowseOptions(queryClient, mixedFilters(params), mature, page,
-        owner, !!owner && source === 'damconuong'));
+        owner, !!dcn && source === 'damconuong' || !!fmp && source === 'fapmanga'));
     } else if (pathname === '/' || pathname.startsWith('/chapter/') ||
         (pathname.startsWith('/manga/') && !state?.previewManga)) {
       // A card with a preview may use a resolved QQ slug instead of the
       // URL's legacy ID. Its own intent handler already prepares that key.
-      if (/^\/(manga|chapter)\/dcn--/.test(pathname)) return;
+      if (/^\/(manga|chapter)\/(?:fmp|dcn)--/.test(pathname)) return;
       let current = true;
       void import('./hooks/useApi').then(({ prepareCatalogRoute }) => {
         if (current) prepareCatalogRoute(queryClient, pathname, mature);
       }).catch(() => { /* The actual page still owns loading and errors. */ });
       return () => { current = false; };
     }
-  }, [pathname, search, state, viewer, mature]);
+  }, [pathname, search, state, viewer, mature, fmp]);
   return <PageLoader />;
 }
 
@@ -641,10 +646,15 @@ const AppContent = () => {
   const user = useUserStore(s => s.user);
   const browseSource = location.pathname === '/manga' ? new URLSearchParams(location.search).get('source') : null;
   const BrowseManga = browseSource === 'truyenqq' || browseSource === 'mangadex' ? SingleSourceBrowse : MixedBrowse;
+  const fmp = useFmpOwner();
   useEffect(() => {
-    if (user?.role !== 'admin') queryClient.removeQueries({ predicate: query =>
-      query.queryKey[0] === 'private-library' || query.queryKey[0] === 'private-browse' });
-  }, [user?.id, user?.role]);
+    const owners = fmp ? [fmp, user?.id] : [];
+    queryClient.removeQueries({ predicate: ({queryKey: key}) => {
+      if (key[0] === 'private-library') return !owners.includes(String(key[1]));
+      if (key[0] === 'private-browse') return !owners.some(id => String(key[2]).startsWith('[' + JSON.stringify(id) + ','));
+      return false;
+    } });
+  }, [user?.id, user?.role, fmp]);
   const [maintenance, setMaintenance] = useState<MaintenanceState | null>(null);
   const [maintenanceChecked, setMaintenanceChecked] = useState(false);
   const lockedByBan = hasBanLock();
@@ -656,7 +666,7 @@ const AppContent = () => {
     const path = location.pathname;
     const page = path === '/' ? Index
       : path === '/manga' ? BrowseManga
-        : /^\/(manga|chapter)\/dcn--/.test(path) ? LibraryPage
+        : /^\/(manga|chapter)\/(?:fmp|dcn)--/.test(path) ? LibraryPage
         : path.startsWith('/manga/') ? MangaDetail
           : path.startsWith('/chapter/') ? ChapterReader
             : path === '/search' ? SearchPage

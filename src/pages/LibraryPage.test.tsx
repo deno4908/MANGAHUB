@@ -115,13 +115,52 @@ beforeEach(() => {
   vi.spyOn(api, 'libraryCommentApi').mockReturnValue({ ...comments,
     getByManga: vi.fn().mockResolvedValue({ comments: [], has_more: false }) });
   const settings = initialSettings.settings;
-  useSettingsStore.setState({ settings: { ...settings, privacy: { ...settings.privacy, showMatureContent: true } } });
+  useSettingsStore.setState({ loaded: true, matureViewer: 'admin', settings: { ...settings, privacy: { ...settings.privacy, showMatureContent: true } } });
 });
 afterEach(() => {
   cleanup(); client.clear(); vi.restoreAllMocks();
   clearPendingLibrary();
   useReaderStore.setState(initialReader);
   useUserStore.setState(initialUser); useSettingsStore.setState(initialSettings);
+});
+
+it('opens an opted-in admin’s FMP title in the shared reader and closes it when 18+ is disabled', async () => {
+  viewer('admin');
+  useSettingsStore.setState({ loaded: true, matureViewer: 'admin' });
+  const detail = vi.spyOn(mangaApi, 'libraryDetail').mockResolvedValue({
+    ...detailFixture,
+    chapters: [
+      { token: 'fmp-ch-test-series--chap-2', name: 'Chapter 2', available: true },
+      { token: 'fmp-ch-test-series--chap-1', name: 'Chapter 1', available: true },
+    ],
+  });
+  const chapter = vi.spyOn(mangaApi, 'libraryChapter').mockResolvedValue({ pages: ['/fixture.jpg'] });
+  const prefs = vi.spyOn(mangaApi, 'libraryPreferences').mockResolvedValue({ follow: [], bookmark: [] });
+  const publicChapter = vi.spyOn(mangaApi, 'getChapter');
+  openLibrary('/manga/fmp--test-series');
+  expect(await screen.findByRole('link', { name: 'Đọc ngay' })).toHaveAttribute('href', '/chapter/fmp--test-series.fmp-ch-test-series--chap-1');
+  expect(prefs).toHaveBeenCalledWith(expect.anything(), 'fmp:admin');
+  expect(detail).toHaveBeenCalledWith('fmp:test-series', expect.anything());
+  fireEvent.click(screen.getByText('Chương 1'));
+  expect(await screen.findByAltText('Trang 1', {}, { timeout: 4000 })).toHaveAttribute('src', '/fixture.jpg');
+  expect(chapter).toHaveBeenCalledWith('fmp-ch-test-series--chap-1', expect.anything());
+  expect(publicChapter).not.toHaveBeenCalled();
+  act(() => useSettingsStore.setState(({ settings }) => ({
+    settings: { ...settings, privacy: { ...settings.privacy, showMatureContent: false } },
+  })));
+  expect(await screen.findByText('Browse')).toBeInTheDocument();
+  expect(screen.queryByAltText('Trang 1')).toBeNull();
+});
+
+it('rejects a direct FMP chapter link before requesting data with a different viewer’s 18+ setting', async () => {
+  viewer('admin');
+  useSettingsStore.setState({ loaded: true, matureViewer: 'reader' });
+  const detail = vi.spyOn(mangaApi, 'libraryDetail');
+  const chapter = vi.spyOn(mangaApi, 'libraryChapter');
+  openLibrary('/chapter/fmp--test-series.fmp-ch-test-series--chap-1');
+  expect(await screen.findByText('Browse')).toBeInTheDocument();
+  expect(detail).not.toHaveBeenCalled();
+  expect(chapter).not.toHaveBeenCalled();
 });
 
 it('shows private cards only to confirmed admins without public QQ metadata queries', () => {
@@ -266,14 +305,14 @@ it('leaves the first source slots free on Home unless the notification menu open
     await act(async () => { await vi.advanceTimersByTimeAsync(300); });
     expect(checks).not.toHaveBeenCalled();
     view.rerender(<QueryClientProvider client={client}><Bell defer={false} /></QueryClientProvider>);
-    expect(checks).toHaveBeenCalledTimes(1);
+    expect(checks).toHaveBeenCalledTimes(2);
     await act(async () => { await vi.advanceTimersByTimeAsync(1200); });
-    expect(checks).toHaveBeenCalledTimes(1);
+    expect(checks).toHaveBeenCalledTimes(2);
   } finally { vi.useRealTimers(); }
 });
 
 it('isolates private chapter alerts and their read receipts', async () => {
-  const updates = vi.spyOn(mangaApi, 'libraryUpdates').mockResolvedValue([{
+  const updates = vi.spyOn(mangaApi, 'libraryUpdates').mockImplementation(async (_, owner) => owner ? [] : [{
     type:'new_chapter', id:'dcn:demo', title:'Private alert', message:'Sample', read:false,
     createdAt:new Date().toISOString(), chapterId:'dcn--test.dcn-p-demo',
   }]);
@@ -454,6 +493,41 @@ it('keeps the vertical page and offset when Back detaches the reader', async () 
   expect(mangaApi.saveLibraryProgress).toHaveBeenLastCalledWith(expect.objectContaining({
     manga_slug:'dcn-test', chapter_id:'dcn-ch-1', page:1, pageOffset:0.32,
   }), true);
+});
+
+it('captures a final DCN fling before Back even when the browser has not emitted scroll', async () => {
+  viewer('admin');
+  useReaderStore.setState({ mode: 'vertical' });
+  vi.spyOn(mangaApi, 'libraryDetail').mockResolvedValue(detailFixture);
+  vi.spyOn(mangaApi, 'libraryChapter').mockResolvedValue({ pages: ['/a.jpg', '/b.jpg', '/c.jpg'] });
+  openLibrary('/chapter/dcn--test.dcn-ch-1');
+  await waitFor(() => expect(mangaApi.saveLibraryProgress).toHaveBeenCalled());
+  document.querySelectorAll('[data-reader-page]').forEach((node, i) => {
+    const top = (i - 1) * 2000 - 750;
+    vi.spyOn(node, 'getBoundingClientRect').mockReturnValue({ top, bottom: top + 2000, height: 2000 } as DOMRect);
+  });
+  cleanup();
+  expect(mangaApi.saveLibraryProgress).toHaveBeenLastCalledWith(expect.objectContaining({
+    manga_slug: 'dcn-test', page: 1, pageOffset: 0.375,
+  }), true);
+});
+
+it('waits for the current DCN checkpoint instead of anchoring to a stale history list', async () => {
+  viewer('admin');
+  useReaderStore.setState({ mode: 'vertical' });
+  client.setQueryData(['private-library', 'admin', 'history', ''], [{ ...progress, page: 0, progress: 0 }]);
+  let resolve!: (rows: typeof progress[]) => void;
+  vi.mocked(mangaApi.libraryHistory).mockImplementation(() => new Promise(done => { resolve = done; }));
+  vi.spyOn(mangaApi, 'libraryDetail').mockResolvedValue(detailFixture);
+  vi.spyOn(mangaApi, 'libraryChapter').mockResolvedValue({ pages: ['/a.jpg', '/b.jpg', '/c.jpg'] });
+  openLibrary('/chapter/dcn--test.dcn-ch-1');
+  await waitFor(() => expect(document.querySelectorAll('[data-reader-page]')).toHaveLength(3));
+  const target = document.querySelector('[data-reader-page="1"]')!;
+  vi.spyOn(target, 'getBoundingClientRect').mockReturnValue({ top: 1000, height: 2000, bottom: 3000 } as DOMRect);
+  const fresh = { ...progress, page: 1, pageOffset: 0.375 };
+  await act(async () => resolve([fresh]));
+  await waitFor(() => expect(window.scrollTo).toHaveBeenCalledWith(0, 1750));
+  expect(mangaApi.saveLibraryProgress).not.toHaveBeenCalled();
 });
 
 it('links history and the detail action to the last DCN chapter and hides it on role loss', async () => {
