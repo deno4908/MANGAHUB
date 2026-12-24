@@ -271,7 +271,35 @@ def latest_section(root):
     return None
 
 
+def _detail_fragment(html):
+    """Keep the original detail parser but avoid building Python objects for the site shell."""
+    if native_html is None or len(html) < 64_000:
+        return html
+    try:
+        doc = native_html.document_fromstring(html, parser=native_html.HTMLParser(no_network=True))
+        mains = doc.xpath("//main")
+        if len(mains) != 1 or not mains[0].xpath(".//h1"):
+            return html
+        # Leave ambiguous layouts and access checks to the full parser.
+        if doc.xpath('//*[@id="challenge-form" or @id="cf-challenge-running"] | //input[@required]'):
+            return html
+        main = mains[0]
+        if any(n.tag in REMOVED_TAGS for n in main.iterancestors()):
+            return html
+        metadata = doc.xpath('//meta[starts-with(@property,"og:")] | //script[@type="application/ld+json"]')
+        def serialize(node):
+            return native_html.tostring(node, encoding="unicode", with_tail=False)
+        head = "".join(serialize(node) for node in metadata)
+        for node in list(main.iter(*REMOVED_TAGS)):
+            node.drop_tree()
+        return "<html><head>" + head + "</head><body>" + serialize(main) + "</body></html>"
+    except (etree.LxmlError, ValueError):
+        return html
+
+
 def _soup_root(html, url, kind, genre_directory):
+    if kind == "detail":
+        html = _detail_fragment(html)
     soup = BeautifulSoup(html, HTML_PARSER)
     # Inspect the original tree before removing navigation and forms.
     discard = []

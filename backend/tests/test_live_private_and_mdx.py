@@ -149,6 +149,62 @@ def test_chapter_link_is_validated_before_fetch(monkeypatch):
         asyncio.run(live.chapter("dcn-p-__invalid__"))
     live.load.assert_not_awaited()
 
+def test_large_detail_uses_only_the_book_and_preserves_tags_dates_and_metadata(monkeypatch):
+    parser = live.parser()
+    url = parser.ORIGIN + "/truyen/test"
+    html = """<html><head><meta property="og:image" content="https://zs.wtcdn.xyz/test.webp">
+    <script type="application/ld+json">{"@type":"Book","dateModified":"2026-12-20","description":"Book description"}</script>
+    </head><body><aside>""" + "abc" * 30_000 + """</aside><main><h1>Sample</h1>
+    <dl><dt>Tác giả</dt><dd><a>Author</a></dd><dd><a href="/tag/art">Art</a></dd></dl>
+    <a href="/the-loai/sample">Sample</a><nav><a href="/the-loai/excluded">Navigation</a></nav>
+    <div id="md-chapter-list"><a class="md-ch" href="/truyen/test/one">
+    <span class="md-ch-title">Oneshot</span><span class="md-ch-meta"><span>2 giờ trước</span></span>
+    </a></div></main></body></html>"""
+    if parser.native_html:
+        assert len(parser._detail_fragment(html)) < 2048
+    actual = parser.parse(html, url)
+    assert actual["genres"] == ["Sample"] and actual["card_tags"] == ["Art"]
+    restricted = html.replace("<main>", '<main id="challenge-form">')
+    assert parser._detail_fragment(restricted) == restricted
+    monkeypatch.setattr(parser, "_detail_fragment", lambda original: original)
+    assert parser.parse(html, url) == actual
+
+
+def test_tag_warmup_is_bounded_and_defers_to_inflight_books(monkeypatch):
+    from fastapi_app.routers.private_library import _TagQueue
+    import time
+
+    async def check():
+        queue = _TagQueue()
+        monkeypatch.setattr(live, "_tasks", {"foreground": True})
+        monkeypatch.setattr(live, "_summaries", {"known": (time.monotonic() + 300, {})})
+        started = asyncio.Event()
+        async def fill(book, compact):
+            assert compact and book == "first"
+            started.set()
+            await asyncio.Event().wait()
+        load = AsyncMock(side_effect=fill)
+        monkeypatch.setattr(live, "detail", load)
+        queue.offer(["known", "first", "first", "bad/path", "second"])
+        assert list(queue.pending) == ["first", "second"]
+        queue.offer(str(i) for i in range(90))
+        queue.offer(["overflow"])
+        assert len(queue.pending) == 32
+        worker = asyncio.create_task(queue.run())
+        try:
+            await asyncio.sleep(0)
+            load.assert_not_awaited()
+            live._tasks.clear()
+            await asyncio.wait_for(started.wait(), 2)
+            queue.offer(["first"])
+            assert "first" not in queue.pending
+            load.assert_awaited_once_with("first", compact=True)
+        finally:
+            worker.cancel()
+            await asyncio.gather(worker, return_exceptions=True)
+    asyncio.run(check())
+
+
 def test_live_credits_dates_and_oneshot(monkeypatch):
     parser = live.parser()
     url = parser.ORIGIN + "/truyen/test"

@@ -291,6 +291,24 @@ it('shows known genres immediately from the same admin detail without another re
   expect(batch).not.toHaveBeenCalled();
 });
 
+it('reuses resolved tags when the same admin opens an older cached grid', async () => {
+  viewer('admin');
+  const batch = vi.spyOn(mangaApi, 'libraryMetadata').mockResolvedValue([]);
+  const grid = (resolved: boolean) => <QueryClientProvider client={client}><MemoryRouter>
+    <MangaGrid manga={[adaptMangaItem({ ...item, tagsResolved: resolved,
+      category: resolved ? [{name: 'Adventure'}, {name: 'Art'}] : [],
+    })]} />
+  </MemoryRouter></QueryClientProvider>;
+  const view = render(grid(true));
+  expect(screen.getByText('Adventure')).toBeInTheDocument();
+  view.unmount();
+  render(grid(false));
+  expect(screen.getByText('Adventure')).toBeInTheDocument();
+  expect(screen.getByText('Art')).toBeInTheDocument();
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 30)); });
+  expect(batch).not.toHaveBeenCalled();
+});
+
 it('batches visible card tags and leaves public lookups untouched', async () => {
   viewer('admin');
   let finish!: () => void;

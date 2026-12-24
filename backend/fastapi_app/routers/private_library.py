@@ -18,6 +18,7 @@ from fastapi_app.services.mixed_catalog_store import CatalogPreparing
 from fastapi_app.services.request_coalescing import coalesce_reads
 
 _last_use = 0.0
+_tag_queue = None
 
 
 @coalesce_reads
@@ -27,21 +28,82 @@ async def _adult_opt_in(user_id, db):
     return bool(result and result.data and result.data.get("show_mature_content") is True)
 
 
+class _TagQueue:
+    """One bounded, low-priority reader for the first screen of private cards."""
+
+    def __init__(self):
+        self.pending = {}
+        self.ready = asyncio.Event()
+        self.busy = None
+
+    def offer(self, books):
+        now = time.monotonic()
+        for book in books:
+            if len(self.pending) >= 32:
+                break
+            if not BOOK.fullmatch(book) or book == self.busy:
+                continue
+            if dcn_live._summaries.get(book, (0,))[0] > now:
+                continue
+            self.pending.setdefault(book, None)
+        if self.pending:
+            self.ready.set()
+
+    async def run(self):
+        while True:
+            await self.ready.wait()
+            if dcn_live._tasks:
+                # The visible grid and reader own the origin slots.
+                await asyncio.sleep(.25)
+                continue
+            book = next(iter(self.pending))
+            del self.pending[book]
+            if not self.pending:
+                self.ready.clear()
+            if dcn_live._summaries.get(book, (0,))[0] > time.monotonic():
+                continue
+            self.busy = book
+            try:
+                # Shared with normal lookups. No extra fetch when the reader
+                # opens a title that is already in progress.
+                await dcn_live.detail(book, compact=True)
+            except HTTPException as exc:
+                if exc.status_code != 404:
+                    self.pending.clear()
+                    self.ready.clear()
+                    await asyncio.sleep(30)
+            except Exception as exc:
+                logger.warning("Library tag warmup unavailable (%s)", type(exc).__name__)
+                await asyncio.sleep(5)
+            finally:
+                self.busy = None
+
+
 async def warm_directory():
-    """Warm just the first listing, on startup and during active visits."""
+    """Prepare the first grid and its tags without delaying application startup."""
+    global _tag_queue
     if not dcn_live.enabled() or os.getenv("STANDBY_READY", "").lower() != "true":
         return
+    queue = _tag_queue = _TagQueue()
+    warming = asyncio.create_task(queue.run())
     initial = True
-    while True:
-        if initial or time.monotonic() - _last_use < 300:
-            initial = False
-            try:
-                await dcn_live.load("/")
-                if not dcn_live.known_count():
-                    await dcn_live.catalog_count()
-            except Exception as exc:
-                logger.warning("DCN directory warmup unavailable (%s)", type(exc).__name__)
-        await asyncio.sleep(65)
+    try:
+        while True:
+            if initial or time.monotonic() - _last_use < 300:
+                initial = False
+                try:
+                    directory = await dcn_live.load("/")
+                    queue.offer(item["slug"] for item in directory["items"][:24]
+                                if len(item.get("genres", ())) < 2)
+                    if not dcn_live.known_count():
+                        await dcn_live.catalog_count()
+                except Exception as exc:
+                    logger.warning("DCN directory warmup unavailable (%s)", type(exc).__name__)
+            await asyncio.sleep(65)
+    finally:
+        _tag_queue = None
+        warming.cancel()
+        await asyncio.gather(warming, return_exceptions=True)
 
 
 async def require_library_admin(request: Request, db=Depends(get_supabase)):
@@ -73,6 +135,12 @@ def private(data):
 
 
 async def private_cards(result):
+    if _tag_queue is not None:
+        # Includes the grid already prefetched by the client. Only warm its
+        # first row and let actual viewport requests handle the rest.
+        _tag_queue.offer(row["id"][4:] for row in result["data"]["items"][:6]
+                         if row.get("source") == "damconuong" and row.get("id", "").startswith("dcn-")
+                         and not row.get("tagsResolved") and len(row.get("category") or ()) < 2)
     try:
         result = await asyncio.to_thread(library_comments.attach_counts, result)
     except (OSError, sqlite3.Error):
