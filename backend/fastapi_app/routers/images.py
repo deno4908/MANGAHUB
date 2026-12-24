@@ -22,6 +22,7 @@ from urllib.parse import urljoin, urlparse
 from typing import Any
 from fastapi import APIRouter, Depends, Request, Response
 from fastapi_app.routers.private_library import require_library_admin
+from fastapi_app.services.request_coalescing import coalesce_reads
 from fastapi.responses import FileResponse
 from serverless_runtime import writable_path, create_task, IS_VERCEL
 
@@ -1237,23 +1238,60 @@ async def _proxy_original(url: str, request: Request, retry: int):
     )
 
 
+_dcn_downloads = asyncio.Semaphore(4)
+_dcn_image_headers = {"Cache-Control": "private, no-store", "CDN-Cache-Control": "no-store",
+                      "Vary": "Authorization, Cookie", "X-Content-Type-Options": "nosniff"}
+
+
+@coalesce_reads
+async def _dcn_original(src: str):
+    # Only public static CDN files. No browser credentials, site session,
+    # origin redirects or cache entries shared with public image endpoints.
+    return await asyncio.wait_for(_read_dcn_cdn(src), timeout=8)
+
+
+async def _read_dcn_cdn(src: str):
+    async with _dcn_downloads:
+        client = await _get_client()
+        req = httpx.Request("GET", src, headers={"Accept": "image/*", "Accept-Encoding": "identity"})
+        response = await client.send(req, stream=True, follow_redirects=False)
+        try:
+            if response.status_code != 200:
+                return None, None
+            data, media, _ = await _read_httpx_response_limited(response)
+            return data, media
+        finally:
+            await response.aclose()
+
+
 @router.get("/dcn", dependencies=[Depends(require_library_admin)])
-async def dcn_page(src: str, key: str = ""):
+async def dcn_page(src: str, key: str = "", original: bool = False):
     """Reassemble one live DCN page. The chapter JSON only carries this URL."""
     from fastapi_app.services import dcn_live
     from fastapi_app.services.private_library import image_url
 
     checked = image_url(src)
+    if original:
+        parsed = urlparse(checked)
+        if (key or len(src) > 2048 or parsed.netloc not in {"zs.wtcdn.xyz", "dcnvn2.mbpro.vip"}
+                or not re.fullmatch(r"/(?:[a-zA-Z0-9_!.-]+/)*[a-zA-Z0-9_!.-]+\.(?:webp|png|jpe?g|gif)", parsed.path, re.I)
+                or any(part in (".", "..") for part in parsed.path.split("/"))
+                or parsed.params or parsed.fragment or parsed.query):
+            return Response(status_code=400, headers=_dcn_image_headers)
+        try:
+            body, media = await _dcn_original(checked)
+        except (asyncio.TimeoutError, httpx.HTTPError):
+            body = media = None
+        if not body:
+            return Response(status_code=502, headers=_dcn_image_headers)
+        return Response(content=body, media_type=media, headers=_dcn_image_headers)
     if not checked or not re.fullmatch(r"[A-Za-z0-9._-]{8,80}", key or ""):
         return Response(status_code=400, content="Unsupported image")
     try:
         body, media = await dcn_live.render_fixed_image(checked, key)
     except Exception:
         return Response(status_code=502, content="Could not reassemble image")
-    return Response(content=body, media_type=media, headers={
-        "Cache-Control": "public, max-age=86400",
-        "X-Content-Type-Options": "nosniff",
-    })
+    return Response(content=body, media_type=media, headers=_dcn_image_headers)
 
 
 @router.get("/preload")

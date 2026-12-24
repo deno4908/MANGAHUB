@@ -3,6 +3,7 @@ import { RefreshCw } from 'lucide-react';
 import { getMangaDexImageFallback, getPreferredMangaDexImageUrl, isMangaDexImageUrl, rememberMangaDexImageFailure } from '@/lib/mangaDexImages';
 import { acquireReaderImage, cachedCover, canCacheReaderImage, invalidateCover } from '@/lib/coverCache';
 import { observeReaderPage, observeReaderRecovery } from '@/lib/readerViewport';
+import { dcnFallback } from '@/lib/dcnImages';
 import { recordImageDemand, recordImagePaint, recordNativePage } from '@/lib/imageTiming';
 
 interface ReaderImageProps {
@@ -72,14 +73,15 @@ const ReaderImage = memo(({ src, alt, index, imageFit, pageGap, onVisible, prior
 
   // Resolve the route once when the page enters lookahead. Another page's
   // CDN failure must not remount a good image or abort a healthy transfer.
+  const dcn = useMemo(() => inView ? dcnFallback(src) : '', [inView, src]);
   const { preferred, fallback, firstProxyFallback } = useMemo(() => {
     if (!inView) return { preferred: src, fallback: null, firstProxyFallback: false };
     const preferred = getPreferredMangaDexImageUrl(src);
-    const fallback = preferred === src ? fallbackSrc || getMangaDexImageFallback(src) : src;
-    const firstProxyFallback = !cycle && preferred === src && !!fallback && isMangaDexImageUrl(src) &&
+    const fallback = preferred === src ? dcn || fallbackSrc || getMangaDexImageFallback(src) : src;
+    const firstProxyFallback = !cycle && preferred === src && !!fallback && (!!dcn || isMangaDexImageUrl(src)) &&
       canCacheReaderImage(fallback);
     return { preferred, fallback, firstProxyFallback };
-  }, [inView, src, cycle, fallbackSrc]);
+  }, [inView, src, cycle, fallbackSrc, dcn]);
   const activeSrc = attempt % 2 === 1 && fallback ? fallback : preferred;
   const retry = cycle * (RETRY_DELAYS.length + 1) + attempt;
   // First use of the proxy is a different route, not a refresh. Join a
@@ -132,22 +134,23 @@ const ReaderImage = memo(({ src, alt, index, imageFit, pageGap, onVisible, prior
     return () => window.clearTimeout(timer);
   }, [key, activeSrc, inView, loaded, error, waiting, failed, managed]);
 
-  // A native MangaDex request can hang without firing onError. Give only
+  // A native CDN request can hang without firing onError. Give only
   // one visible, still blank page an early turn on the normal proxy route.
   // Keep the existing deadline for pages that have started decoding.
   useEffect(() => {
     if (!firstProxyFallback || attempt || !visible || !inView || managed || loaded || waiting || error) return;
     const connection = (navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
-    if (connection?.saveData || connection?.effectiveType?.endsWith('2g')) return;
+    if (!dcn && (connection?.saveData || connection?.effectiveType?.endsWith('2g'))) return;
     const timer = window.setTimeout(() => {
       const image = imgRef.current?.querySelector('img');
       if (!image || image.complete || image.naturalWidth || document.hidden || navigator.onLine === false ||
-          performance.now() < nextVisibleRecovery) return;
-      nextVisibleRecovery = performance.now() + 3_000;
+          (!dcn && performance.now() < nextVisibleRecovery)) return;
+      if (!dcn) nextVisibleRecovery = performance.now() + 3_000;
       failed();
-    }, connection?.effectiveType === '3g' ? 5_000 : 3_500);
+    }, dcn ? (connection?.saveData || connection?.effectiveType?.endsWith('2g') ? 5000 : 2500)
+      : connection?.effectiveType === '3g' ? 5_000 : 3_500);
     return () => window.clearTimeout(timer);
-  }, [key, firstProxyFallback, attempt, visible, inView, managed, loaded, waiting, error, failed]);
+  }, [key, dcn, firstProxyFallback, attempt, visible, inView, managed, loaded, waiting, error, failed]);
 
   useEffect(() => {
     if (!managed || download?.key !== key || loaded || error || waiting) return;

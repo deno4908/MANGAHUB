@@ -73,6 +73,43 @@ def test_no_settings_record_cannot_enable_private_sources(ctx):
         assert client.get(route).status_code == 403
 
 
+def test_direct_dcn_fallback_is_restricted_to_opted_in_admin_and_static_files(ctx, monkeypatch):
+    c, user, settings = ctx
+    read = AsyncMock(return_value=(b"image", "image/webp"))
+    monkeypatch.setattr(images, "_dcn_original", read)
+    url = "/api/images/dcn"
+    params = {"original": "true", "src": "https://zs.wtcdn.xyz/aprtw/dcn/test/1.webp"}
+    user["role"] = "reader"
+    assert c.get(url, params=params).status_code == 403
+    user["role"] = "admin"
+    settings.data["show_mature_content"] = False
+    assert c.get(url, params=params).status_code == 403
+    settings.data["show_mature_content"] = True
+    for invalid in ("http://zs.wtcdn.xyz/1.jpg", "https://zs.wtcdn.xyz.example/1.jpg",
+                    "https://zs.wtcdn.xyz/path/../1.webp", "https://zs.wtcdn.xyz/1.jpg?next=x",
+                    "https://zs.wtcdn.xyz/page.html", "https://damconuong.cafe/book.png"):
+        assert c.get(url, params={**params, "src": invalid}).status_code == 400
+    read.assert_not_called()
+    res = c.get(url, params=params)
+    read.assert_awaited_once_with(params["src"])
+    assert res.content == b"image" and "no-store" in res.headers["cache-control"]
+
+
+def test_fmp_detail_tags_fill_filters_without_rolling_back_chapter(ctx):
+    cat = fmp.catalog()
+    head = dict(id="new", name="Book", chaptersLatest=[dict(id="new--2", chapter_name="2",
+                publish_at="2026-12-24T00:00:00Z")])
+    opts = dict(mature=True, genres=[["manhwa"]])
+    cat.refresh([head])
+    assert cat.page(**opts)["total"] == 0
+    cat.enrich_genres(dict(id="new", name="Book", category=[dict(slug="manhwa", name="Manhwa")]))
+    cat.refresh([head])
+    page = cat.page(**opts)
+    assert page["total"] == 1
+    assert page["items"][0]["raw"]["latestToken"] == "fmp-ch-new--2"
+    assert cat.page(**{**opts, "mature": False})["total"] == 0
+
+
 def test_reader_contract(ctx):
     c, user, result = ctx
     r = c.get("/browse?keyword=Example&genre_slugs=drama")

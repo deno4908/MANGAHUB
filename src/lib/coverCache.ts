@@ -159,6 +159,9 @@ export function canCacheCover(value: string): boolean {
   if (typeof URL.createObjectURL !== 'function') return false;
   try {
     const url = new URL(value, window.location.origin);
+    if (url.pathname === '/api/images/dcn' && url.searchParams.get('original') === 'true') {
+      return isProtectedImage(value);
+    }
     return url.origin === new URL(API_BASE).origin && (
       url.pathname === '/api/images/img' ||
       /^\/api\/manga\/(?:mangadex-cover|truyenqq\/cover)\//.test(url.pathname)

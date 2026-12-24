@@ -5,6 +5,7 @@ import { useUserStore } from '@/store/userStore';
 import { useReaderStore } from '@/store/readerStore';
 import { historyIdentity, historyTime, latestReadingHistory, upsertReadingHistory, type ReadingHistory } from '@/lib/readingHistory';
 import { syncReadingHistory } from '@/lib/readingHistorySync';
+import { rememberLibraryRow } from '@/lib/libraryPending';
 import { saveLibraryProgress } from './usePrivateLibrary';
 
 type Options = {
@@ -185,7 +186,19 @@ export function useReaderProgress(options: Options) {
       else capture();
     }
     // A fixed timer still fires during continuous scrolling and auto-scroll.
-    const timer = window.setInterval(() => flush(), 3_000);
+    // Keep the visit and final checkpoint immediate. During long DCN scrolls
+    // leave the mobile connection available for the next visible pages.
+    const dcn = identity.privateHistory && identity.manga.startsWith('dcn-');
+    let ticks = 0;
+    const timer = window.setInterval(() => {
+      if (!dcn || ++ticks % 3 === 0) return flush();
+      capture();
+      const state = useUserStore.getState();
+      if (snapshot && viewer && state.isLoggedIn && state.user?.role === 'admin' &&
+          state.user.id === viewer && identity.privateHistory?.owner === viewer) {
+        rememberLibraryRow(viewer, snapshot);
+      }
+    }, 3_000);
     const hide = () => flush(true);
     const visibility = () => { if (document.hidden) hide(); };
     window.addEventListener('scroll', capture, { passive: true });

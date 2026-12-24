@@ -277,6 +277,7 @@ async def lifespan(app: FastAPI):
     vip_expiry_sweep_task = asyncio.create_task(_vip_expiry_sweep_loop())
     live_catalog_task = asyncio.create_task(catalog_updates.run())
     fmp_task = asyncio.create_task(fmp.source.watch_updates())
+    dcn_warmup = asyncio.create_task(private_library.warm_directory())
     # Pre-warm MangaDex vi_catalog in background so /manga loads immediately
     manga.schedule_startup_warmup()
     yield
@@ -289,6 +290,7 @@ async def lifespan(app: FastAPI):
     vip_expiry_sweep_task.cancel()
     live_catalog_task.cancel()
     fmp_task.cancel()
+    dcn_warmup.cancel()
     try:
         await asyncio.gather(
             core_warmup_task,
@@ -298,7 +300,7 @@ async def lifespan(app: FastAPI):
             admin_dashboard_warmup_task,
             database_cleanup_task,
             vip_expiry_sweep_task,
-            live_catalog_task, fmp_task,
+            live_catalog_task, fmp_task, dcn_warmup,
             return_exceptions=True,
         )
     except asyncio.CancelledError:

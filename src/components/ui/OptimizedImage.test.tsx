@@ -103,6 +103,19 @@ describe('managed MangaDex cover recovery', () => {
     vi.useRealTimers();
   });
 
+  it('only uses the protected DCN route after a visible native cover stalls', async () => {
+    const cdn = 'https://zs.wtcdn.xyz/aprtw/dcn/sample/cover.webp';
+    vi.mocked(fetch).mockResolvedValue(response());
+    render(<OptimizedImage src={cdn} fallbackSrc="/no-cover.svg" alt="Private cover" priority />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(2499); });
+    expect(screen.getByRole('img')).toHaveAttribute('src', cdn);
+    expect(fetch).not.toHaveBeenCalled();
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(fetch).mock.calls[0][0]).toBe(`${api}/api/images/dcn?original=true&src=${encodeURIComponent(cdn)}`);
+    expect(screen.getByRole('img')).toHaveAttribute('src', 'blob:cover-1');
+  });
+
   it('renders a warmed blob before the first observer notification without another fetch', async () => {
     vi.stubGlobal('IntersectionObserver', class { observe() {} unobserve() {} disconnect() {} });
     vi.mocked(fetch).mockResolvedValue(response());

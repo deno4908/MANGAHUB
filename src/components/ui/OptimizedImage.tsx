@@ -3,6 +3,7 @@ import { ImageFailureContext } from './ImageFailureContext';
 import { acquireCover, cachedCover, canCacheCover, invalidateCover, pendingCover } from '@/lib/coverCache';
 import { imageLookahead } from '@/lib/readerViewport';
 import { nativeCoverState } from '@/lib/nativeCoverWarmup';
+import { dcnFallback } from '@/lib/dcnImages';
 import { cardPreview } from '@/lib/cardPreviews';
 import { recordImageDemand, recordImagePaint } from '@/lib/imageTiming';
 import { motion } from 'framer-motion';
@@ -87,8 +88,10 @@ const OptimizedImage = memo(({
   const themedFallbackSrc = mode === 'dark' ? DARK_FALLBACK_SRC : LIGHT_FALLBACK_SRC;
 
   const normalizedSrc = isNoCoverSrc(src) ? themedFallbackSrc : src;
+  const dcn = cacheCover && dcnFallback(normalizedSrc);
   const normalizedFallbackSrc = (() => {
     const raw = String(fallbackSrc || '').trim();
+    if (dcn && (!raw || isNoCoverSrc(raw) || raw === normalizedSrc)) return dcn;
     if (!raw) return themedFallbackSrc;
     return isNoCoverSrc(raw) ? themedFallbackSrc : raw;
   })();
@@ -171,7 +174,7 @@ const OptimizedImage = memo(({
     if (cacheCover && canCacheCover(activeSrc)) return;
 
     const isPrimarySource = activeSrc === normalizedSrc;
-    const timeoutMs = isPrimarySource ? fallbackSwitchDelayMs : 12_000;
+    const timeoutMs = isPrimarySource ? (dcn && visible ? 2500 : fallbackSwitchDelayMs) : 12_000;
     if (timeoutMs <= 0) return;
 
     const timer = window.setTimeout(() => {
@@ -205,6 +208,7 @@ const OptimizedImage = memo(({
     normalizedSrc,
     normalizedFallbackSrc,
     fallbackSwitchDelayMs,
+    dcn, visible,
     themedFallbackSrc,
     hasRemoteCandidate,
     reportUnavailable,

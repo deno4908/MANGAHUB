@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import sqlite3
+import time
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -14,8 +15,37 @@ from fastapi_app.dependencies import get_supabase, get_supabase_public
 from fastapi_app.services import mixed_browse, dcn_live, library_comments
 from fastapi_app.services.private_library import BOOK, TOKEN, image_url, library, library_path
 from fastapi_app.services.mixed_catalog_store import CatalogPreparing
+from fastapi_app.services.request_coalescing import coalesce_reads
+
+_last_use = 0.0
+
+
+@coalesce_reads
+async def _adult_opt_in(user_id, db):
+    result = await asyncio.to_thread(lambda: db.table("user_settings")
+        .select("show_mature_content").eq("user_id", user_id).maybe_single().execute())
+    return bool(result and result.data and result.data.get("show_mature_content") is True)
+
+
+async def warm_directory():
+    """Warm just the first listing, on startup and during active visits."""
+    if not dcn_live.enabled() or os.getenv("STANDBY_READY", "").lower() != "true":
+        return
+    initial = True
+    while True:
+        if initial or time.monotonic() - _last_use < 300:
+            initial = False
+            try:
+                await dcn_live.load("/")
+                if not dcn_live.known_count():
+                    await dcn_live.catalog_count()
+            except Exception as exc:
+                logger.warning("DCN directory warmup unavailable (%s)", type(exc).__name__)
+        await asyncio.sleep(65)
+
 
 async def require_library_admin(request: Request, db=Depends(get_supabase)):
+    global _last_use
     # The API middleware already verified the bearer and fetched a live profile
     # for this exact request. Never reuse a ticket or a previous request's user.
     user = getattr(request.state, "api_user", None)
@@ -24,12 +54,13 @@ async def require_library_admin(request: Request, db=Depends(get_supabase)):
     if user.get("role") != "admin":
         raise HTTPException(403)
     try:
-        result = await asyncio.to_thread(lambda: db.table("user_settings")
-            .select("show_mature_content").eq("user_id", user["id"]).maybe_single().execute())
+        allowed = await _adult_opt_in(user["id"], db)
     except Exception:
         raise HTTPException(503, "Settings unavailable") from None
-    if not result or not result.data or result.data.get("show_mature_content") is not True:
+    if not allowed:
         raise HTTPException(403)
+    if request.url.path.startswith("/api/admin/library/"):
+        _last_use = time.monotonic()
 
 
 router = APIRouter(dependencies=[Depends(require_library_admin)])
@@ -199,6 +230,7 @@ async def detail(book: str, request: Request):
     return private({**item, **stats})
 
 
+@coalesce_reads
 async def _book_detail(book: str):
     if not BOOK.fullmatch(book):
         raise HTTPException(404)

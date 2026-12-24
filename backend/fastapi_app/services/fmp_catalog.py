@@ -168,6 +168,19 @@ class FmpCatalog:
                 with self.rows.open("rb") as stream:
                     return self._decode(ref, stream)
 
+    def enrich_genres(self, row):
+        # A detail response can fill a missing classification before the next
+        # list refresh. Keep the list's release date and chapter identity.
+        item = card(row)
+        if not item or not item["tags"]:
+            return
+        with self.lock:
+            previous = self.lookup(item["id"])
+            if not previous or previous["tags"]:
+                return
+            self._publish([dict(previous, tags=item["tags"], raw=dict(previous["raw"],
+                category=item["raw"]["category"], tagsResolved=True))])
+
     def refresh(self, rows, categories=()):
         extra = [c for row in rows if (c := card(row))]
         with self.lock:
@@ -177,11 +190,18 @@ class FmpCatalog:
             for c in extra:
                 old = self.lookup(c["id"])
                 if old and old["updated"] > c["updated"]:
+                    tags, categories_for_card = c["tags"], c["raw"]["category"]
                     c.update(old)
+                    if not old["tags"] and tags:
+                        c.update(tags=tags, raw=dict(old["raw"], category=categories_for_card, tagsResolved=True))
                 elif old and not c["tags"] and old["tags"]:
                     c["tags"] = old["tags"]
                     for field in ("category", "tagsResolved"):
                         c["raw"][field] = old["raw"][field]
+            self._publish(extra)
+
+    def _publish(self, extra):
+        with self.lock:
             if any(self.recent.get(c["id"]) != c for c in extra):
                 self.recent.update({c["id"]: c for c in extra})
                 self.version += 1

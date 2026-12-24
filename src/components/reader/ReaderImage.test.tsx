@@ -63,6 +63,29 @@ it('renders a preloaded page synchronously and does not issue a second image req
   expect(fetchPage).toHaveBeenCalledTimes(1);
 });
 
+it('switches one stalled visible DCN image to the authenticated route without requesting other pages', async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal('IntersectionObserver', class { observe() {} unobserve() {} disconnect() {} });
+  vi.stubGlobal('URL', class extends URL {
+    static createObjectURL = vi.fn(() => 'blob:dcn-test');
+    static revokeObjectURL = vi.fn();
+  });
+  const request = vi.spyOn(transport, 'fetchImageResponse').mockImplementation(async () =>
+    new Response('image', { headers: { 'Content-Type': 'image/webp' } }));
+  const src = 'https://zs.wtcdn.xyz/aprtw/dcn/test/1.webp';
+  render(<ReaderImage src={src} alt="DCN" index={0} imageFit="width" pageGap={0} priority />);
+  expect(screen.getByRole('img')).toHaveAttribute('src', src);
+  expect(request).not.toHaveBeenCalled();
+  await act(async () => vi.advanceTimersByTimeAsync(2600));
+  await act(async () => vi.advanceTimersByTimeAsync(10));
+  expect(request).toHaveBeenCalledTimes(1);
+  expect(request.mock.calls[0][0]).toContain('/api/images/dcn?original=true&src=' + encodeURIComponent(src));
+  expect(screen.getByRole('img')).toHaveAttribute('src', 'blob:dcn-test');
+  fireEvent.load(screen.getByRole('img'));
+  await act(async () => vi.advanceTimersByTimeAsync(20000));
+  expect(request).toHaveBeenCalledTimes(1);
+});
+
 it('uses the proxy for subsequent MangaDex pages after the same CDN host fails', async () => {
   vi.useFakeTimers();
   vi.stubGlobal('IntersectionObserver', class { observe() {} unobserve() {} disconnect() {} });

@@ -124,6 +124,11 @@ async def detail(book):
     # Some detail responses omit the tags already supplied by the genre index.
     if head and head["tags"] and not item["tags"]:
         item["raw"].update(category=head["raw"]["category"], tagsResolved=True)
+    elif head and not head["tags"] and item["tags"]:
+        try:
+            await asyncio.to_thread(catalog().enrich_genres, row)
+        except OSError:
+            pass
     chapters = {}
     for i, ch in enumerate(row.get("chapters") or []):
         cid = str(ch.get("id") or "")
