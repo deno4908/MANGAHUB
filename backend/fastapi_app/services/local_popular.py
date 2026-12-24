@@ -6,6 +6,10 @@ import math
 import hashlib
 import json
 import inspect
+import time
+from functools import lru_cache
+from uuid import uuid4
+
 from serverless_runtime import create_task
 
 from fastapi import HTTPException
@@ -22,19 +26,28 @@ SNAPSHOT_TTL = 90
 SOURCE_SIZE_KEY = "qq:browse-source-size:v1"
 
 
+_local_layout = (0.0, None)
+
+
 def _cached_source_size():
+    global _local_layout
     value = card_metadata._read(SOURCE_SIZE_KEY)
     size = value.get("size") if isinstance(value, dict) else None
-    return size if type(size) is int and 1 <= size <= 96 else None
+    if type(size) is int and 1 <= size <= 96:
+        _local_layout = (time.monotonic() + SNAPSHOT_TTL, size)
+        return size
+    return None
 
 
 def _remember_source_size(payload, number):
+    global _local_layout
     if number != 1:
         return
     pagination = ((payload.get("data") or {}).get("params") or {}).get("pagination") or {}
     size, pages = pagination.get("totalItemsPerPage"), pagination.get("totalPages")
     # A short, single-page genre result must never shrink the native page size.
     if type(size) is int and 1 <= size <= 96 and isinstance(pages, int) and pages > 1:
+        _local_layout = (time.monotonic() + SNAPSHOT_TTL, size)
         card_metadata.cache.set(SOURCE_SIZE_KEY, json.dumps({"size": size}), ttl=86400)
 
 
@@ -50,21 +63,104 @@ def _frozen(key, value=None):
     return card_metadata._read(key) or value
 
 
+def _indexed_latest(source_key, number, *, activate=False):
+    """Continue a known latest feed from already indexed public QQ cards."""
+    from fastapi_app.services import mixed_browse
+
+    active_key = source_key + ":continuation"
+    active = _frozen(active_key)
+    if not active and not activate:
+        return None
+    header = (_frozen(f"{source_key}:source:1") or {}).get("data") or {}
+    pagination = (header.get("params") or {}).get("pagination") or {}
+    head = [item["slug"] for item in header.get("items", [])]
+    size = pagination.get("totalItemsPerPage")
+    if not head or size != len(head) or not 1 <= size <= 96 or number > pagination.get("totalPages", 1):
+        return None
+    fingerprint = hashlib.sha256(json.dumps(head).encode()).hexdigest()
+    catalog = mixed_browse.store()
+    if active is None:
+        if (number - 1) * size > 4096 or not catalog.version("truyenqq"):
+            return None
+        # Preserve the live pages already served. Anchor the continuation at
+        # the first missing native page, even when jumping into the feed.
+        prefix = list(head)
+        for n in range(2, number):
+            data = (_frozen(f"{source_key}:source:{n}") or {}).get("data") or {}
+            if len(data.get("items", [])) != size:
+                break
+            prefix.extend(item["slug"] for item in data["items"])
+        with catalog.connection() as db:
+            recent = [row[0] for row in db.execute(
+                "SELECT id FROM cards WHERE source='truyenqq' AND updated>0 "
+                "AND id NOT IN (SELECT value FROM json_each(?)) ORDER BY updated DESC,id LIMIT 4096",
+                (json.dumps(prefix),))]
+        first = len(prefix) // size + 1
+        if (number - first + 1) * size > len(recent):
+            return None
+        order_key = source_key + ":order:" + uuid4().hex
+        _frozen(order_key, {"ids": recent})
+        active = _frozen(active_key, {"first": first, "head": fingerprint, "order": order_key})
+    if active["head"] != fingerprint or number < active["first"]:
+        return None
+    snapshot = _frozen(active["order"])
+    if not snapshot:
+        return None
+    start = (number - active["first"]) * size
+    ids = snapshot["ids"][start:start + size]
+    if len(ids) != size:
+        return None
+    cards = catalog.cards("truyenqq", ids)
+    items, hints = [], {}
+    for slug in ids:
+        card = cards.get(slug)
+        if not card or not card.get("raw"):
+            return None
+        item = truyenqq_service._item(card["raw"], card.get("observed"), cover_hints=hints)
+        if item.get("slug") != slug:
+            return None
+        if card.get("mature"):
+            item["content_rating"] = "mature"
+        items.append(item)
+    if hints:
+        truyenqq_service._store_cover_hints(hints)
+    return {"data": {"items": items, "source": "truyenqq", "indexed_latest": True,
+                     "params": {"pagination": {**pagination, "currentPage": number}}}}
+
+
 @surface_stale_hints
 @coalesce_reads(scope=truyenqq_service._source_job_scope)
 async def _source_page(genres, status, number, snapshot_key, source_sort="views_desc"):
     key = f"{snapshot_key}:source:{number}"
+    latest = source_sort == "updated_desc" and not genres and not status and number > 1
     previous = await asyncio.to_thread(_frozen, key)
     data = previous.get('data') or {} if previous else {}
     recovered = source_matches(data.get('source_url')) or source_matches(
         (data.get('source_stale') or {}).get('X-TruyenQQ-Source-Path'))
     if previous is not None and not recovered:
-        await asyncio.to_thread(_remember_source_size, previous, number)
         return previous
-    value = await truyenqq_service.get_filtered(genres=list(genres), page=number,
-                                                sort=source_sort, status=status or None,
-                                                overlay_latest=False, background_refresh=source_sort != "views_desc",
-                                                refresh_timeout=SOURCE_REFRESH_SECONDS)
+    if latest and not recovered:
+        try:
+            indexed = await asyncio.to_thread(_indexed_latest, snapshot_key, number)
+            if indexed:
+                return await asyncio.to_thread(_frozen, key, indexed)
+        except Exception as index_error:
+            logger.warning("QQ continuation unavailable (%s)", type(index_error).__name__)
+    try:
+        value = await truyenqq_service.get_filtered(genres=list(genres), page=number,
+            sort=source_sort, status=status or None, overlay_latest=False,
+            background_refresh=source_sort != "views_desc", refresh_timeout=SOURCE_REFRESH_SECONDS)
+    except HTTPException as error:
+        if (not latest or recovered
+                or error.status_code < 500 or (error.headers or {}).get("X-TruyenQQ-Error") != "http-403"):
+            raise
+        try:
+            value = await asyncio.to_thread(_indexed_latest, snapshot_key, number, activate=True)
+        except Exception as index_error:
+            logger.warning("QQ index unavailable (%s)", type(index_error).__name__)
+            value = None
+        if value is None:
+            raise
     await asyncio.to_thread(_remember_source_size, value, number)
     if recovered:
         # Replace only this public source page after a verified handoff; keep
@@ -92,6 +188,54 @@ def _source_window(rows, page, limit, source_size):
     return uploads, start, end, prefix, requested
 
 
+def _page_losses(key, through, size):
+    # One cache read, never a walk of the upstream catalogue on a deep jump.
+    keys = [f"{key}:{n}" for n in range(1, min(through, 1024) + 1)]
+    values = card_metadata.cache.get_many(keys) if keys else {}
+    return {n: int(value) for n, name in enumerate(keys, 1)
+            if (value := values.get(name)) and str(value).isdigit() and 0 < int(value) <= size}
+
+
+@lru_cache(maxsize=4096)
+def _mature_card(rating, categories, title, description):
+    # Cache only the classification of immutable public fields. Account
+    # preferences and the current moderation list are checked on every read.
+    from fastapi_app.routers import manga
+
+    if manga._is_mature_metadata(rating, list(categories), []):
+        return True
+    for value in (title, description):
+        if not value:
+            continue
+        text = manga._normalize_loose_text(value)
+        if any(term in text for term in manga._MATURE_TERMS if term != "18"):
+            return True
+        if any(term in text for term in ("explicit", "nguoi lon", "noi dung nhay cam", "tinh duc",
+                                         "truong thanh", "18 plus", "18plus", "r18", "r-18")):
+            return True
+        if "18+" in value or "+18" in value:
+            return True
+    return False
+
+
+def _card_allowed(item, manga, show_mature, hidden, genres=(), status=""):
+    if not item or not item.get("slug"):
+        return False
+    if genres or status:
+        if not manga._otruyen_item_matches_filters(item, required_genres=set(genres), status_value=status,
+                                                   show_mature=show_mature, hidden=hidden):
+            return False
+    elif hidden and manga._hidden_reason_for_slug(hidden, item["slug"]):
+        return False
+    if show_mature:
+        return True
+    if any(key in item and str(item[key]).lower() == "true" for key in ("adult", "isAdult", "is_mature", "isMature")):
+        return False
+    categories = tuple(str(value) for value in item.get("category") or [])
+    return not _mature_card(str(item.get("content_rating") or item.get("contentRating") or ""),
+                            categories, str(item.get("name") or ""), str(item.get("content") or ""))
+
+
 async def qq_popular(*, page, limit, genres, status, show_mature, hidden, db, http_response=None, sort="popular"):
     from fastapi_app.routers import manga
 
@@ -107,7 +251,10 @@ async def qq_popular(*, page, limit, genres, status, show_mature, hidden, db, ht
                 else _source_page(tuple(genres), status, number, source_key, source_sort))
         return await asyncio.wait_for(read, SOURCE_WAIT_SECONDS)
 
-    known_source_size = await asyncio.to_thread(_cached_source_size) if sort not in {"popular", "rating"} else None
+    known_source_size = None
+    if sort not in {"popular", "rating"} and page > 1:
+        expires, size = _local_layout
+        known_source_size = size if time.monotonic() < expires else await asyncio.to_thread(_cached_source_size)
     initial_number = ((page - 1) * limit // known_source_size + 1) if known_source_size else 1
     # Start the source before moderation, DB ranking or saved-title hydration.
     # Moderation still completes before a single card can be returned.
@@ -118,7 +265,7 @@ async def qq_popular(*, page, limit, genres, status, show_mature, hidden, db, ht
 
     # Reading another chapter must not invalidate every source-page read while
     # a client is waiting for this ranking snapshot to finish.
-    snapshot_key = "qq:browse:v6:" + hashlib.sha256(json.dumps(
+    snapshot_key = "qq:browse:v7:" + hashlib.sha256(json.dumps(
         [sort, sorted(genres), status, show_mature, hidden], sort_keys=True).encode()).hexdigest()
     snapshot = await asyncio.to_thread(_frozen, snapshot_key + ":ranking")
     rating_rows, lookup = {}, {}
@@ -187,8 +334,7 @@ async def qq_popular(*, page, limit, genres, status, show_mature, hidden, db, ht
                 rating = rating_rows[alias]
                 item.update(rating_average=rating["average"], rating_count=rating["count"],
                             rating_weighted_score=rating.get("weighted_score", 0))
-            if not manga._otruyen_item_matches_filters(item, required_genres=set(genres),
-                                                       status_value=status, show_mature=show_mature, hidden=hidden):
+            if not _card_allowed(item, manga, show_mature, hidden, genres, status):
                 continue
             existing = ranked.get(slug)
             if existing and sort == "popular":
@@ -218,7 +364,7 @@ async def qq_popular(*, page, limit, genres, status, show_mature, hidden, db, ht
         nonlocal snapshot, rows, excluded
         if not pending and snapshot is None:
             pagination = ((first_source_page.get('data') or {}).get('params') or {}).get('pagination') or {}
-            layout = {'key': source_key,
+            layout = {'key': source_key, 'generation': uuid4().hex,
                       'size': manga._safe_int(pagination.get('totalItemsPerPage')),
                       'pages': manga._otruyen_payload_total_pages(first_source_page)}
             snapshot = await asyncio.to_thread(_frozen, snapshot_key + ":ranking",
@@ -299,8 +445,7 @@ async def qq_popular(*, page, limit, genres, status, show_mature, hidden, db, ht
     if sort == "rating":
         from fastapi_app.services import qq_rating
         def visible_rating(item):
-            return bool(item and item.get("slug") and manga._otruyen_item_matches_filters(
-                item, required_genres=set(), status_value="", show_mature=show_mature, hidden=hidden))
+            return _card_allowed(item, manga, show_mature, hidden)
         selected, source_error, exact = await qq_rating.page(number=page, limit=limit, ranked=rows,
             first=first_source_page, source=source, visible=visible_rating, snapshot_key=snapshot_key,
             source_pages=source_pages, total_bound=total_items + len(rows))
@@ -312,7 +457,20 @@ async def qq_popular(*, page, limit, genres, status, show_mature, hidden, db, ht
                         pages=max(1, math.ceil(total_items / limit)))
     native_rows = [row for row in rows if row.get("source") != "uploaded"]
     prefix_size = len(native_rows)
-    _, start, end, prefix_pages, requested_pages = _source_window(rows, page, limit, source_size)
+    _, start, end, prefix_pages, _ = _source_window(rows, page, limit, source_size)
+    # Translate visible offsets to the native pages using the known gaps.
+    # No new upstream reads for intervening pages on a random jump.
+    generation = ((snapshot or {}).get("source_layout") or {}).get("generation")
+    epoch = hashlib.sha256(json.dumps([generation, snapshot_key, source_key, source_size, source_pages,
+        [row["slug"] for row in rows]]).encode()).hexdigest()[:32]
+    loss_key = f"qq:loss:v1:{epoch}"
+    first = start // source_size + 1
+    losses = await asyncio.to_thread(_page_losses, loss_key, min(first + 16, source_pages), source_size) if first > 1 else {}
+    skipped = sum(count for number, count in losses.items() if number < first)
+    while first <= source_pages and first * source_size - skipped - losses.get(first, 0) <= start:
+        skipped += losses.get(first, 0)
+        first += 1
+    requested_pages = set(range(first, math.ceil((end + skipped) / source_size) + 1))
     numbers = sorted((prefix_pages | requested_pages) - {initial_number})
     numbers = [number for number in numbers if number <= source_pages]
     payloads = {initial_number: first_source_page}
@@ -350,9 +508,7 @@ async def qq_popular(*, page, limit, genres, status, show_mature, hidden, db, ht
         # often omits those labels on listing cards; re-applying the local
         # metadata filter would discard an otherwise valid filtered page.
         # Local promoted titles were checked against the full filters above.
-        return bool(item and item.get("slug") and manga._otruyen_item_matches_filters(
-            item, required_genres=set(), status_value="",
-            show_mature=show_mature, hidden=hidden))
+        return _card_allowed(item, manga, show_mature, hidden)
 
     def require_page_data():
         if not selected and source_failure is not None:
@@ -374,27 +530,67 @@ async def qq_popular(*, page, limit, genres, status, show_mature, hidden, db, ht
     displaced = [item if visible(item) else None for item in prefix if item.get("slug") not in ranked_ids]
     promoted = [row["slug"] for row in native_rows if row["slug"] not in prefix_ids]
     replacements = dict(zip(promoted, displaced))
-    for number in sorted(requested_pages):
-        payload = payloads.get(number)
-        if payload is None:
-            continue
-        for index, original in enumerate((payload.get("data") or {}).get("items") or []):
-            position = (number - 1) * source_size + index
-            if not start <= position < end:
-                continue
+    writes = {}
+    seen = set(ranked_ids)
+
+    def compact(number, payload):
+        cards = []
+        raw = (payload.get("data") or {}).get("items") or []
+        reserved = min(source_size, max(0, prefix_size - (number - 1) * source_size))
+        for original in raw[reserved:]:
             slug = original.get("slug")
             item = replacements.get(slug) if slug in ranked_ids else original
-            if not visible(item):
+            if not item or item.get("slug") in seen or not visible(item):
                 continue
-            item = copy.deepcopy(item)
+            seen.add(item["slug"])
+            cards.append(item)
+        capacity = len(raw) if number == source_pages else source_size
+        lost = max(0, capacity - reserved - len(cards))
+        if lost != losses.get(number, 0):
+            writes[f"{loss_key}:{number}"] = str(lost)
+        losses[number] = lost
+        return cards
+
+    # Count gaps in the already loaded prefix on a cold jump, without
+    # fetching or rechecking the intervening native pages.
+    for number in sorted(payloads):
+        if number < first and number * source_size > prefix_size:
+            compact(number, payloads[number])
+            seen = set(ranked_ids)
+    position = max(prefix_size, (first - 1) * source_size) - sum(
+        lost for n, lost in losses.items() if n < first)
+    number = first
+    extra_reads = 0
+    extra_deadline = time.monotonic() + 0.35
+    while number <= source_pages and position < end:
+        if number not in payloads:
+            if number in requested_pages or source_failure is not None:
+                break
+            # Only cross a further source boundary when the visible page
+            # actually needs it. Never fan out on a blocked or empty feed.
+            if extra_reads >= 2:
+                break
+            extra_reads += 1
+            try:
+                # A slow optional fill must not hold the visible cards for
+                # the normal 30-second upstream timeout.
+                payloads[number] = await asyncio.wait_for(source(number), max(0, extra_deadline - time.monotonic()))
+            except (asyncio.TimeoutError, HTTPException) as error:
+                source_failure, pending = error, True
+                break
+        cards = compact(number, payloads[number])
+        for original in cards[max(0, start - position):end - position]:
+            item = copy.deepcopy(original)
             item.update(views=0, view_count=0, local_view_count=0)
             selected.append(item)
+        position += len(cards)
+        number += 1
+    if writes:
+        await asyncio.to_thread(card_metadata.cache.set_many, writes, ttl=SNAPSHOT_TTL)
     require_page_data()
     if source_pages in payloads:
-        # The last source page provides an exact count even when QQ omits its
-        # total. This also removes empty trailing 24-title pages.
         source_total = (source_pages - 1) * source_size + len((payloads[source_pages].get("data") or {}).get("items") or [])
         total = source_total
-    total_items = source_total + uploads
+    total_items = max(0, source_total + uploads - sum(losses.values()))
     return response(selected, refreshing=pending, total=total_items if total is not None else None,
                     pages=max(1, math.ceil(total_items / limit)), source_error=source_failure)

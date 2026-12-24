@@ -243,6 +243,130 @@ def test_24_title_pages_share_native_pages_without_losing_or_repeating_books(mon
     assert calls == [1, 2, 3]  # crossing a UI page reuses the same native source snapshot
 
 
+@pytest.mark.parametrize("sort", ["popular", "latest"])
+def test_qq_counts_visible_slots_before_cutting_pages(monkeypatch, sort):
+    source_rows = [{"slug": f"book-{i}", "name": f"Book {i}"} for i in range(127)]
+    for i in (2, 5, 23, 41, 53, 106):
+        source_rows[i]["category"] = [{"name": "Mature"}]
+    source_rows[10]["name"] = "Book 10 [18+]"
+    hidden = {"book-27": "hidden"}
+    snapshots, counts, reads = {}, {}, []
+
+    def freeze(key, value=None):
+        if value is not None:
+            snapshots.setdefault(key, deepcopy(value))
+        return deepcopy(snapshots.get(key))
+
+    async def listing(**kwargs):
+        n = kwargs["page"]
+        reads.append(n)
+        return {"data": {"items": source_rows[(n-1)*42:n*42], "params": {"pagination": {
+            "totalItemsPerPage": 42, "totalItems": len(source_rows), "totalPages": 4}}}}
+
+    monkeypatch.setattr(local_popular, "_frozen", freeze)
+    monkeypatch.setattr(card_metadata.cache, "get_many", lambda keys: {k: counts.get(k) for k in keys})
+    monkeypatch.setattr(card_metadata.cache, "set_many", lambda values, ttl: counts.update(values))
+    monkeypatch.setattr(manga, "_fetch_local_views_lookup", lambda db: {})
+    monkeypatch.setattr(local_popular.truyenqq_service, "get_filtered", listing)
+    monkeypatch.setattr(local_popular, "_cached_source_size", lambda: 42)
+
+    async def run():
+        for mature in (False, True, False):
+            expected = [row["slug"] for row in source_rows if row["slug"] not in hidden and
+                        (mature or not row.get("category") and "18+" not in row["name"])]
+            for page in range(1, (len(expected) + 23) // 24 + 1):
+                data = (await local_popular.qq_popular(page=page, limit=24, genres=[], status="",
+                    show_mature=mature, hidden=hidden, db=EmptyDB(), sort=sort))["data"]
+                assert [row["slug"] for row in data["items"]] == expected[(page-1)*24:page*24]
+                assert not data["ranking_pending"]
+            assert data["params"]["pagination"]["totalItems"] == len(expected)
+            assert data["params"]["pagination"]["totalPages"] == (len(expected) + 23) // 24
+
+    asyncio.run(run())
+    assert reads == [1, 2, 3, 4]
+
+
+def test_latest_denial_uses_only_dated_qq_cards_after_the_live_prefix(monkeypatch, tmp_path):
+    from fastapi_app.services import mixed_browse
+    from fastapi_app.services.mixed_catalog_store import CatalogStore
+    catalog = CatalogStore(tmp_path / "qq.sqlite")
+    def card(i):
+        return {"id": f"book-{i}", "title": f"Book {i}", "updated": i, "mature": i == 8,
+            "raw": {"id": str(i), "title": f"Book {i}",
+                    "url": f"https://truyenqqko.com/truyen-tranh/book-{i}"}}
+    catalog.replace_source("truyenqq", [card(i) for i in range(11)], "v1")
+    catalog.replace_source("mangadex", [card(42)], "v1")
+    monkeypatch.setattr(mixed_browse, "store", lambda: catalog)
+    monkeypatch.setattr(local_popular.truyenqq_service, "_store_cover_hints", lambda hints: None)
+    snapshots, calls = {}, []
+    def freeze(key, value=None):
+        if value is not None:
+            snapshots.setdefault(key, deepcopy(value))
+        return deepcopy(snapshots.get(key))
+    monkeypatch.setattr(local_popular, "_frozen", freeze)
+    async def listing(**kwargs):
+        n = kwargs["page"]
+        calls.append(n)
+        if n >= 3:
+            raise HTTPException(503, "unavailable", headers={"X-TruyenQQ-Error": "http-403"})
+        return {"data": {"items": [{"slug": f"book-{i}"} for i in ([10, 4] if n == 1 else [7, 9])],
+            "params": {"pagination": {"totalItemsPerPage": 2, "totalPages": 6}}}}
+    monkeypatch.setattr(local_popular.truyenqq_service, "get_filtered", listing)
+
+    async def run():
+        cards = []
+        for n in range(1, 6):
+            result = await local_popular._source_page((), "", n, "fixture", "updated_desc")
+            cards.extend(result["data"]["items"])
+        assert [row["slug"] for row in cards] == [f"book-{i}" for i in (10, 4, 7, 9, 8, 6, 5, 3, 2, 1)]
+        assert not local_popular._card_allowed(cards[4], manga, False, {})
+        assert calls == [1, 2, 3]
+        with pytest.raises(HTTPException):
+            await local_popular._source_page((), "", 6, "fixture", "updated_desc")
+        with pytest.raises(HTTPException):
+            await local_popular._source_page(("action",), "", 3, "genre", "updated_desc")
+    asyncio.run(run())
+
+
+def test_optional_fill_has_a_short_deadline_and_does_not_delay_full_pages(monkeypatch):
+    calls = []
+    async def listing(**kwargs):
+        calls.append(kwargs["page"])
+        if kwargs["page"] > 1:
+            await asyncio.sleep(10)
+        return {"data": {"items": [{"slug": f"book-{i}"} for i in range(24)],
+                         "params": {"pagination": {"totalItemsPerPage": 24, "totalPages": 10}}}}
+    monkeypatch.setattr(local_popular.truyenqq_service, "get_filtered", listing)
+    async def run():
+        args = dict(page=1, limit=24, genres=[], status="", sort="latest", show_mature=False, db=EmptyDB())
+        full = await local_popular.qq_popular(hidden={}, **args)
+        assert len(full["data"]["items"]) == 24 and calls == [1]
+        partial = await asyncio.wait_for(local_popular.qq_popular(hidden={"book-1": "hidden"}, **args), 1.5)
+        assert len(partial["data"]["items"]) == 23
+        assert partial["data"]["source_error"]["status"] == 504
+        assert calls == [1, 1, 2]
+    asyncio.run(run())
+
+
+def test_filtered_swap_and_top_up_keep_recovery_hints(monkeypatch):
+    monkeypatch.setattr(manga, "_fetch_local_views_lookup", lambda db: {"book-3": 9})
+    monkeypatch.setattr(local_popular, "_cached_labels", lambda ids: {"book-3": qq("book-3")})
+    monkeypatch.setattr(local_popular, "remember_matches", lambda values: None)
+    headers = {"X-TruyenQQ-Error": "timeout", "X-TruyenQQ-Source-Path": "/page-2"}
+    async def listing(**kwargs):
+        if kwargs["page"] == 2:
+            raise HTTPException(503, "source unavailable", headers=headers)
+        return {"data": {"items": [{"slug": "book-1", "category": ["Mature"]}, {"slug": "book-2"},
+            {"slug": "book-3"}], "params": {"pagination": {"totalItemsPerPage": 3, "totalPages": 2}}}}
+    monkeypatch.setattr(local_popular.truyenqq_service, "get_filtered", listing)
+    response = Response()
+    data = asyncio.run(local_popular.qq_popular(page=1, limit=3, genres=[], status="", show_mature=False,
+        hidden={}, db=EmptyDB(), http_response=response))["data"]
+    assert [row["slug"] for row in data["items"]] == ["book-3", "book-2"]
+    assert data["ranking_pending"] and data["source_error"]["status"] == 503
+    assert response.headers["X-TruyenQQ-Source-Path"] == "/page-2"
+
+
 def test_rated_qq_prefix_fills_to_24_with_latest_and_does_not_forge_views(monkeypatch):
     monkeypatch.setattr(ratings, "get_top_rated_manga", AsyncMock(return_value={"items": [
         {"manga_slug": "book-30", "average": 4.8, "count": 5, "weighted_score": 4.5}]}))
