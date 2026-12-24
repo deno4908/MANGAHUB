@@ -69,13 +69,13 @@ export default function MixedBrowseManga() {
   const data = query.data;
   const count = useQuery({
     queryKey: ['private-library', owner, 'count'],
-    enabled: Boolean(owner && !isFmp(owner) && data?.publicCount !== undefined),
+    enabled: Boolean(owner && !isFmp(owner) && !query.isPlaceholderData && data?.publicCount !== undefined),
     queryFn: ({ signal }) => mangaApi.libraryCount(signal),
     staleTime: 15 * 60_000, gcTime: 15 * 60_000, retry: false,
   });
   const totalPages = data?.publicCount !== undefined && count.data
     ? Math.ceil((data.publicCount + count.data.count) / 24) : data?.totalPages;
-  const pageIntent = useMixedBrowsePrefetch(query.isSuccess, selected, mature,
+  const pageIntent = useMixedBrowsePrefetch(query.isSuccess && !query.isPlaceholderData, selected, mature,
     [page + 1, page + 2].filter(number => number <= (totalPages || 0)), owner, onlyLibrary);
   return <div className="container mx-auto px-4 py-8" data-browse-scroll data-browse-ready={query.isSuccess}>
     <div className="flex items-center justify-between mb-6">

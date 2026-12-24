@@ -73,7 +73,7 @@ it('switches one stalled visible DCN image to the authenticated route without re
   const request = vi.spyOn(transport, 'fetchImageResponse').mockImplementation(async () =>
     new Response('image', { headers: { 'Content-Type': 'image/webp' } }));
   const src = 'https://zs.wtcdn.xyz/aprtw/dcn/test/1.webp';
-  render(<ReaderImage src={src} alt="DCN" index={0} imageFit="width" pageGap={0} priority />);
+  const view = render(<ReaderImage src={src} alt="DCN" index={0} imageFit="width" pageGap={0} priority />);
   expect(screen.getByRole('img')).toHaveAttribute('src', src);
   expect(request).not.toHaveBeenCalled();
   await act(async () => vi.advanceTimersByTimeAsync(2600));
@@ -84,6 +84,15 @@ it('switches one stalled visible DCN image to the authenticated route without re
   fireEvent.load(screen.getByRole('img'));
   await act(async () => vi.advanceTimersByTimeAsync(20000));
   expect(request).toHaveBeenCalledTimes(1);
+  const second = src.replace('1.webp', '2.avif');
+  view.rerender(<ReaderImage key="next" src={second} alt="Second" index={1} imageFit="width" pageGap={0} priority />);
+  await act(async () => { await vi.advanceTimersByTimeAsync(20); });
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(request.mock.calls[1][0]).toContain(encodeURIComponent(second));
+  await act(async () => { await vi.advanceTimersByTimeAsync(41_000); });
+  const third = src.replace('1.webp', '3.webp');
+  view.rerender(<ReaderImage key="third" src={third} alt="Third" index={2} imageFit="width" pageGap={0} priority />);
+  expect(screen.getByRole('img')).toHaveAttribute('src', third);
 });
 
 it('uses the proxy for subsequent MangaDex pages after the same CDN host fails', async () => {

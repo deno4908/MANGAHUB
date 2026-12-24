@@ -319,6 +319,9 @@ def _detect_image_content_type(data: bytes) -> str | None:
         return "image/gif"
     if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
         return "image/webp"
+    if len(data) >= 16 and data[4:8] == b"ftyp" and data[8:12] in (b"avif", b"avis"):
+        if 16 <= int.from_bytes(data[:4], "big") <= len(data):
+            return "image/avif"
     return None
 
 
@@ -1274,7 +1277,7 @@ async def dcn_page(src: str, key: str = "", original: bool = False):
     if original:
         parsed = urlparse(checked)
         if (key or len(src) > 2048 or parsed.netloc not in {"zs.wtcdn.xyz", "dcnvn2.mbpro.vip"}
-                or not re.fullmatch(r"/(?:[a-zA-Z0-9_!.-]+/)*[a-zA-Z0-9_!.-]+\.(?:webp|png|jpe?g|gif)", parsed.path, re.I)
+                or not re.fullmatch(r"/(?:[a-zA-Z0-9_!.-]+/)*[a-zA-Z0-9_!.-]+\.(?:webp|png|jpe?g|gif|avif)", parsed.path, re.I)
                 or any(part in (".", "..") for part in parsed.path.split("/"))
                 or parsed.params or parsed.fragment or parsed.query):
             return Response(status_code=400, headers=_dcn_image_headers)

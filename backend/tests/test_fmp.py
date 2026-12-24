@@ -93,6 +93,66 @@ def test_direct_dcn_fallback_is_restricted_to_opted_in_admin_and_static_files(ct
     res = c.get(url, params=params)
     read.assert_awaited_once_with(params["src"])
     assert res.content == b"image" and "no-store" in res.headers["cache-control"]
+    avif = b"\x00\x00\x00\x18ftypavif" + bytes(12)
+    assert images._validate_image_payload(avif, "image/avif")[0] == "image/avif"
+    assert images._validate_image_payload(avif[:16], "image/avif")[0] is None
+    assert images._validate_image_payload(avif, "text/html")[0] is None
+    assert c.get(url, params={**params, "src": params["src"].replace(".webp", ".avif")}).status_code == 200
+
+
+def test_metadata_includes_only_already_loaded_small_dcn_details(ctx, monkeypatch):
+    import time
+    from collections import OrderedDict
+    c, user, settings = ctx
+    live = api.private.dcn_live
+    monkeypatch.setattr(live, "enabled", lambda: True)
+    async def cards(books):
+        for book in books:
+            yield {"id": "dcn-" + book}
+
+    monkeypatch.setattr(live, "card_updates", cards)
+    monkeypatch.setattr(live, "_cache", OrderedDict({
+        "/truyen/test": (time.monotonic() + 140, {"kind": "detail", "chapters": [1]}),
+        "/truyen/long": (time.monotonic() + 140, {"kind": "detail", "chapters": [1]*60}),
+        "/truyen/old": (time.monotonic() - 10, {"kind": "detail", "chapters": [1]}),
+    }))
+    detail = AsyncMock(return_value={"id": "dcn-test", "chapters": [{"name":"1"}]})
+    monkeypatch.setattr(live, "detail", detail)
+    monkeypatch.setattr(api.private.library_comments, "card_activity",
+                        lambda owner, books: {book: {"views": 5} for book in books})
+    path = "/api/admin/library/metadata?stream=true&include_detail=true"
+    settings.data["show_mature_content"] = False
+    assert c.post(path, json=["test"]).status_code == 403
+    settings.data["show_mature_content"] = True
+    res = c.post(path, json=["none", "test", "long", "old"])
+    lines = [json.loads(line) for line in res.text.splitlines()]
+    assert [r["id"] for r in lines if "detail" in r] == ["dcn-test"]
+    assert lines[1]["detail"]["views"] == 5
+    assert 30 < lines[1]["detail"]["ttl"] <= 140
+    detail.assert_awaited_once_with("test")
+    assert "no-store" in res.headers["cache-control"]
+
+
+def test_fmp_backfill_local_pages_without_overwriting_live_chapters(ctx, monkeypatch):
+    import httpx
+    cat = fmp.catalog()
+    cat.refresh([dict(id="new", name="Latest", chaptersLatest=[dict(id="new--3")])])
+    def indexed(req):
+        assert req.url.host == "127.0.0.1" and req.url.params["min_rating"] == "0"
+        page = int(req.url.params["page"])
+        ids = ["other", "new"] if page == 1 else ["extra", "empty", "filtered"]
+        rows = [dict(id=k, name="Earlier", chaptersLatest=[dict(id=k+"--1")] if k != "empty" else [],
+                     category_slugs=["underage" if k == "filtered" else "drama"]) for k in ids]
+        return httpx.Response(200, json=dict(meta=dict(served_from="index"),
+            data=dict(pagination=dict(page=page, has_next=page == 1), items=rows)))
+    client = httpx.AsyncClient
+    monkeypatch.setattr(source.httpx, "AsyncClient", lambda **kw: client(transport=httpx.MockTransport(indexed), **kw))
+    assert asyncio.run(source._backfill_index()) == 3
+    assert asyncio.run(source._backfill_index()) == 0
+    assert cat.lookup("fmp-new")["raw"]["latestToken"] == "fmp-ch-new--3"
+    assert cat.lookup("fmp-new")["tags"] == ["drama"]
+    assert cat.lookup("fmp-other") and cat.lookup("fmp-extra")
+    assert not cat.lookup("fmp-filtered") and not cat.lookup("fmp-empty")
 
 
 def test_fmp_detail_tags_fill_filters_without_rolling_back_chapter(ctx):

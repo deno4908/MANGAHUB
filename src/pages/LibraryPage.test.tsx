@@ -298,7 +298,7 @@ it('batches visible card tags and leaves public lookups untouched', async () => 
     const rows = books.map(book => ({
       id:'dcn-'+book, name:book, cover_url:'', category:[{name:'Adventure'}, {name:'Art'}],
     }));
-    emit?.(rows[0]);
+    emit?.({ ...rows[0], detail: { ...detailFixture, id: rows[0].id, ttl: 140 } });
     await new Promise<void>(resolve => { finish = resolve; });
     return rows;
   });
@@ -316,6 +316,11 @@ it('batches visible card tags and leaves public lookups untouched', async () => 
     expect(screen.getByText('Studio')).toBeInTheDocument();
     expect(await screen.findByText('Adventure')).toBeInTheDocument();
     expect(batch.mock.calls[0][0]).toHaveLength(2);
+    const detail = vi.spyOn(mangaApi, 'libraryDetail').mockResolvedValue(detailFixture);
+    const key = ['private-library', 'admin', 'detail', batch.mock.calls[0][0][0]];
+    expect(client.getQueryData(key)).toMatchObject(detailFixture);
+    await client.fetchQuery({ queryKey: key, staleTime: 180_000, queryFn: () => mangaApi.libraryDetail('test', new AbortController().signal) });
+    expect(detail).not.toHaveBeenCalled();
     await act(async () => finish());
     await waitFor(() => expect(screen.getAllByText('Adventure')).toHaveLength(2));
     expect(batch).toHaveBeenCalledTimes(1);

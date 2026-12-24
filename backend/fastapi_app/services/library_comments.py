@@ -211,6 +211,12 @@ def _stats(db, owner, book):
     return dict(rating_average=result[0] or 0, rating_count=result[1], my_score=result[2], views=views or 0)
 
 
+def card_activity(owner, books):
+    """One connection for the small set of details in an authorized card batch."""
+    with _store() as db:
+        return {book: _stats(db, owner, book) for book in books}
+
+
 def activity(owner, book, data=None):
     _validate(book, data.chapter if isinstance(data, ReadView) else None)
     with _store() as db:

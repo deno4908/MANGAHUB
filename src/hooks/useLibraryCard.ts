@@ -1,4 +1,5 @@
 import { libraryBook } from '@/lib/fmp';
+import { canEditLibrary, libraryDetailOptions } from './usePrivateLibrary';
 import { useEffect, useRef, useState } from 'react';
 import { skipToken, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { mangaApi, type LibraryDetail, type LibraryMetadata } from '@/lib/api';
@@ -36,6 +37,17 @@ function enqueue(client: QueryClient, owner: string, book: string, signal: Abort
             const entry = waiting.get(row.id);
             if (!entry) return;
             waiting.delete(row.id);
+            const detail = row.detail;
+            if (detail && detail.id === row.id && detail.chapters?.length && detail.ttl > 0 &&
+                !entry.signal.aborted && canEditLibrary(owner)) {
+              const key = libraryDetailOptions(owner, entry.book).queryKey;
+              const state = client.getQueryState(key);
+              if (!state?.data && !state?.isInvalidated && state?.fetchStatus !== 'fetching') {
+                client.setQueryData(key, detail, {
+                  updatedAt: Date.now() - Math.max(0, 180 - detail.ttl) * 1000,
+                });
+              }
+            }
             entry.done(adaptMangaItem({ ...row, source: 'damconuong', slug: row.id }));
           };
           const rows = await mangaApi.libraryMetadata(batch.map(e => e.book), controller.signal, accept);

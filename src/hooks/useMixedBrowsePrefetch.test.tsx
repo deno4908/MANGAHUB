@@ -174,8 +174,13 @@ it('opens DCN from a fresh complete Home window without mixing users, widgets or
   await client.fetchQuery(options('other'));
   expect(mangaApi.getMixedBrowse).toHaveBeenCalledTimes(3);
   await vi.advanceTimersByTimeAsync(61_000);
+  expect(options('owner', 'sort=latest').placeholderData).toMatchObject({ items });
+  expect(options('other', 'sort=latest').placeholderData).toBeUndefined();
+  expect(options('owner', 'genre=action').placeholderData).toBeUndefined();
   await client.fetchQuery(options('owner', 'sort=latest'));
   expect(mangaApi.getMixedBrowse).toHaveBeenCalledTimes(4);
+  await vi.advanceTimersByTimeAsync(240_000);
+  expect(options('owner', 'sort=latest').placeholderData).toBeUndefined();
 });
 
 it('warms the first All page during the first idle window after Home is ready', async () => {

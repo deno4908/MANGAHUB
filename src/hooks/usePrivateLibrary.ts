@@ -199,7 +199,7 @@ export function libraryPreferenceOptions(owner: string) {
   });
 }
 
-function canEditLibrary(owner: string) {
+export function canEditLibrary(owner: string) {
   const state = useUserStore.getState();
   const settings = useSettingsStore.getState();
   const viewer = state.user?.id;

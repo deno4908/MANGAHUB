@@ -1,5 +1,6 @@
 """Bounded reads of the operator's private crawler. No client headers or URL parameters forwarded."""
 import asyncio
+import logging
 from collections import OrderedDict
 import os
 import time
@@ -84,16 +85,65 @@ def refresh_recent():
     _refresh = asyncio.create_task(refresh())
 
 
+async def _backfill_index():
+    # min_rating=0 selects the local crawler index. No calls to the origin,
+    # Cloudflare or the user's browser. Don't pollute the interactive LRU.
+    port = int(os.getenv("FMP_API_PORT", "3818"))
+    known = await asyncio.to_thread(lambda: catalog().indexed_tags())
+    added = 0
+    async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}", trust_env=False,
+                                 follow_redirects=False, timeout=6) as client:
+        page = 1
+        while page <= 500:
+            response = await client.get("/manga", params=dict(
+                sort="rating", min_rating=0, show_mature=1, limit=100, page=page))
+            response.raise_for_status()
+            result = response.json()
+            data = result["data"]
+            paging = data["pagination"]
+            if (result.get("meta", {}).get("served_from") != "index" or paging["page"] != page
+                    or len(data["items"]) > 100):
+                raise ValueError("Unexpected FMP index response")
+            missing = []
+            for row in data["items"]:
+                key = "fmp-" + str(row.get("id", ""))
+                if key not in known or (not known[key] and (row.get("category") or row.get("category_slugs"))):
+                    missing.append(row)
+            if missing:
+                added += await asyncio.to_thread(lambda: catalog().backfill(missing))
+            if not paging["has_next"]:
+                return added
+            page += 1
+            await asyncio.sleep(.25)
+    raise ValueError("FMP index limit reached")
+
+
+async def _periodic_backfill():
+    await asyncio.sleep(30)
+    while True:
+        try:
+            added = await _backfill_index()
+            logging.getLogger(__name__).info("FMP index backfill completed: %d changes", added)
+        except (httpx.HTTPError, KeyError, TypeError, ValueError, OSError) as exc:
+            logging.getLogger(__name__).warning("FMP index unavailable (%s)", type(exc).__name__)
+            await asyncio.sleep(300)
+        else:
+            await asyncio.sleep(3600)
+
+
 async def watch_updates():
     # Only run on standby with its own local FapManga service.
     if not (fmp.root() / "cards.jsonl").is_file():
         return
+    backfill = asyncio.create_task(_periodic_backfill())
     try:
         await asyncio.to_thread(lambda: catalog().lookup(""))
         while True:
             refresh_recent()
             await asyncio.sleep(20)
     finally:
+        backfill.cancel()
+        await asyncio.gather(backfill, return_exceptions=True)
         if _refresh and not _refresh.done():
             _refresh.cancel()
             await asyncio.gather(_refresh, return_exceptions=True)

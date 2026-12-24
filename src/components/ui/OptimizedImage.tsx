@@ -1,9 +1,9 @@
-import { useState, useRef, useEffect, useLayoutEffect, useCallback, useContext, memo } from 'react';
+import { useState, useRef, useEffect, useLayoutEffect, useCallback, useContext, useMemo, memo } from 'react';
 import { ImageFailureContext } from './ImageFailureContext';
 import { acquireCover, cachedCover, canCacheCover, invalidateCover, pendingCover } from '@/lib/coverCache';
 import { imageLookahead } from '@/lib/readerViewport';
 import { nativeCoverState } from '@/lib/nativeCoverWarmup';
-import { dcnFallback } from '@/lib/dcnImages';
+import { dcnFallback, dcnPreferBackup, dcnRecovered, dcnResetRoute } from '@/lib/dcnImages';
 import { cardPreview } from '@/lib/cardPreviews';
 import { recordImageDemand, recordImagePaint } from '@/lib/imageTiming';
 import { motion } from 'framer-motion';
@@ -87,9 +87,13 @@ const OptimizedImage = memo(({
   const mode = useThemeStore((s) => s.mode);
   const themedFallbackSrc = mode === 'dark' ? DARK_FALLBACK_SRC : LIGHT_FALLBACK_SRC;
 
-  const normalizedSrc = isNoCoverSrc(src) ? themedFallbackSrc : src;
-  const dcn = cacheCover && dcnFallback(normalizedSrc);
+  const originalSrc = isNoCoverSrc(src) ? themedFallbackSrc : src;
+  const dcn = cacheCover && dcnFallback(originalSrc);
+  const preferBackup = useMemo(() => dcn && !nativeCoverState(originalSrc) &&
+    !loadedCache.has(originalSrc) && (cachedCover(dcn) || dcnPreferBackup(originalSrc)), [originalSrc, dcn]);
+  const normalizedSrc = dcn && preferBackup ? dcn : originalSrc;
   const normalizedFallbackSrc = (() => {
+    if (preferBackup) return originalSrc;
     const raw = String(fallbackSrc || '').trim();
     if (dcn && (!raw || isNoCoverSrc(raw) || raw === normalizedSrc)) return dcn;
     if (!raw) return themedFallbackSrc;
@@ -242,6 +246,7 @@ const OptimizedImage = memo(({
 
   // ── Visible <img> handlers ─────────────────────────────────────────────────
   const handleLoad = useCallback(() => {
+    if (dcn && !preferBackup && activeSrc === dcn) dcnRecovered(originalSrc);
     recordImagePaint(activeSrc);
     if (!isNoCoverSrc(activeSrc)) {
       loadedCache.add(activeSrc);
@@ -256,9 +261,10 @@ const OptimizedImage = memo(({
     }
     setNeedsRecover(false);
     setRecoverAttempts(0);
-  }, [activeSrc, hasRemoteCandidate, recoverAttempts, maxRecoverAttempts]);
+  }, [activeSrc, hasRemoteCandidate, recoverAttempts, maxRecoverAttempts, dcn, preferBackup, originalSrc]);
 
   const handleError = useCallback((reason?: unknown) => {
+    if (dcn && activeSrc === dcn) dcnResetRoute(originalSrc);
     loadedCache.delete(activeSrc);
     if (cacheCover) invalidateCover(activeSrc);
     loadedRef.current = false;
@@ -294,7 +300,7 @@ const OptimizedImage = memo(({
     // Both sources failed
     if (hasRemoteCandidate) setNeedsRecover(true);
     setError(true);
-  }, [normalizedSrc, normalizedFallbackSrc, activeSrc, themedFallbackSrc, hasRemoteCandidate, reportUnavailable, cacheCover]);
+  }, [normalizedSrc, normalizedFallbackSrc, activeSrc, themedFallbackSrc, hasRemoteCandidate, reportUnavailable, cacheCover, dcn, originalSrc]);
 
   const useCoverCache = cacheCover && canCacheCover(activeSrc);
   // Metadata can update recovery URLs while the primary is still loading.

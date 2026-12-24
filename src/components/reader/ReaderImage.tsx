@@ -3,7 +3,7 @@ import { RefreshCw } from 'lucide-react';
 import { getMangaDexImageFallback, getPreferredMangaDexImageUrl, isMangaDexImageUrl, rememberMangaDexImageFailure } from '@/lib/mangaDexImages';
 import { acquireReaderImage, cachedCover, canCacheReaderImage, invalidateCover } from '@/lib/coverCache';
 import { observeReaderPage, observeReaderRecovery } from '@/lib/readerViewport';
-import { dcnFallback } from '@/lib/dcnImages';
+import { dcnFallback, dcnPreferBackup, dcnRecovered, dcnResetRoute } from '@/lib/dcnImages';
 import { recordImageDemand, recordImagePaint, recordNativePage } from '@/lib/imageTiming';
 
 interface ReaderImageProps {
@@ -76,7 +76,7 @@ const ReaderImage = memo(({ src, alt, index, imageFit, pageGap, onVisible, prior
   const dcn = useMemo(() => inView ? dcnFallback(src) : '', [inView, src]);
   const { preferred, fallback, firstProxyFallback } = useMemo(() => {
     if (!inView) return { preferred: src, fallback: null, firstProxyFallback: false };
-    const preferred = getPreferredMangaDexImageUrl(src);
+    const preferred = dcn && (cachedCover(dcn) || dcnPreferBackup(src)) ? dcn : getPreferredMangaDexImageUrl(src);
     const fallback = preferred === src ? dcn || fallbackSrc || getMangaDexImageFallback(src) : src;
     const firstProxyFallback = !cycle && preferred === src && !!fallback && (!!dcn || isMangaDexImageUrl(src)) &&
       canCacheReaderImage(fallback);
@@ -91,19 +91,21 @@ const ReaderImage = memo(({ src, alt, index, imageFit, pageGap, onVisible, prior
   const key = `${activeSrc}:${cycle}:${attempt}`;
   const managed = inView && canCacheReaderImage(activeSrc);
   const completeImage = useCallback((image: HTMLImageElement) => {
+    if (dcn && activeSrc === dcn && preferred === src) dcnRecovered(src);
     if (managed) recordImagePaint(url);
     else recordNativePage(image.currentSrc || image.src, true);
     setNaturalSize({ w:image.naturalWidth, h:image.naturalHeight });setLoaded(true);
     // The decoded element keeps its pixels after the shared blob is released.
     resourceRef.current?.release();resourceRef.current=undefined;
-  }, [managed, url]);
+  }, [managed, url, dcn, activeSrc, preferred, src]);
   const failed = useCallback((reason?: unknown) => {
     failedAt.current = Date.now();
     const cooldown = reason && typeof reason === 'object' && 'retryAfterMs' in reason ? Number(reason.retryAfterMs) : 0;
     retryAfterAt.current = failedAt.current + (Number.isFinite(cooldown) ? Math.max(0, Math.min(60_000, cooldown)) : 0);
+    if (dcn && activeSrc === dcn) dcnResetRoute(src);
     rememberMangaDexImageFailure(activeSrc);
     invalidateCover(url);setLoaded(false);setWaiting(true);
-  }, [url, activeSrc]);
+  }, [url, activeSrc, dcn, src]);
 
   // Own proxies need the verified website token and QQ relay recovery. Native
   // CDN URLs remain ordinary images, preserving their direct download speed.
@@ -179,7 +181,7 @@ const ReaderImage = memo(({ src, alt, index, imageFit, pageGap, onVisible, prior
 
   useEffect(() => {
     if (!waiting || error || !inView) return;
-    const backoff = firstProxyFallback && !attempt && visible ? 0 :
+    const backoff = (firstProxyFallback || dcn) && !attempt && visible ? 0 :
       attempt < RETRY_DELAYS.length ? Math.max(0, RETRY_DELAYS[attempt] - (Date.now() - failedAt.current))
       : Math.max(0, MIN_RECOVERY_MS - (Date.now() - began.current));
     const delay = Math.max(backoff, retryAfterAt.current - Date.now());
@@ -189,7 +191,7 @@ const ReaderImage = memo(({ src, alt, index, imageFit, pageGap, onVisible, prior
       else { setAttempt(value => value + 1);setWaiting(false); }
     }, delay);
     return () => window.clearTimeout(timer);
-  }, [waiting, error, inView, attempt, cycle, visible, firstProxyFallback, nearViewport, recoveryWake]);
+  }, [waiting, error, inView, attempt, cycle, visible, firstProxyFallback, dcn, nearViewport, recoveryWake]);
 
   useEffect(() => {
     const el = imgRef.current;

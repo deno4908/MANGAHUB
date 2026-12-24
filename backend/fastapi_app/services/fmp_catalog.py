@@ -181,6 +181,31 @@ class FmpCatalog:
             self._publish([dict(previous, tags=item["tags"], raw=dict(previous["raw"],
                 category=item["raw"]["category"], tagsResolved=True))])
 
+    def indexed_tags(self):
+        with self.lock:
+            tags = {e[0]: bool(e[5]) for e in self._entries()}
+            tags.update({k: bool(v["tags"]) for k, v in self.recent.items()})
+            return tags
+
+    def backfill(self, rows):
+        # A detail or the live feed may have arrived while we read the index.
+        # Fill gaps only. Never replace fresher chapter data with a snapshot.
+        with self.lock:
+            extra = []
+            for row in rows:
+                item = card(row)
+                if not item:
+                    continue
+                old = self.lookup(item["id"])
+                if not old:
+                    if item["raw"]["latestToken"]:
+                        extra.append(item)
+                elif item["tags"] and not old["tags"]:
+                    extra.append(dict(old, tags=item["tags"], raw=dict(old["raw"],
+                        category=item["raw"]["category"], tagsResolved=True)))
+            self._publish(extra)
+            return len(extra)
+
     def refresh(self, rows, categories=()):
         extra = [c for row in rows if (c := card(row))]
         with self.lock:

@@ -132,14 +132,44 @@ async def search(keyword: str = Query(..., min_length=1, max_length=200), page: 
     return await private_cards(_search_page(rows, total, page))
 
 
+async def _cached_card_detail(book, stats, remaining):
+    # card_updates already fetched the detail to find its tags. Reuse only
+    # fresh, small results. Never fetch a book just to prefill a card.
+    expires, data = dcn_live._cache.get("/truyen/" + book, (0, {}))
+    if (expires - time.monotonic() < 30 or data.get("kind") != "detail"
+            or not 1 <= len(data.get("chapters") or ()) <= 24):
+        return None
+    detail = await dcn_live.detail(book)
+    if detail.get("id") != "dcn-" + book:
+        return None
+    payload = {**detail, **stats, "ttl": int(expires - time.monotonic())}
+    size = len(json.dumps(payload, ensure_ascii=False).encode())
+    return (payload, size) if size <= min(remaining, 10_240) else None
+
+
 @router.post("/metadata")
-async def metadata(books: list[str], stream: bool = False):
+async def metadata(books: list[str], request: Request, stream: bool = False, include_detail: bool = False):
     if len(books) > (12 if stream else 6) or any(not BOOK.fullmatch(book) for book in books):
         raise HTTPException(422)
     books = list(dict.fromkeys(books))
     if stream and dcn_live.enabled():
         async def lines():
+            stats = {}
+            if include_detail and books:
+                try:
+                    stats = await asyncio.wait_for(asyncio.to_thread(
+                        library_comments.card_activity, request.state.api_user["id"], books), .08)
+                except (asyncio.TimeoutError, OSError, sqlite3.Error):
+                    pass
+            remaining = 32_768
             async for row in dcn_live.card_updates(books):
+                book = row.get("id", "").removeprefix("dcn-")
+                if remaining > 0 and book in stats:
+                    cached = await _cached_card_detail(book, stats[book], remaining)
+                    if cached:
+                        payload, size = cached
+                        remaining -= size
+                        row = dict(row, detail=payload)
                 yield json.dumps(row, ensure_ascii=False) + "\n"
 
         return _private_stream(lines())

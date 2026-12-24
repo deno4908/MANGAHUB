@@ -35,19 +35,24 @@ export function mixedBrowseOptions(client: QueryClient, filters: MixedBrowseFilt
   const snapshotKey = JSON.stringify([selectedKey, mature]);
   // Live DCN uses the same first window as Home for unfiltered, unranked
   // releases. Keep the original fetch time and never seed other users/sorts.
-  const reusePreview = owner && mature && onlyLibrary && page === 1
+  const reusePreview = owner && !isFmp(owner) && mature && onlyLibrary && page === 1
     && (filters.sort === 'popular' || filters.sort === 'latest') && !filters.genres.length
     && !filters.search && !filters.status && !filters.year && !filters.minRating;
   const preview = reusePreview
     ? client.getQueryState<Manga[]>(['private-library', owner, 'preview', '']) : undefined;
-  const releases = preview?.data && !preview.isInvalidated && Date.now() - preview.dataUpdatedAt < 60_000
+  // A returning mobile tab can paint its own last verified window during a
+  // refresh. A stale preview must never suppress that refresh or mask a 403.
+  const age = preview ? Date.now() - preview.dataUpdatedAt : Infinity;
+  const releases = preview?.data && !preview.isInvalidated && age < 300_000
     ? preview.data.filter(item => item.source === 'damconuong' && item.libraryGroups?.includes('latest')) : [];
+  const windowData = releases.length >= 24 ? {
+    items: releases.slice(0, 24), currentPage: 1, totalItems: releases.length, totalPages: Math.ceil(releases.length / 24),
+    sourceUnavailable: false, rankingPending: false, publicCount: 0, feedSnapshot: undefined,
+  } : undefined;
   return queryOptions({
     queryKey: [namespace, 'mixed-browse-v1', selectedKey, mature, page],
-    initialData: releases.length >= 24 ? {
-      items: releases.slice(0, 24), currentPage: 1, totalItems: releases.length, totalPages: Math.ceil(releases.length / 24),
-      sourceUnavailable: false, rankingPending: false, publicCount: 0, feedSnapshot: undefined,
-    } : undefined,
+    initialData: age < 60_000 ? windowData : undefined,
+    placeholderData: age >= 60_000 ? windowData : undefined,
     initialDataUpdatedAt: preview?.dataUpdatedAt,
     queryFn: async ({ signal }) => {
       const result = await mangaApi.getMixedBrowse({ page, libraryScope: isFmp(owner) ? (onlyLibrary ? 'fapmanga' : 'fmp-all') : owner ? (onlyLibrary ? 'damconuong' : 'all') : undefined, sort: filters.sort, genreSlugs: filters.genres,

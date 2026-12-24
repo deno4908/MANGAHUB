@@ -1064,6 +1064,7 @@ export type LibraryDetail = Partial<LibraryStats> & {
 };
 export type LibraryMetadata = Omit<LibraryDetail, 'content' | 'chapters'> & {
   id: string; tagsResolved?: boolean; cardTags?: string[];
+  detail?: LibraryDetail & { id: string; ttl: number };
 };
 export type LibraryChoice = { head?: string; book: string; title: string; cover: string };
 export type LibraryPreferences = Record<'follow' | 'bookmark', LibraryChoice[]>;
@@ -1071,7 +1072,9 @@ export const mangaApi = {
   libraryCount: (signal: AbortSignal) =>
     admin<{count: number}>('/api/admin/library/count', { signal, cache: 'no-store' }),
   libraryMetadata: async (books: string[], signal: AbortSignal, onCard?: (row: LibraryMetadata) => void) => {
-    const response = await apiFetchResponse(adminURL('/api/admin/library/metadata?stream=true'), {
+    const connection = (navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
+    const details = onCard && !connection?.saveData && !connection?.effectiveType?.endsWith('2g');
+    const response = await apiFetchResponse(adminURL('/api/admin/library/metadata?stream=true' + (details ? '&include_detail=true' : '')), {
       method: 'POST', body: JSON.stringify(books), signal, cache: 'no-store', suppressForbiddenRedirect: true,
     });
     if (!response.headers.get('content-type')?.includes('application/x-ndjson')) {
