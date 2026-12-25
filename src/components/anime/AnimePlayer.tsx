@@ -1,5 +1,5 @@
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import { ArrowLeft, ChevronLeft, ChevronRight, List, Settings, MessageCircle } from 'lucide-react';
+import { ChevronLeft, ChevronRight, MessageCircle } from 'lucide-react';
 import { useState, useRef, useEffect } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import ChapterList from '@/components/manga/ChapterList';
@@ -11,6 +11,7 @@ import AnimeLoadState from './AnimeLoadState';
 import CommentSection from '@/components/manga/CommentSection';
 import { animeIdentity, animeEpisodeIdentity } from '@/lib/animeIdentity';
 import { mangaApi } from '@/lib/api';
+import AnimeWatchInfo from './AnimeWatchInfo';
 
 export default function AnimePlayer({ detail, episodeSlug }: {detail: AnimeDetailData; episodeSlug: string}) {
   const [open, setOpen] = useState(false);
@@ -57,14 +58,13 @@ export default function AnimePlayer({ detail, episodeSlug }: {detail: AnimeDetai
     if (entry) go(entry, target);
   };
   return <div className="min-h-screen bg-background">
-    <header className="sticky top-0 z-40 border-b border-border bg-card/95 backdrop-blur-md"><div className="container mx-auto px-4 h-14 flex items-center gap-3">
-      <Link to={'/anime/' + anime.id} aria-label="Chi tiết anime" className="p-2 rounded-lg hover:bg-secondary"><ArrowLeft className="w-5 h-5" /></Link>
-      <div className="min-w-0 flex-1"><h1 className="text-sm font-semibold truncate">{anime.title}</h1><p className="text-xs text-muted-foreground">Tập {episode?.name || '—'} · {server?.name}</p></div>
-      <button aria-label="Danh sách tập" aria-expanded={open} onClick={() => setOpen(!open)} className="p-2 hover:bg-secondary rounded-lg"><List className="w-5 h-5" /></button>
-      <button aria-label="Bình luận" onClick={() => document.getElementById('anime-comments')?.scrollIntoView({behavior: 'smooth', block: 'start'})} className="p-2 hover:bg-secondary rounded-lg"><MessageCircle className="w-5 h-5" /></button>
-      <Link to="/settings" aria-label="Cài đặt trình xem" className="p-2 hover:bg-secondary rounded-lg"><Settings className="w-5 h-5" /></Link>
-    </div></header>
-    <main className="container mx-auto px-4 py-6 max-w-6xl space-y-6">
+    <main className="container mx-auto px-4 py-5 sm:py-6 max-w-6xl space-y-5">
+      <nav aria-label="Đường dẫn" className="flex items-center gap-1.5 text-[11px] sm:text-xs text-muted-foreground min-w-0">
+        <Link to="/" className="shrink-0 hover:text-primary">Trang chủ</Link><ChevronRight className="h-3 w-3 shrink-0" />
+        <Link to={'/anime/' + anime.id} className="min-w-0 truncate hover:text-primary">{anime.title}</Link><ChevronRight className="h-3 w-3 shrink-0" />
+        <span aria-current="page" className="shrink-0 text-foreground">Tập {episode ? Number(episode.name) || episode.name : '—'}</span>
+      </nav>
+      <div className="space-y-1"><h1 className="ed-heading text-xl sm:text-2xl leading-snug">{anime.title}</h1><p className="text-xs text-muted-foreground">Đang xem tập {episode ? Number(episode.name) || episode.name : '—'} · {server?.name}</p></div>
       {!episode ? <div className="p-8 text-center rounded-xl bg-card border border-border">Không tìm thấy tập phim. Hãy chọn tập khác trong danh sách.</div>
         : playback.isPending ? <AnimeLoadState /> : playback.isError ? <AnimeLoadState error retry={() => void playback.refetch()} />
           : <AnimeVideo key={anime.id + ':' + server.index + ':' + episode.slug + ':' + playback.dataUpdatedAt}
@@ -80,13 +80,13 @@ export default function AnimePlayer({ detail, episodeSlug }: {detail: AnimeDetai
         <div className="flex flex-wrap gap-2" role="group" aria-label="Danh sách tập phim">{server?.episodes.slice(Math.max(0,index-12),Math.max(24,index+13)).map(e=><button key={e.slug} onClick={()=>go(e)} aria-current={e.slug===episode?.slug?'true':undefined} className={`min-w-11 rounded-lg px-3 py-2 text-xs font-semibold transition-colors ${e.slug===episode?.slug?'bg-primary text-primary-foreground':'bg-secondary hover:bg-primary/15 text-muted-foreground hover:text-primary'}`}>{Number(e.name)||e.name}</button>)}</div>
         {(server?.episodes.length || 0)>24 && <button className="text-xs font-semibold text-primary" onClick={()=>setOpen(!open)}>Xem tất cả {server.episodes.length} tập</button>}
       </div>
-      <div className="flex justify-center flex-wrap gap-3">
+      <div className="flex justify-between items-center flex-wrap gap-2">
         <button disabled={index <= 0} onClick={() => go(server.episodes[index - 1])} className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-secondary text-sm font-semibold disabled:opacity-40"><ChevronLeft className="w-4 h-4" />Tập trước</button>
-        <Link to={'/anime/' + anime.id} className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-secondary text-sm font-semibold"><List className="w-4 h-4" />Chi tiết anime</Link>
+        <button onClick={() => document.getElementById('anime-comments')?.scrollIntoView({behavior:'smooth',block:'start'})} className="inline-flex items-center gap-2 px-3 py-2 rounded-lg text-xs sm:text-sm font-semibold text-muted-foreground hover:text-primary"><MessageCircle className="h-4 w-4" />Bình luận</button>
         <button disabled={index < 0 || index >= (server?.episodes.length || 0) - 1} onClick={next} className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-primary text-primary-foreground text-sm font-semibold disabled:opacity-40">Tập sau<ChevronRight className="w-4 h-4" /></button>
       </div>
       {open && <div className="bg-card rounded-xl comic-border p-6"><ChapterList chapters={chapters} mangaId={anime.id} unitLabel="Tập" defaultSortAsc onNavigateChapter={ch => {const target=server?.episodes.find(e=>e.slug===ch.id);if(target)go(target);}} /></div>}
-      <p className="text-xs text-muted-foreground">Tiến trình xem HLS được lưu trên thiết bị này. Video được tải trực tiếp từ server phát.</p>
+      <AnimeWatchInfo anime={anime} />
       <div id="anime-comments" className="scroll-mt-20"><CommentSection key={episode?.slug} mangaSlug={animeIdentity(anime.id)} chapterId={episode ? animeEpisodeIdentity(episode.name) : undefined} chapterLabel={episode ? 'Tập '+(Number(episode.name)||episode.name) : undefined} /></div>
     </main>
   </div>;

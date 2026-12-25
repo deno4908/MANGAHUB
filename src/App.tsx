@@ -742,7 +742,7 @@ const AppContent = () => {
       </div>
     );
   }
-  const isReader = location.pathname.startsWith('/chapter/') || (isAnimeSite && location.pathname.startsWith('/watch/'));
+  const isReader = location.pathname.startsWith('/chapter/');
   const isAdminReview = location.pathname.startsWith('/admin/review/');
   const isBanned = location.pathname === '/banned';
   const isForbidden = location.pathname === '/forbidden';
