@@ -1,4 +1,5 @@
-import { Link, useLocation, useParams } from 'react-router-dom';
+import { useLocation, useParams } from 'react-router-dom';
+import { Clapperboard } from 'lucide-react';
 import { isAdultAnimeId, useAdultEnabled, useAnimeDetail } from '@/hooks/useAnimeApi';
 import AnimeLoadState from '@/components/anime/AnimeLoadState';
 import AnimeBrowse from '@/components/anime/AnimeBrowse';
@@ -24,9 +25,9 @@ function AnimeEntry({id, episode}: {id: string; episode?: string}) {
   const query = useAnimeDetail(id);
   const adultEnabled = useAdultEnabled();
   // Hidden catalog entries must be indistinguishable from missing films for everyone else, including direct URLs.
-  if (isAdultAnimeId(id) && !adultEnabled) return <div className="container mx-auto px-4 py-20 text-center" role="status">
-    <p className="text-lg font-semibold">Không tìm thấy phim</p>
-    <Link to="/anime" className="text-primary text-sm font-bold mt-2 inline-block hover:underline">Khám phá anime →</Link>
+  if ((isAdultAnimeId(id) && !adultEnabled) || (query.error && 'status' in query.error && query.error.status === 404)) return <div className="container mx-auto px-4 py-20 text-center" role="status">
+    <Clapperboard className="w-10 h-10 text-muted-foreground/40 mx-auto mb-3" />
+    <p className="text-muted-foreground font-medium">Không tìm thấy phim này.</p>
   </div>;
   if (query.isPending) return <AnimeLoadState />;
   if (!query.data) return <AnimeLoadState error retry={() => void query.refetch()} />;

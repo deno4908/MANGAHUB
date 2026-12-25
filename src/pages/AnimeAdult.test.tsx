@@ -42,6 +42,11 @@ beforeEach(() => {
     if (path === '/adult/genres') return {genres:[{name:'Action', slug:'action'}]};
     if (path.startsWith('/browse')) return {items:[film],page:1,totalPages:1};
     if (path.startsWith('/adult/browse')) return {items:[adultCard],page:1,totalPages:1};
+    if (path.startsWith('/catalog')) {
+      const query = new URLSearchParams(path.split('?')[1]);
+      const includeAdult = query.get('include_adult') === 'true';
+      return {items: [...(query.get('source') !== 'adult' ? [film] : []), ...(includeAdult && query.get('source') !== 'anime' ? [{...adultCard, catalogSource:'adult'}] : [])],page:1,totalPages:1,totalCount:2};
+    }
     if (path === '/adult/detail/otonari-2') return adultWatch;
     if (path.startsWith('/detail/')) return detail;
     if (path === '/adult/play/otonari-2') return {mode:'hls',url:'',playlist:'#EXTM3U\nhttps://cdn.example.test/a.m4s',host:'cdn.example.test',episode:'otonari-2',variant:'avc',server:0,externalOnly:false};
@@ -72,7 +77,7 @@ it('hides 18+ from non-admins even when the setting is on, including direct URLs
   expect(adultCalls()).toHaveLength(0);
   cleanup();
   const view = page('/anime/adult--otonari-2');
-  expect(await screen.findByText('Không tìm thấy phim')).toBeInTheDocument();
+  expect(await screen.findByText('Không tìm thấy phim này.')).toBeInTheDocument();
   expect(screen.queryByText('Otonari no Nie')).toBeNull();
   expect(view.container.querySelector('a[href^="/watch/adult--"]')).toBeNull();
   expect(adultCalls()).toHaveLength(0);
@@ -90,7 +95,7 @@ it('treats an admin with the setting off like a regular viewer', async () => {
   expect(screen.queryByRole('button', {name: '18+'})).toBeNull();
   cleanup();
   page('/watch/adult--otonari-2/otonari-2');
-  expect(await screen.findByText('Không tìm thấy phim')).toBeInTheDocument();
+  expect(await screen.findByText('Không tìm thấy phim này.')).toBeInTheDocument();
   expect(adultCalls()).toHaveLength(0);
 });
 
@@ -109,7 +114,7 @@ it('shows 18+ on the home page, catalog tab and direct detail/watch pages for ad
   expect(await screen.findByRole('link', {name: /Otonari no Nie/})).toBeInTheDocument();
   fireEvent.click(await screen.findByRole('button', {name: '18+'}));
   expect(await screen.findByRole('link', {name: /Otonari no Nie/})).toBeInTheDocument();
-  await waitFor(() => expect(vi.mocked(animeRequest).mock.calls.some(([path]) => path.startsWith('/adult/browse'))).toBe(true));
+  await waitFor(() => expect(vi.mocked(animeRequest).mock.calls.some(([path]) => path.startsWith('/catalog') && path.includes('source=adult'))).toBe(true));
   expect(screen.getByRole('link', {name: /Otonari no Nie/})).toHaveAttribute('href', '/anime/adult--otonari-2');
   expect(screen.getByRole('link', {name: /Otonari no Nie/})).not.toHaveTextContent('18+ ·');
   expect(screen.getByRole('link', {name: /Otonari no Nie/})).not.toHaveTextContent('…');
@@ -146,13 +151,13 @@ it('accepts standard sort values on the 18+ catalog without showing an error', a
   setMature(true);
   page('/anime?source=adult&sort=alphabetical');
   expect(await screen.findByRole('link', {name: /Otonari no Nie/})).toBeInTheDocument();
-  expect(vi.mocked(animeRequest).mock.calls.some(([path]) => path.startsWith('/adult/browse') && path.includes('sort=alphabetical'))).toBe(true);
+  expect(vi.mocked(animeRequest).mock.calls.some(([path]) => path.startsWith('/catalog') && path.includes('source=adult') && path.includes('sort=alphabetical'))).toBe(true);
   expect(screen.queryByText(/Chưa tải được anime/)).toBeNull();
   cleanup();
   page('/anime?source=all&sort=popular');
   expect(await screen.findByRole('link', {name: /Anime mẫu/})).toBeInTheDocument();
   expect(await screen.findByRole('link', {name: /Otonari no Nie/})).toBeInTheDocument();
-  expect(vi.mocked(animeRequest).mock.calls.some(([path]) => path.startsWith('/adult/browse') && path.includes('sort=popular'))).toBe(true);
+  expect(vi.mocked(animeRequest).mock.calls.some(([path]) => path.startsWith('/catalog') && path.includes('source=all') && path.includes('sort=popular'))).toBe(true);
 });
 
 it('does not duplicate the existing mature-content switch in anime settings', () => {

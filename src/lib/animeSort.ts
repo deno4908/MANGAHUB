@@ -18,6 +18,23 @@ export function interleaveItems<T>(first: T[], second: T[]): T[] {
 
 const hasLocalVotes = (item: Anime) => (Number(item.ratingCount) || 0) > 0;
 
+export function uniqueAnime(items: Anime[], limit = Infinity): Anime[] {
+  const seen = new Set<string>();
+  const result: Anime[] = [];
+  for (const item of items) {
+    if (!item.id || seen.has(item.id)) continue;
+    seen.add(item.id);
+    result.push(item);
+    if (result.length >= limit) break;
+  }
+  return result;
+}
+
+export function animeHomeSectionLimit(title: string): number {
+  const label = title.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  return /phim\s+le/.test(label) ? 10 : 12;
+}
+
 // Standard browse order: incoming order is the latest/relevance baseline used for ties.
 export function sortAnimeItems(items: Anime[], sort: string): Anime[] {
   if (items.length <= 1 || sort === 'latest' || !['popular', 'rating', 'alphabetical'].includes(sort)) {

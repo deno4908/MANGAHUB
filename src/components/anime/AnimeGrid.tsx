@@ -1,6 +1,5 @@
 import CatalogCard, { CatalogMetrics } from '@/components/manga/CatalogCard';
 import { Link } from 'react-router-dom';
-import { Clapperboard } from 'lucide-react';
 import type { Anime } from '@/lib/anime';
 import { animeCover } from '@/lib/animePresentation';
 import { animeStars } from '@/hooks/useAnimeApi';
@@ -18,6 +17,6 @@ function Card({ anime, eager }: { anime: Anime; eager: boolean }) {
 }
 
 export function AnimeGrid({ items }: { items: Anime[] }) {
-  if (!items.length) return <div className="rounded-xl border border-border bg-card p-12 text-center"><Clapperboard className="mx-auto w-10 h-10 text-muted-foreground mb-4" /><p className="font-semibold">Chưa có anime trong danh sách này</p><p className="mt-2 text-sm text-muted-foreground">Thử đổi bộ lọc hoặc từ khóa tìm kiếm.</p><Link to="/anime" className="inline-flex mt-5 text-sm text-primary font-bold">Khám phá anime</Link></div>;
+  if (!items.length) return <p className="py-16 text-center text-muted-foreground">Không tìm thấy phim phù hợp.</p>;
   return <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3 md:gap-4">{items.map((a,i) => <Card key={a.id} anime={a} eager={i<4} />)}</div>;
 }

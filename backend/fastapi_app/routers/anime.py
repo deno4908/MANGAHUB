@@ -12,6 +12,8 @@ from redis.exceptions import RedisError
 
 from redis_runtime import security_client
 from fastapi_app.services.request_coalescing import coalesce_reads
+from fastapi_app.dependencies import get_supabase_public
+from fastapi_app.services import anime_catalog
 
 SOURCE = 'http://127.0.0.1:3330/api/'
 ADULT_SOURCE = os.environ.get('ADULT_ANIME_SOURCE', 'http://127.0.0.1:3320/api/')
@@ -114,7 +116,7 @@ def _normalise_title(value):
     return ''.join(char for char in text if unicodedata.category(char) != 'Mn').strip()
 
 def _adult_episode_row(row):
-    fields = ('slug', 'title', 'episode', 'episodeNumber', 'poster', 'backdrop', 'year', 'views', 'likes')
+    fields = ('slug', 'title', 'episode', 'episodeNumber', 'poster', 'backdrop', 'year', 'views', 'likes', 'genres')
     return {field: row[field] for field in fields if row.get(field) is not None}
 
 async def adult_series(data):
@@ -123,8 +125,9 @@ async def adult_series(data):
     title = str(episode.get('title') or '')[:120]
     if title:
         try:
-            listing = await read_adult('browse', str(httpx.QueryParams(dict(page=1, q=title))))
-            target = _normalise_title(title)
+            indexed = await asyncio.to_thread(anime_catalog.series_rows, episode.get('title') or '')
+            listing = {'items': indexed} if indexed else await read_adult('browse', str(httpx.QueryParams(dict(page=1, q=title))))
+            target = _normalise_title(episode.get('title') or '')
             for row in listing.get('items') or []:
                 if isinstance(row, dict) and row.get('slug') and _normalise_title(row.get('title')) == target:
                     series.append(_adult_episode_row(row))
@@ -133,10 +136,14 @@ async def adult_series(data):
     if not any(row.get('slug') == episode.get('slug') for row in series):
         series.append(_adult_episode_row(episode))
     def order(row):
-        number = row.get('episodeNumber')
-        return (number is None, number if isinstance(number, (int, float)) else 0, str(row.get('slug') or ''))
+        number = row.get('episodeNumber') or row.get('episode')
+        try:
+            number = float(number)
+        except (ValueError, TypeError):
+            number = 0
+        return (number, str(row.get('slug') or ''))
     series.sort(key=order)
-    return series[:200]
+    return series
 
 async def adult_playlist(slug: str, variant: str):
     response = None
@@ -198,7 +205,7 @@ async def enrich_cards(data):
 
 @router.get('/home')
 async def home():
-    return private(await enrich_cards(await read('home')))
+    return private(await enrich_cards(anime_catalog.bounded_home(await read('home'))))
 
 @router.get('/genres')
 async def genres():
@@ -217,6 +224,29 @@ async def browse(page: int = Query(1, ge=1, le=10000), q: str = Query('', max_le
     upstream_sort = sort if sort in {'popular', 'latest'} else ''
     params = httpx.QueryParams(dict(page=page, q=q, category=category, genre=genre, country=country, year=year, sort=upstream_sort))
     return private(await enrich_cards(await read('browse', str(params))))
+
+
+@router.get('/catalog')
+async def catalog(request: Request, page: int = Query(1, ge=1, le=10000),
+                  source: str = Query('all', pattern=r'^(all|anime|adult)$'),
+                  include_adult: bool = False, sort: str = Query('latest', pattern=r'^(latest|popular|rating|alphabetical)$'),
+                  q: str = Query('', max_length=120), genre: str = Query('', max_length=500),
+                  year: str = Query('', pattern=r'^(19\d{2}|20\d{2})?$'),
+                  status: str = Query('', pattern=r'^(ongoing|completed)?$'),
+                  min_rating: float = Query(0, ge=0, le=5), db=Depends(get_supabase_public)):
+    if source == 'adult' or include_adult:
+        adult_admin(request)
+    if source == 'adult' and not include_adult:
+        raise HTTPException(404, 'Không tìm thấy nội dung.')
+    providers = []
+    if source != 'adult':
+        providers.append(anime_catalog.indexed_year(year, read) if year else anime_catalog.indexed('anime', read))
+    if include_adult and source != 'anime':
+        providers.append(anime_catalog.indexed('adult', read_adult))
+    groups = await asyncio.gather(*providers)
+    counters = await anime_catalog.metrics(db) if sort in {'rating', 'popular'} or min_rating else None
+    return private(await asyncio.to_thread(anime_catalog.page, [row for rows in groups for row in rows], number=page,
+        sort=sort, keyword=q, genres=genre, year=year, status=status, min_rating=min_rating, counters=counters))
 
 @router.get('/detail/{slug}')
 async def detail(slug: str):

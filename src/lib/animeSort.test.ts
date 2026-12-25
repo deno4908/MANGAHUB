@@ -46,4 +46,14 @@ describe('adult browse ordering', () => {
     ]);
     expect(groups.map(g => [g.slug, g.episodeCount])).toEqual([['series-2', 2], ['other-1', 1]]);
   });
+
+  it('retains genres supplied by older episodes when the newest card omits them', () => {
+    const groups = groupAdultCards([
+      {slug:'series-1', title:'Sample series', episodeNumber:1, genres:[{name:'Action',slug:'action'}]},
+      {slug:'series-2', title:'Sample series', episodeNumber:2, genres:[]},
+    ]);
+    expect(groups).toHaveLength(1);
+    expect(groups[0].slug).toBe('series-2');
+    expect(groups[0].genres).toEqual([{name:'Action',slug:'action'}]);
+  });
 });

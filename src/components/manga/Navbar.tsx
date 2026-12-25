@@ -18,7 +18,7 @@ import { getMangaDetailPath } from '@/lib/mangaLinks';
 import BrandLogo from '@/components/manga/BrandLogo';
 import { isAnimeSite } from '@/lib/siteMode';
 import { type Anime } from '@/lib/anime';
-import { useAnimeBrowse, useAdultBrowse, useAdultEnabled } from '@/hooks/useAnimeApi';
+import { useAnimeCatalog, useAdultEnabled } from '@/hooks/useAnimeApi';
 import type { Manga } from '@/types/manga';
 
 function compactAuthorText(author: string): string {
@@ -64,18 +64,16 @@ const Navbar = ({ maintenanceMode = false, anime = isAnimeSite }: NavbarProps) =
   useEffect(() => {if(!anime)return;const timer=setTimeout(()=>setAnimeKeyword(animeQuery),250);return()=>clearTimeout(timer);},[anime,animeQuery]);
   const adultEnabled = useAdultEnabled();
   const animeSuggestionsEnabled = anime && !maintenanceMode && !dismissedSearch && animeKeyword.length >= 2;
-  const animeSearch = useAnimeBrowse('q=' + encodeURIComponent(animeKeyword), animeSuggestionsEnabled);
-  const adultSearch = useAdultBrowse('q=' + encodeURIComponent(animeKeyword), animeSuggestionsEnabled && adultEnabled);
-  const adultHints = adultEnabled ? (adultSearch.data?.items || []) : [];
+  const animeSearch = useAnimeCatalog('q=' + encodeURIComponent(animeKeyword), 'all', adultEnabled, animeSuggestionsEnabled);
   const suggestions: (Manga | Anime)[] = anime
-    ? !dismissedSearch && animeQuery.length >= 2 && animeKeyword === animeQuery ? [...adultHints.slice(0,3), ...(animeSearch.data?.items || [])].slice(0,6) : []
+    ? !dismissedSearch && animeQuery.length >= 2 && animeKeyword === animeQuery ? (animeSearch.data?.items || []).slice(0,6) : []
     : search.items.filter(m => m.source === 'fapmanga' ? !!fmp : m.source !== 'damconuong' || libraryOwner);
   const showSuggestions = anime ? !dismissedSearch && animeQuery.length >= 2
     : suggestions.length > 0 || search.loading || search.settled;
   const suggestionPath = (item: Manga | Anime) => 'originalTitle' in item ? '/anime/' + item.id
     : privateSource(item.source) ? libraryPath(item.id) : getMangaDetailPath(item.id);
-  const suggestionsLoading = anime ? animeKeyword !== animeQuery || animeSearch.isFetching || (adultEnabled && adultSearch.isFetching) : search.loading;
-  const animeSuggestionsFailed = animeSearch.isError && (!adultEnabled || adultSearch.isError);
+  const suggestionsLoading = anime ? animeKeyword !== animeQuery || animeSearch.isFetching : search.loading;
+  const animeSuggestionsFailed = animeSearch.isError;
   const searchMessage = anime ? suggestionsLoading ? 'Đang tìm anime…' : animeSuggestionsFailed ? 'Chưa tải được gợi ý. Vui lòng thử lại.' : 'Không tìm thấy anime phù hợp.' : search.loading ? 'Đang tìm truyện…'
     : search.failed ? 'Chưa tải được gợi ý. Vui lòng thử lại.' : 'Không tìm thấy truyện phù hợp.';
   const clearSuggestions = () => setDismissedSearch(true);

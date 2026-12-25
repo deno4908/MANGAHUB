@@ -27,6 +27,7 @@ beforeEach(() => {
     if(path === '/home')return {hero:[film],sections:[{title:'Mới cập nhật',cards:[film]}]};
     if(path === '/genres')return {genres:film.genres};
     if(path.startsWith('/browse'))return {items:path.includes('q=missing')?[]:[film],page:1,totalPages:2,itemCount:1};
+    if(path.startsWith('/catalog'))return {items:path.includes('q=missing')?[]:[film],page:Number(new URLSearchParams(path.split('?')[1]).get('page')) || 1,totalPages:2,totalCount:25};
     if(path.startsWith('/detail/'))return detail;
     if(path.startsWith('/play/'))return {mode:'hls',url:'https://media.example.test/stream.m3u8',episode:'tap-1',server:0,externalOnly:false};
     throw new Error('Unexpected request');
@@ -190,4 +191,34 @@ it('renders a catalog retry action after a source failure', async () => {
   vi.mocked(animeRequest).mockRejectedValue(new Error('Source unavailable'));
   page('/anime');
   expect(await screen.findByRole('button',{name:/Thử lại/},{timeout:4000})).toBeInTheDocument();
+});
+
+it('limits the new movie section to ten distinct cards and only requests stats for displayed films', async () => {
+  const request = vi.mocked(animeRequest).getMockImplementation()!;
+  const cards = Array.from({length: 24}, (_, i) => ({...film, slug:'movie-'+i, title:'Movie '+i}));
+  vi.mocked(animeRequest).mockImplementation((path, options) => path === '/home'
+    ? Promise.resolve({hero:[film],sections:[{title:'Mới cập nhật',cards:[film]}, {title:'Phim Lẻ Mới',cards:[...cards, cards[0]]}]})
+    : request(path, options));
+  page('/');
+  const section = (await screen.findByRole('heading', {name:'Phim Lẻ Mới'})).closest('section')!;
+  expect(section.querySelectorAll('a[href^="/anime/movie-"]')).toHaveLength(10);
+  await waitFor(() => expect(ratingApi.getBatchRatings).toHaveBeenCalled());
+  expect(vi.mocked(ratingApi.getBatchRatings).mock.calls.every(([ids]) => ids.length <= 11)).toBe(true);
+});
+
+it('uses a single globally paginated catalog request rather than merging source pages', async () => {
+  page('/anime?sort=alphabetical&page=2');
+  await screen.findByRole('link', {name:/Anime mẫu/});
+  const calls = vi.mocked(animeRequest).mock.calls.map(([path]) => path);
+  expect(calls.filter(path => path.startsWith('/catalog'))).toHaveLength(1);
+  expect(calls.some(path => path.startsWith('/browse') || path.startsWith('/adult/browse'))).toBe(false);
+  expect(calls.find(path => path.startsWith('/catalog'))).toContain('page=2');
+  expect(screen.queryByText(/lọc trong trang hiện tại/i)).toBeNull();
+});
+
+it('renders a genuine missing film like the manga detail empty state without retrying a 404 as an outage', async () => {
+  vi.mocked(animeRequest).mockRejectedValue(Object.assign(new Error('Missing'), {status:404}));
+  page('/anime/missing');
+  expect(await screen.findByText('Không tìm thấy phim này.', {}, {timeout:4000})).toBeInTheDocument();
+  expect(screen.queryByRole('button', {name:'Thử lại'})).toBeNull();
 });

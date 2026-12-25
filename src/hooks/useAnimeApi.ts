@@ -12,6 +12,27 @@ export type SourceCard = {slug: string; title?: string; altTitle?: string; origi
 export type SourceHome = {hero: SourceCard[]; sections: {title: string; cards: SourceCard[]}[]; source?: string; offline?: boolean};
 export type SourceBrowse = {items: SourceCard[]; page: number; totalPages: number; itemCount: number; source?: string; offline?: boolean};
 export type SourceDetail = SourceCard & {servers: AnimeServer[]; related: SourceCard[]; defaultServerIndex: number};
+type CatalogCard = SourceCard & {catalogSource?: 'anime' | 'adult'; localRating?: number; ratingCount?: number; localViews?: number};
+
+export function useAnimeCatalog(params: string, source: 'all' | 'anime' | 'adult', includeAdult: boolean, enabled = true) {
+  const owner = useUserStore(s => s.user?.id || '');
+  const allowed = useAdultEnabled() && includeAdult;
+  const query = new URLSearchParams(params);
+  query.set('source', source);
+  query.set('include_adult', allowed ? 'true' : 'false');
+  const key = query.toString();
+  return useQuery({queryKey: ['anime', owner, 'catalog', key], enabled: !!owner && enabled && (source !== 'adult' || allowed),
+    staleTime: 60_000,
+    retry: (count, error) => error.message.includes('Đang chuẩn bị danh mục phim') ? count < 8 : count < 1,
+    retryDelay: (count, error) => error.message.includes('Đang chuẩn bị danh mục phim') ? 5000 : Math.min(1000 * 2 ** count, 30000),
+    queryFn: async ({signal}) => {
+      const data = await animeRequest<{items: CatalogCard[]; page: number; totalPages: number; totalCount: number}>('/catalog?' + key, {signal});
+      return {...data, items: data.items.filter(row => row.catalogSource !== 'adult' || allowed).map(row => ({
+        ...(row.catalogSource === 'adult' ? adaptAdult(row) : adaptAnime(row)),
+        localRating: row.localRating, ratingCount: row.ratingCount, views: row.localViews,
+      }))};
+    }});
+}
 
 export function adaptAnime(row: SourceCard): Anime {
   const label = row.episodeLabel || row.status || '';
@@ -55,7 +76,9 @@ export function groupAdultCards(rows: AdultCard[]): AdultCard[] {
     group.slugs.add(row.slug);
     group.episodeCount += 1;
     const previousEp = Number(group.row.episodeNumber ?? group.row.episode ?? 0) || 0;
-    if (ep >= previousEp) group.row = {...row, poster: row.poster || group.row.poster, backdrop: row.backdrop || group.row.backdrop};
+    const genres = [...new Map([...(group.row.genres || []), ...(row.genres || [])].map(genre => [genre.slug, genre])).values()];
+    if (ep >= previousEp) group.row = {...group.row, ...row, poster: row.poster || group.row.poster, backdrop: row.backdrop || group.row.backdrop};
+    group.row.genres = genres;
   }
   return [...groups.values()].map(({row, episodeCount}) => ({...row, episodeCount}));
 }
@@ -133,7 +156,7 @@ export function useAnimeStats(items: Anime[]) {
     }});
 }
 export const withAnimeStats = (items: Anime[], stats?: AnimeStats) => items.map(a=>({...a,
-  localRating:stats?.[a.id]?.average,ratingCount:stats?.[a.id]?.count,views:stats?.[a.id]?.views}));
+  localRating:stats?.[a.id]?.average ?? a.localRating,ratingCount:stats?.[a.id]?.count ?? a.ratingCount,views:stats?.[a.id]?.views ?? a.views}));
 export const animeStars = (a: Anime) => a.ratingCount ? (a.localRating || 0) : 0;
 
 export function useAnimeHome(enabled = true) {

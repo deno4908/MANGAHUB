@@ -31,9 +31,11 @@ it('uses the manga navbar structure, account dropdown and mobile menu for anime'
   expect(screen.getAllByRole('link', {name: 'Khám phá'})).toHaveLength(2);
 });
 it('keeps the existing manga destinations when the same navbar renders in manga mode', () => {
+  const requests = vi.spyOn(api, 'animeRequest');
   open(false);
   expect(screen.getByRole('link', {name: 'Khám phá'})).toHaveAttribute('href','/manga');
   expect(screen.getByPlaceholderText('Tìm truyện, tác giả...')).toBeInTheDocument();
+  expect(requests).not.toHaveBeenCalled();
 });
 it('searches anime through its API without sending requests to the manga providers', async () => {
   vi.spyOn(api, 'animeRequest').mockImplementation(async path => path === '/random' ? {slug:'sample'}
@@ -45,6 +47,8 @@ it('searches anime through its API without sending requests to the manga provide
   open();
   fireEvent.change(screen.getByPlaceholderText('Tìm anime...'), {target: {value: 'Thành Phố'}});
   expect(await screen.findByRole('link', {name: /Thành Phố Trên Mây/})).toHaveAttribute('href','/anime/thanh-pho-tren-may');
+  expect(vi.mocked(api.animeRequest).mock.calls.filter(([path]) => path.startsWith('/catalog'))).toHaveLength(1);
+  expect(vi.mocked(api.animeRequest).mock.calls.some(([path]) => path.startsWith('/adult/browse') || path.startsWith('/browse'))).toBe(false);
   fireEvent.click(screen.getByRole('button', {name: 'Ngẫu nhiên'}));
   await waitFor(() => expect(random).not.toHaveBeenCalled());
   expect(read).not.toHaveBeenCalled();
