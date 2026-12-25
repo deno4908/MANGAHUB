@@ -23,7 +23,6 @@ import { mixedBrowseOptions, mixedFilters } from './lib/mixedBrowse';
 import RouteErrorBoundary from './components/RouteErrorBoundary';
 import RouteScroll from './components/RouteScroll';
 import { isAnimeSite } from './lib/siteMode';
-import AnimeNavbar from './components/anime/AnimeNavbar';
 
 // ─── Lazy-loaded pages (code-split per route) ───
 const AnimePage = lazyPage(() => import('./pages/AnimePage'));
@@ -757,7 +756,7 @@ const AppContent = () => {
       {!isAnimeSite && <ReadingHistorySync />}
       <RouteScroll />
       <AuthLoader maintenanceLocked={Boolean(maintenance?.enabled && !isAdmin)} />
-      {!hideChrome && (isAnimeSite ? <AnimeNavbar /> : <Navbar maintenanceMode={maintenanceChrome} />)}
+      {!hideChrome && (<Navbar maintenanceMode={maintenanceChrome} />)}
       <main className="flex-1">
         <RouteErrorBoundary resetKey={location.pathname}>
           <Suspense fallback={<RouteLoading />}>

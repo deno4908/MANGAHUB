@@ -289,20 +289,24 @@ function useAlerts(owner: string, deferInitialCheck: boolean) {
   return { edit, extra: enabled ? updates.data || [] : [] };
 }
 
-export function useLibraryNotifications(deferInitialCheck = false) {
+export function useLibraryNotifications(deferInitialCheck = false, enabled = true) {
   const store = useUserStore();
-  const dcn = useAlerts(useLibraryOwner(), deferInitialCheck);
-  const fmp = useAlerts(useFmpOwner(), deferInitialCheck);
+  const dcnOwner = useLibraryOwner();
+  const fmpOwner = useFmpOwner();
+  const dcn = useAlerts(enabled ? dcnOwner : '', deferInitialCheck);
+  const fmp = useAlerts(enabled ? fmpOwner : '', deferInitialCheck);
   const extra = [...dcn.extra, ...fmp.extra];
   return {
-    notifications: extra.length ? [...extra, ...store.notifications].sort(
+    notifications: !enabled ? [] : extra.length ? [...extra, ...store.notifications].sort(
       (a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)) : store.notifications,
     markNotificationRead: (id: string) => {
+      if (!enabled) return;
       if (isFmp(id)) fmp.edit.mutate({ id, op: 'read' });
       else if (id.startsWith('dcn:')) dcn.edit.mutate({ id, op: 'read' });
       else store.markNotificationRead(id);
     },
     markAllNotificationsRead: () => {
+      if (!enabled) return;
       for (const { extra, edit } of [dcn, fmp]) if (extra.some(n => !n.read)) edit.mutate({ id: '*', op: 'read' });
       store.markAllNotificationsRead();
     },

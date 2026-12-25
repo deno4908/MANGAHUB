@@ -16,6 +16,9 @@ import SuggestionChapter from '@/components/manga/SuggestionChapter';
 import { notificationReaderState } from '@/lib/readerMetadata';
 import { getMangaDetailPath } from '@/lib/mangaLinks';
 import BrandLogo from '@/components/manga/BrandLogo';
+import { isAnimeSite } from '@/lib/siteMode';
+import { animePreviews, type Anime } from '@/lib/anime';
+import type { Manga } from '@/types/manga';
 
 function compactAuthorText(author: string): string {
   const parts = String(author || '')
@@ -28,9 +31,10 @@ function compactAuthorText(author: string): string {
 
 type NavbarProps = {
   maintenanceMode?: boolean;
+  anime?: boolean;
 };
 
-const Navbar = ({ maintenanceMode = false }: NavbarProps) => {
+const Navbar = ({ maintenanceMode = false, anime = isAnimeSite }: NavbarProps) => {
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [showSearch, setShowSearch] = useState(false);
@@ -46,17 +50,24 @@ const Navbar = ({ maintenanceMode = false }: NavbarProps) => {
   const navigate = useNavigate();
   const { isLoggedIn, user, logout } = useUserStore();
   const { notifications, markNotificationRead, markAllNotificationsRead } = useLibraryNotifications(
-    !showNotifications && (location.pathname === '/' || location.pathname === '/manga')
+    !showNotifications && (location.pathname === '/' || location.pathname === '/manga'), !anime
   );
   const showMature = useSettingsStore(s => s.settings.privacy.showMatureContent);
   const libraryOwner = useLibraryOwner();
   const fmp = useFmpOwner();
   const searchClient = useQueryClient();
-  const search = useMangaSuggestions(searchQuery, { enabled: !maintenanceMode && !dismissedSearch,
+  const search = useMangaSuggestions(searchQuery, { enabled: !anime && !maintenanceMode && !dismissedSearch,
     showMature, fmp: !!fmp, library: Boolean(libraryOwner), client: searchClient, viewerKey: isLoggedIn ? user?.id || 'restoring' : 'guest' });
-  const suggestions = search.items.filter(m => m.source === 'fapmanga' ? !!fmp : m.source !== 'damconuong' || libraryOwner);
-  const showSuggestions = suggestions.length > 0 || search.loading || search.settled;
-  const searchMessage = search.loading ? 'Đang tìm truyện…'
+  const animeQuery = searchQuery.trim().toLocaleLowerCase('vi');
+  const suggestions: (Manga | Anime)[] = anime
+    ? !dismissedSearch && animeQuery.length >= 2 ? animePreviews.filter(a =>
+      (a.title + ' ' + a.originalTitle).toLocaleLowerCase('vi').includes(animeQuery)).slice(0, 6) : []
+    : search.items.filter(m => m.source === 'fapmanga' ? !!fmp : m.source !== 'damconuong' || libraryOwner);
+  const showSuggestions = anime ? !dismissedSearch && animeQuery.length >= 2
+    : suggestions.length > 0 || search.loading || search.settled;
+  const suggestionPath = (item: Manga | Anime) => 'originalTitle' in item ? '/anime/' + item.id
+    : privateSource(item.source) ? libraryPath(item.id) : getMangaDetailPath(item.id);
+  const searchMessage = anime ? 'Không tìm thấy anime phù hợp.' : search.loading ? 'Đang tìm truyện…'
     : search.failed ? 'Chưa tải được gợi ý. Vui lòng thử lại.' : 'Không tìm thấy truyện phù hợp.';
   const clearSuggestions = () => setDismissedSearch(true);
   const changeSearch = (value: string) => { setDismissedSearch(false); setSearchQuery(value); };
@@ -82,9 +93,11 @@ const Navbar = ({ maintenanceMode = false }: NavbarProps) => {
   }, []);
 
   useEffect(() => { setIsMenuOpen(false); setShowProfileMenu(false); setShowNotifications(false); }, [location.pathname]);
+  useEffect(() => { if (anime) document.title = 'AnimeHub — MangaHub'; }, [anime]);
 
   const handleRandom = async () => {
     if (maintenanceMode) return;
+    if (anime) { navigate('/anime/' + animePreviews[Math.floor(Math.random() * animePreviews.length)].id); return; }
     if (loadingRandom) return;
     setLoadingRandom(true);
     try {
@@ -102,7 +115,7 @@ const Navbar = ({ maintenanceMode = false }: NavbarProps) => {
 
   const navLinks = [
     { to: '/', label: 'Trang chủ', icon: Home },
-    { to: '/manga', label: 'Khám phá', icon: Compass },
+    { to: anime ? '/anime' : '/manga', label: 'Khám phá', icon: Compass },
     { to: '/rankings', label: 'Bảng xếp hạng', icon: Trophy },
   ];
 
@@ -110,7 +123,7 @@ const Navbar = ({ maintenanceMode = false }: NavbarProps) => {
     { to: '/profile', label: 'Trang cá nhân', icon: User },
     { to: '/bookmarks', label: 'Đã lưu', icon: Bookmark },
     { to: '/following', label: 'Đang theo dõi', icon: Heart },
-    { to: '/history', label: 'Lịch sử', icon: History },
+    { to: '/history', label: anime ? 'Lịch sử xem' : 'Lịch sử', icon: History },
     { to: '/settings', label: 'Cài đặt', icon: Settings },
     { to: '/support', label: 'Hỗ trợ', icon: LifeBuoy },
   ];
@@ -120,7 +133,7 @@ const Navbar = ({ maintenanceMode = false }: NavbarProps) => {
   const canManage = ['moderator', 'admin'].includes(currentRole);
   const privilegedProfileLinks = [
     ...(canManage ? [{ to: '/admin', label: 'Quản trị', icon: ShieldCheck }] : []),
-    ...(canUpload ? [{ to: '/upload', label: 'Đăng truyện', icon: Upload }] : []),
+    ...(canUpload && !anime ? [{ to: '/upload', label: 'Đăng truyện', icon: Upload }] : []),
   ];
 
   const isActive = (path: string) => location.pathname === path;
@@ -188,7 +201,7 @@ const Navbar = ({ maintenanceMode = false }: NavbarProps) => {
               <div className="relative">
                 <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
                 <input type="text" value={searchQuery} onChange={e => changeSearch(e.target.value)} onFocus={() => setDismissedSearch(false)}
-                  placeholder="Tìm truyện, tác giả..."
+                  placeholder={anime ? 'Tìm anime...' : 'Tìm truyện, tác giả...'}
                   className="w-full pl-9 pr-4 py-1.5 rounded-lg bg-muted border border-border text-sm placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary/40 transition-all" />
               </div>
             </form>
@@ -197,12 +210,12 @@ const Navbar = ({ maintenanceMode = false }: NavbarProps) => {
                 <motion.div initial={{ opacity: 0, y: -4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -4 }}
                   className="absolute top-full left-0 right-0 mt-1.5 bg-card rounded-lg border border-border p-1 shadow-elevated z-50">
                   {suggestions.map(m => (
-                    <Link key={m.id} to={privateSource(m.source) ? libraryPath(m.id) : getMangaDetailPath(m.id)} onClick={() => { setSearchQuery(''); clearSuggestions(); }}
+                    <Link key={m.id} to={suggestionPath(m)} onClick={() => { setSearchQuery(''); clearSuggestions(); }}
                       className="flex items-center gap-3 px-3 py-2 rounded-md hover:bg-muted transition-colors">
-                      <SuggestionCover manga={m} />
+                      {'originalTitle' in m ? <div className={`w-10 h-14 shrink-0 rounded bg-gradient-to-br ${m.color} flex items-center justify-center`}><Trophy className="w-4 h-4 text-white/50" /></div> : <SuggestionCover manga={m} />}
                       <div className="min-w-0">
                         <p className="text-sm font-semibold line-clamp-1">{m.title}</p>
-                        <p className="text-[10px] text-muted-foreground line-clamp-1">{privateSource(m.source) ? m.chapters[0]?.title : <>{compactAuthorText(m.author)} · <SuggestionChapter manga={m} /></>}</p>
+                        <p className="text-[10px] text-muted-foreground line-clamp-1">{'originalTitle' in m ? m.originalTitle + ' · ' + m.episodes + ' tập' : privateSource(m.source) ? m.chapters[0]?.title : <>{compactAuthorText(m.author)} · <SuggestionChapter manga={m} /></>}</p>
                       </div>
                     </Link>
                   ))}
@@ -276,7 +289,7 @@ const Navbar = ({ maintenanceMode = false }: NavbarProps) => {
                 </div>
                 {/* Profile dropdown */}
                 <div ref={profileRef} className="relative">
-                  <button onClick={() => setShowProfileMenu(!showProfileMenu)} className="p-2 hover:bg-muted rounded-lg transition-colors">
+                  <button aria-label="Tài khoản" aria-expanded={showProfileMenu} onClick={() => setShowProfileMenu(!showProfileMenu)} className="p-2 hover:bg-muted rounded-lg transition-colors">
                     <User className="w-4 h-4 text-muted-foreground" />
                   </button>
                   <AnimatePresence>
@@ -318,7 +331,7 @@ const Navbar = ({ maintenanceMode = false }: NavbarProps) => {
                 Đăng nhập
               </Link>
             )}
-            <button className="lg:hidden p-2 hover:bg-muted rounded-lg transition-colors" onClick={() => setIsMenuOpen(!isMenuOpen)}>
+            <button aria-label="Mở menu" aria-expanded={isMenuOpen} className="lg:hidden p-2 hover:bg-muted rounded-lg transition-colors" onClick={() => setIsMenuOpen(!isMenuOpen)}>
               {isMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
             </button>
           </div>
@@ -331,18 +344,18 @@ const Navbar = ({ maintenanceMode = false }: NavbarProps) => {
           <motion.div ref={mobileSearchRef} initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }} exit={{ opacity: 0, height: 0 }}
             className="sm:hidden border-t border-border bg-card">
             <form onSubmit={handleSearch} className="p-3">
-              <input type="text" value={searchQuery} onChange={e => changeSearch(e.target.value)} onFocus={() => setDismissedSearch(false)} placeholder="Tìm truyện..."
+              <input type="text" value={searchQuery} onChange={e => changeSearch(e.target.value)} onFocus={() => setDismissedSearch(false)} placeholder={anime ? 'Tìm anime...' : 'Tìm truyện...'}
                 className="w-full px-4 py-2 rounded-lg bg-muted border border-border text-sm placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary/20" autoFocus />
             </form>
             {showSuggestions && (
               <div className="border-t border-border max-h-72 overflow-y-auto">
                 {suggestions.map(m => (
-                  <Link key={m.id} to={privateSource(m.source) ? libraryPath(m.id) : getMangaDetailPath(m.id)} onClick={() => { setSearchQuery(''); clearSuggestions(); setShowSearch(false); }}
+                  <Link key={m.id} to={suggestionPath(m)} onClick={() => { setSearchQuery(''); clearSuggestions(); setShowSearch(false); }}
                     className="flex items-center gap-3 px-4 py-2.5 hover:bg-muted transition-colors">
-                    <SuggestionCover manga={m} />
+                    {'originalTitle' in m ? <div className={`w-10 h-14 shrink-0 rounded bg-gradient-to-br ${m.color} flex items-center justify-center`}><Trophy className="w-4 h-4 text-white/50" /></div> : <SuggestionCover manga={m} />}
                     <div className="min-w-0">
                       <p className="text-sm font-semibold line-clamp-1">{m.title}</p>
-                      <p className="text-[10px] text-muted-foreground line-clamp-1">{privateSource(m.source) ? m.chapters[0]?.title : <>{compactAuthorText(m.author)} · <SuggestionChapter manga={m} /></>}</p>
+                      <p className="text-[10px] text-muted-foreground line-clamp-1">{'originalTitle' in m ? m.originalTitle + ' · ' + m.episodes + ' tập' : privateSource(m.source) ? m.chapters[0]?.title : <>{compactAuthorText(m.author)} · <SuggestionChapter manga={m} /></>}</p>
                     </div>
                   </Link>
                 ))}
