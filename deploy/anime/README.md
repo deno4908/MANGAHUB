@@ -1,0 +1,25 @@
+# Anime frontend
+
+`anime.mangahub.art` serves the anime interface. `standby.mangahub.art` continues serving manga. Both use the current MangaHub backend and access checks.
+
+The current release is a UI preview. Anime titles, episode counts and posters are fictional interface samples. Video sources, actual watch history and episode notifications await the anime API. Preview bookmarks and follows are stored per account on the current device. Player preferences are stored on the current device.
+
+## Local development
+
+Run `npm install` and `npm run dev`. Open the printed development URL with `?site=anime` to select the anime interface. Production selects the interface by the exact hostname `anime.mangahub.art`. The normal authentication and site-access checks still apply.
+
+## DNS and authentication
+
+Create a proxied CNAME record `anime` targeting `standby.mangahub.art`. Keep the anime hostname outside the adaptive standby Worker routes so it serves its own interface and uses no router Worker requests. Add `https://anime.mangahub.art/auth/callback` to Supabase Authentication Redirect URLs while preserving the existing Site URL and redirect URLs. If reCAPTCHA domain restrictions are enabled, add `anime.mangahub.art` to the existing site's allowed domains.
+
+## VPS deployment
+
+Build using the existing public frontend environment with `npm run build`. Copy `dist` to `/opt/mangahub/anime/dist`. Keep prior hashed assets during rollout so open browser tabs can finish loading their chunks. This directory is separate from the manga frontend.
+
+Enable the HTTP server block from `nginx.conf` first. It serves ACME HTTP challenges from `/var/www/letsencrypt`. After DNS resolves to the VPS, issue the certificate with `sudo certbot certonly --webroot -w /var/www/letsencrypt -d anime.mangahub.art --non-interactive --agree-tos --register-unsafely-without-email`. Then enable the HTTPS block. Run `sudo nginx -t` before `sudo systemctl reload nginx`. Preserve the current origin ingress rules. TLS must be valid for the anime hostname before enabling the HTTPS block.
+
+The reverse proxy forwards same-origin `/api/` and `/auth/` to port 8000. It maps the browser origin to the existing backend frontend origin and rewrites OAuth return URLs to the anime callback. Authentication, CSRF validation, banned-account checks and the whitelist remain enforced by the backend. Never cache authentication or access-check responses.
+
+## Connecting an API later
+
+Replace the preview adapter in `src/lib/anime.ts` with a typed provider. Keep anime IDs separate from manga IDs. Populate real metadata, episode lists, available video streams, subtitles and update timestamps. Connect actual playback before writing viewing progress. UI-only placeholders must not generate watching history or notifications.

@@ -1,3 +1,4 @@
+import { isAnimeSite } from '@/lib/siteMode';
 import { Link } from 'react-router-dom';
 import { Facebook } from 'lucide-react';
 import LegalLinks from '@/components/LegalLinks';
@@ -14,7 +15,7 @@ const Footer = () => (
       <div className="grid gap-8 md:grid-cols-[1.1fr_1fr_1fr_auto]">
         <div>
           <Link to="/" className="inline-flex items-baseline gap-0.5">
-            <span className="text-sm font-serif italic font-semibold text-foreground">Manga</span>
+            <span className="text-sm font-serif italic font-semibold text-foreground">{isAnimeSite ? 'Anime' : 'Manga'}</span>
             <span className="text-sm font-extrabold text-primary tracking-tight">Hub</span>
           </Link>
           <p className="mt-3 max-w-xs text-xs leading-relaxed text-muted-foreground">
@@ -25,7 +26,7 @@ const Footer = () => (
         <nav className="space-y-2 text-xs font-medium text-muted-foreground" aria-label="Khám phá">
           <h2 className="text-xs font-bold uppercase tracking-wide text-foreground">Khám phá</h2>
           <Link to="/" className="block hover:text-foreground transition-colors">Trang chủ</Link>
-          <Link to="/manga" className="block hover:text-foreground transition-colors">Truyện</Link>
+          <Link to={isAnimeSite ? "/anime" : "/manga"} className="block hover:text-foreground transition-colors">Truyện</Link>
           <Link to="/rankings" className="block hover:text-foreground transition-colors">Bảng xếp hạng</Link>
           <Link to="/search" className="block hover:text-foreground transition-colors">Tìm kiếm</Link>
         </nav>

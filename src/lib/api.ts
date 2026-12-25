@@ -7,14 +7,16 @@ import { retryAfterMs } from './retryAfter';
 import { fetchWithTruyenQQRelay } from "./truyenqqRelay";
 import { isSiteAccessRestricted, setSiteAccessRestricted } from './siteAccessState';
 import { sharedSessionHint, setSharedSessionHint } from './sessionHint';
+import { isAnimeSite } from './siteMode';
 export { isSiteAccessRestricted, setSiteAccessRestricted } from './siteAccessState';
 /**
  * API client — centralized HTTP calls to backend.
  * FastAPI: http://localhost:8000  |  Flask Auth: http://localhost:5000
  */
 
-const API_BASE = import.meta.env.VITE_API_URL || "http://localhost:8000";
-const AUTH_BASE = import.meta.env.VITE_AUTH_URL || "http://localhost:5000";
+const animeOrigin = isAnimeSite && window.location.hostname === 'anime.mangahub.art' ? window.location.origin : '';
+const API_BASE = animeOrigin || import.meta.env.VITE_API_URL || "http://localhost:8000";
+const AUTH_BASE = animeOrigin || import.meta.env.VITE_AUTH_URL || "http://localhost:5000";
 const AUTH_CSRF_HEADER = "X-MangaHub-CSRF";
 export const FORCE_LOGOUT_EVENT = "mb:force-logout";
 export const FORCE_FORBIDDEN_EVENT = "mb:force-forbidden";

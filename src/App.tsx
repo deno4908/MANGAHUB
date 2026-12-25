@@ -22,8 +22,11 @@ import { libraryListOptions } from './lib/libraryList';
 import { mixedBrowseOptions, mixedFilters } from './lib/mixedBrowse';
 import RouteErrorBoundary from './components/RouteErrorBoundary';
 import RouteScroll from './components/RouteScroll';
+import { isAnimeSite } from './lib/siteMode';
+import AnimeNavbar from './components/anime/AnimeNavbar';
 
 // ─── Lazy-loaded pages (code-split per route) ───
+const AnimePage = lazyPage(() => import('./pages/AnimePage'));
 const Index = lazyPage(() => import("./pages/Index"));
 const SingleSourceBrowse = lazyPage(() => import("./pages/BrowseManga"));
 const MixedBrowse = lazyPage(() => import("./pages/MixedBrowseManga"));
@@ -612,7 +615,7 @@ function RouteLoading() {
     !state.isRestoringSession && state.user);
   const mature = useSettingsStore(state => state.settings.privacy.showMatureContent);
   useEffect(() => {
-    if (!viewer) return;
+    if (!viewer || isAnimeSite) return;
     const list = pathname === '/bookmarks' ? 'bookmarks' : pathname === '/following' ? 'follows'
       : pathname === '/history' ? 'history' : null;
     if (list) {
@@ -751,27 +754,34 @@ const AppContent = () => {
   return (
     <SiteAccessGate>
     <div className="flex flex-col min-h-screen">
-      <ReadingHistorySync />
+      {!isAnimeSite && <ReadingHistorySync />}
       <RouteScroll />
       <AuthLoader maintenanceLocked={Boolean(maintenance?.enabled && !isAdmin)} />
-      {!hideChrome && <Navbar maintenanceMode={maintenanceChrome} />}
+      {!hideChrome && (isAnimeSite ? <AnimeNavbar /> : <Navbar maintenanceMode={maintenanceChrome} />)}
       <main className="flex-1">
         <RouteErrorBoundary resetKey={location.pathname}>
           <Suspense fallback={<RouteLoading />}>
             <AnimatePresence mode="wait">
               <Routes location={location} key={location.pathname}>
-                <Route path="/" element={<Index />} />
+                <Route path="/" element={isAnimeSite ? <ProtectedRoute><AnimePage /></ProtectedRoute> : <Index />} />
+                {isAnimeSite && <>
+                  <Route path="/anime" element={<ProtectedRoute><AnimePage /></ProtectedRoute>} />
+                  <Route path="/anime/:id" element={<ProtectedRoute><AnimePage /></ProtectedRoute>} />
+                  <Route path="/watch/:id/:episode" element={<ProtectedRoute><AnimePage /></ProtectedRoute>} />
+                </>}
+                {!isAnimeSite && <>
                 <Route path="/library/:book/:token?" element={<ProtectedRoute allowedRoles={['admin']}><LibraryPage /></ProtectedRoute>} />
                 <Route path="/manga" element={<BrowseManga />} />
                 <Route path="/manga/:source/:id" element={<MangaDetail />} />
                 <Route path="/manga/:id" element={<MangaRoute />} />
                 <Route path="/chapter/:id" element={<MangaRoute chapter />} />
-                <Route path="/search" element={<SearchPage />} />
+                </>}
+                <Route path="/search" element={isAnimeSite ? <ProtectedRoute><AnimePage /></ProtectedRoute> : <SearchPage />} />
                 <Route path="/profile" element={<ProtectedRoute><Profile /></ProtectedRoute>} />
                 <Route path="/profile/:userId" element={<PublicProfilePage />} />
                 <Route path="/u/:userId" element={<PublicProfilePage />} />
-                <Route path="/bookmarks" element={<ProtectedRoute><BookmarksPage /></ProtectedRoute>} />
-                <Route path="/history" element={<ProtectedRoute><HistoryPage /></ProtectedRoute>} />
+                <Route path="/bookmarks" element={<ProtectedRoute>{isAnimeSite ? <AnimePage /> : <BookmarksPage />}</ProtectedRoute>} />
+                <Route path="/history" element={<ProtectedRoute>{isAnimeSite ? <AnimePage /> : <HistoryPage />}</ProtectedRoute>} />
                 <Route path="/settings" element={<ProtectedRoute><SettingsPage /></ProtectedRoute>} />
                 <Route path="/notifications" element={<ProtectedRoute><NotificationsPage /></ProtectedRoute>} />
                 <Route path="/upload" element={<ProtectedRoute allowedRoles={['uploader','moderator','admin']}><UploadDashboard /></ProtectedRoute>} />
@@ -779,14 +789,14 @@ const AppContent = () => {
                 <Route path="/upload/editor" element={<ProtectedRoute allowedRoles={['uploader','moderator','admin']}><UploadTranslationStudio /></ProtectedRoute>} />
                 <Route path="/admin" element={<ProtectedRoute allowedRoles={['moderator','admin']}><AdminPanel /></ProtectedRoute>} />
                 <Route path="/admin/review/:id" element={<ProtectedRoute allowedRoles={['moderator','admin']}><AdminChapterReview /></ProtectedRoute>} />
-                <Route path="/rankings" element={<RankingsPage />} />
+                <Route path="/rankings" element={<>{isAnimeSite ? <Navigate to="/anime" replace /> : <RankingsPage />}</>} />
                 <Route path="/login" element={<GuestRoute><LoginPage /></GuestRoute>} />
                 <Route path="/register" element={<GuestRoute><RegisterPage /></GuestRoute>} />
                 <Route path="/forgot-password" element={<GuestRoute><ForgotPasswordPage /></GuestRoute>} />
                 <Route path="/auth/callback" element={<AuthCallbackPage />} />
                 <Route path="/support" element={<SupportPage />} />
                 <Route path="/contact" element={<ContactPage />} />
-                <Route path="/following" element={<ProtectedRoute><FollowingPage /></ProtectedRoute>} />
+                <Route path="/following" element={<ProtectedRoute>{isAnimeSite ? <AnimePage /> : <FollowingPage />}</ProtectedRoute>} />
                 <Route path="/report" element={<ProtectedRoute><ReportPage /></ProtectedRoute>} />
                 <Route path="/about" element={<AboutPage />} />
                 <Route path="/faq" element={<FaqPage />} />

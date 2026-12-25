@@ -14,6 +14,8 @@ import { toast } from 'sonner';
 import { useIsMobile } from '@/hooks/use-mobile';
 import { NewPasswordFields, usePasswordAssessment } from '@/components/security/NewPasswordFields';
 import { passwordStrengthError } from '@/lib/passwordPolicy';
+import { isAnimeSite } from '@/lib/siteMode';
+import AnimeSettings from '@/components/anime/AnimeSettings';
 
 type SettingsSection = 'account' | 'reader' | 'notifications' | 'privacy' | 'security' | 'appearance' | 'danger';
 
@@ -35,7 +37,7 @@ const SettingsPage = () => {
 
   const sections: { key: SettingsSection; label: string; icon: any; description: string; danger?: boolean }[] = [
     { key: 'account', label: 'Tài khoản', icon: User, description: 'Thông tin cá nhân' },
-    { key: 'reader', label: 'Trình đọc', icon: BookOpen, description: 'Tùy chỉnh đọc truyện' },
+    { key: 'reader', label: isAnimeSite ? 'Trình xem' : 'Trình đọc', icon: BookOpen, description: isAnimeSite ? 'Tùy chỉnh xem anime' : 'Tùy chỉnh đọc truyện' },
     { key: 'notifications', label: 'Thông báo', icon: Bell, description: 'Quản lý thông báo' },
     { key: 'privacy', label: 'Quyền riêng tư', icon: Eye, description: 'Ai có thể thấy' },
     { key: 'appearance', label: 'Giao diện', icon: Palette, description: 'Tuỳ chỉnh hiển thị' },
@@ -98,7 +100,7 @@ const SettingsPage = () => {
             <AnimatePresence mode="wait">
               <motion.div key={section} initial={{ opacity: 0, x: 10 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: -10 }} transition={{ duration: 0.2 }}>
                 {section === 'account' && <AccountSection />}
-                {section === 'reader' && <ReaderSection />}
+                {section === 'reader' && (isAnimeSite ? <AnimeSettings /> : <ReaderSection />)}
                 {section === 'notifications' && <NotificationsSection />}
                 {section === 'privacy' && <PrivacySection />}
                 {section === 'appearance' && <AppearanceSection />}

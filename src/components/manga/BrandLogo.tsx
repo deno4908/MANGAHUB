@@ -1,5 +1,6 @@
 import { Link } from "react-router-dom";
 import { cn } from "@/lib/utils";
+import { isAnimeSite } from '@/lib/siteMode';
 
 type BrandLogoProps = {
   className?: string;
@@ -15,11 +16,11 @@ const sizeClass = {
 const BrandLogo = ({ className, size = "nav", to = "/" }: BrandLogoProps) => (
   <Link
     to={to}
-    aria-label="MangaHub"
+    aria-label={isAnimeSite ? 'AnimeHub' : 'MangaHub'}
     className={cn("inline-flex items-baseline gap-0.5 shrink-0", className)}
   >
     <span className={cn(sizeClass[size], "font-serif italic font-semibold text-foreground")}>
-      Manga
+      {isAnimeSite ? 'Anime' : 'Manga'}
     </span>
     <span className={cn(sizeClass[size], "font-extrabold text-primary tracking-tight")}>
       Hub

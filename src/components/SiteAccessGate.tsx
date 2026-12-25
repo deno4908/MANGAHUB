@@ -11,6 +11,7 @@ import {
 } from "@/lib/api";
 import { CatalogUpdates } from "@/hooks/useCatalogUpdates";
 import { clearCoverCache } from '@/lib/coverCache';
+import { isAnimeSite } from '@/lib/siteMode';
 
 const AUTH_PATHS = new Set([
   "/login",
@@ -125,7 +126,7 @@ export default function SiteAccessGate({ children }: { children: ReactNode }) {
   if (allowed || adminRecovery)
     return (
       <>
-        <CatalogUpdates standbyTicket={access.data?.standbyTicket} />
+        {!isAnimeSite && <CatalogUpdates standbyTicket={access.data?.standbyTicket} />}
         {children}
       </>
     );
