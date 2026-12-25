@@ -6,13 +6,13 @@ import { animeCover } from '@/lib/animePresentation';
 import { animeStars } from '@/hooks/useAnimeApi';
 
 export function AnimePoster({ anime, wide = false, eager = false }: { anime: Anime; wide?: boolean; eager?: boolean }) {
-  return <img src={animeCover(anime)} alt={anime.title} className={`w-full h-full object-cover transition-transform duration-500 group-hover:scale-105 ${wide ? 'min-h-72' : 'aspect-[2/3]'}`} decoding="async" loading={eager ? 'eager' : 'lazy'} referrerPolicy="no-referrer" onError={e => {const target = e.currentTarget; if (!target.dataset.retried && anime.poster) {target.dataset.retried='1';target.src='/api/anime/image?url='+encodeURIComponent(anime.poster);} else if(target.dataset.retried!=='2') {target.dataset.retried='2';target.src='/no-cover.svg';}}} />;
+  return <img src={animeCover(anime)} alt={anime.title} className={`w-full h-full object-cover transition-transform duration-500 group-hover:scale-105 ${wide ? 'min-h-72' : 'aspect-[2/3]'}`} decoding="async" loading={eager ? 'eager' : 'lazy'} referrerPolicy="no-referrer" onError={e => {const target = e.currentTarget; if (!target.dataset.retried && anime.poster) {target.dataset.retried='1';target.src=(anime.adult ? '/api/anime/adult/image?url=' : '/api/anime/image?url=')+encodeURIComponent(anime.poster);} else if(target.dataset.retried!=='2') {target.dataset.retried='2';target.src='/no-cover.svg';}}} />;
 }
 
 function Card({ anime, eager }: { anime: Anime; eager: boolean }) {
   return <Link to={'/anime/' + anime.id} className="group block h-full"><CatalogCard title={anime.title}
     cover={<AnimePoster anime={anime} eager={eager} />} action="Xem ngay"
-    status={<span className={anime.status === 'Hoàn thành' ? 'tag-pill tag-completed' : 'tag-pill tag-ongoing'}>{anime.adult ? '18+ · ' : ''}{anime.status === 'Hoàn thành' ? 'Hoàn thành' : 'Đang phát'}</span>}
+    status={<span className={anime.status === 'Hoàn thành' ? 'tag-pill tag-completed' : 'tag-pill tag-ongoing'}>{anime.status === 'Hoàn thành' ? 'Hoàn thành' : 'Đang phát'}</span>}
     metrics={<CatalogMetrics rating={animeStars(anime).toFixed(1)} views={anime.views == null ? '…' : anime.views.toLocaleString('vi-VN')} viewTitle="Lượt xem trên AnimeHub" />}
     meta={`${anime.episodeLabel || 'Đang cập nhật'}${anime.year ? ' · ' + anime.year : ''}${anime.language ? ' · ' + anime.language : ''}`} tags={anime.genres} /></Link>;
 }

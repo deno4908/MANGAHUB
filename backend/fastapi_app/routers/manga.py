@@ -361,9 +361,24 @@ async def _validate_view_chapter_owner(db: Any, manga_slug: str, chapter_id: str
     if manga_slug.startswith('anime--'):
         # Anime shares checked view sessions, but validates episodes against its
         # own catalog instead of sending anime identifiers to the manga sources.
-        from fastapi_app.routers.anime import read, checked
+        from fastapi_app.routers.anime import read, read_adult, adult_series, checked
         try:
-            movie = await read('watch/' + checked(manga_slug[7:]))
+            slug = manga_slug[7:]
+            if slug.startswith('adult--'):
+                movie = await read_adult('watch/' + checked(slug[7:]))
+                episode = movie.get('episode') or {}
+                name = str(episode.get('episodeNumber') if episode.get('episodeNumber') is not None else episode.get('episode') or '')
+                canonical = str(int(name)) if name.isdigit() else name
+                if canonical and chapter_id == 'anime-ep--' + canonical:
+                    return 'valid'
+                # A grouped series card may open on any episode of the same title.
+                for row in await adult_series(movie):
+                    row_name = str(row.get('episodeNumber') if row.get('episodeNumber') is not None else row.get('episode') or '')
+                    row_canonical = str(int(row_name)) if row_name.isdigit() else row_name
+                    if row_canonical and chapter_id == 'anime-ep--' + row_canonical:
+                        return 'valid'
+                return 'invalid'
+            movie = await read('watch/' + checked(slug))
             for server in movie.get('servers', []):
                 for episode in server.get('episodes', []):
                     name = str(episode.get('name') or '')

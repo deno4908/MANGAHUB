@@ -10,7 +10,7 @@ import { animeRequest, commentApi, ratingApi, mangaApi } from '@/lib/api';
 import { useSettingsStore } from '@/store/settingsStore';
 
 vi.mock('@/lib/api', async importOriginal => ({...await importOriginal<typeof import('@/lib/api')>(), animeRequest: vi.fn(),
-  ratingApi:{getBatchRatings:vi.fn(async()=>({ratings:{},views:{}})),getMyRating:vi.fn(async()=>({score:null})),rate:vi.fn(async()=>({}))},
+  ratingApi:{getBatchRatings:vi.fn(async(slugs: string[])=>({ratings:{},views:Object.fromEntries((slugs || []).map(slug => [slug, 0]))})),getMyRating:vi.fn(async()=>({score:null})),rate:vi.fn(async()=>({}))},
   commentApi:{getByManga:vi.fn(async()=>({comments:[],has_more:false})),create:vi.fn(async()=>({}))},
   mangaApi:{startViewSession:vi.fn(async()=>({session_started:true})),addView:vi.fn(async()=>({counted:true}))}}));
 vi.mock('@/components/anime/AnimeVideo', () => ({default: () => <div>Mock player</div>}));
@@ -28,11 +28,12 @@ const adultWatch = {
 };
 const initial = useAnimePreferences.getState();
 let client: QueryClient;
+const setMature = (value: boolean) => useSettingsStore.setState(s => ({settings: {...s.settings, privacy: {...s.settings.privacy, showMatureContent: value}}}));
 
 beforeEach(() => {
   useAnimePreferences.setState(initial, true);
   useUserStore.setState({user: {id: 'viewer'} as never, isLoggedIn:true});
-  useSettingsStore.setState({settings:{...useSettingsStore.getState().settings,privacy:{...useSettingsStore.getState().settings.privacy,silentViewTracking:false}}});
+  useSettingsStore.setState(s => ({loaded: true, matureViewer: undefined, settings: {...s.settings, privacy: {...s.settings.privacy, silentViewTracking: false, showMatureContent: false}}}));
   client = new QueryClient({defaultOptions:{queries:{retry:false}}});
   vi.mocked(animeRequest).mockImplementation(async path => {
     if (path === '/home') return {hero:[film],sections:[{title:'Mới cập nhật',cards:[film]}]};
@@ -59,7 +60,7 @@ const admin = () => useUserStore.setState({user: {id: 'admin-1', role: 'admin'} 
 const adultCalls = () => vi.mocked(animeRequest).mock.calls.filter(([path]) => path.startsWith('/adult'));
 
 it('hides 18+ from non-admins even when the setting is on, including direct URLs', async () => {
-  useAnimePreferences.setState({showAdult: true});
+  setMature(true);
   page('/');
   expect((await screen.findAllByRole('link', {name: /Anime mẫu/})).length).toBeGreaterThan(0);
   expect(screen.queryByText(/18\+/)).toBeNull();
@@ -79,7 +80,7 @@ it('hides 18+ from non-admins even when the setting is on, including direct URLs
 
 it('treats an admin with the setting off like a regular viewer', async () => {
   admin();
-  useAnimePreferences.setState({showAdult: false});
+  setMature(false);
   page('/');
   expect((await screen.findAllByRole('link', {name: /Anime mẫu/})).length).toBeGreaterThan(0);
   expect(screen.queryByText(/18\+/)).toBeNull();
@@ -95,17 +96,23 @@ it('treats an admin with the setting off like a regular viewer', async () => {
 
 it('shows 18+ on the home page, catalog tab and direct detail/watch pages for admins who enable it', async () => {
   admin();
-  useAnimePreferences.setState({showAdult: true});
+  setMature(true);
   page('/');
   expect((await screen.findAllByRole('link', {name: /Otonari no Nie/})).length).toBeGreaterThan(0);
   expect(screen.getByRole('heading', {name: '18+ Mới cập nhật'})).toBeInTheDocument();
   cleanup();
 
   page('/anime');
+  expect(await screen.findByRole('button', {name: 'Action'})).toBeInTheDocument();
+  expect(screen.getByRole('button', {name: 'Phiêu lưu'})).toBeInTheDocument();
+  expect(await screen.findByRole('link', {name: /Anime mẫu/})).toBeInTheDocument();
+  expect(await screen.findByRole('link', {name: /Otonari no Nie/})).toBeInTheDocument();
   fireEvent.click(await screen.findByRole('button', {name: '18+'}));
   expect(await screen.findByRole('link', {name: /Otonari no Nie/})).toBeInTheDocument();
   await waitFor(() => expect(vi.mocked(animeRequest).mock.calls.some(([path]) => path.startsWith('/adult/browse'))).toBe(true));
   expect(screen.getByRole('link', {name: /Otonari no Nie/})).toHaveAttribute('href', '/anime/adult--otonari-2');
+  expect(screen.getByRole('link', {name: /Otonari no Nie/})).not.toHaveTextContent('18+ ·');
+  expect(screen.getByRole('link', {name: /Otonari no Nie/})).not.toHaveTextContent('…');
   cleanup();
 
   page('/watch/adult--otonari-2/otonari-2?server=0');
@@ -124,24 +131,33 @@ it('removes 18+ entries from saved lists when the setting is turned off', async 
     status:'Hoàn thành', color:'', adult:true};
   useAnimePreferences.getState().remember('admin-1', adult);
   useAnimePreferences.getState().toggle('admin-1', 'bookmarks', 'adult--otonari-2');
-  useAnimePreferences.setState({showAdult: true});
+  setMature(true);
   page('/bookmarks');
-  expect(await screen.findByText(/18\+ · Otonari no Nie/)).toBeInTheDocument();
+  expect(await screen.findByText('Otonari no Nie')).toBeInTheDocument();
   cleanup();
-  useAnimePreferences.setState({showAdult: false});
+  setMature(false);
   page('/bookmarks');
   expect(await screen.findByText('Chưa lưu anime nào.')).toBeInTheDocument();
   expect(screen.queryByText(/Otonari no Nie/)).toBeNull();
 });
 
-it('only offers the 18+ switch in settings to admins and keeps it off by default', () => {
-  const view = render(<AnimeSettings />);
-  expect(screen.queryByRole('switch', {name: 'Hiển thị nội dung 18+'} )).toBeNull();
-  view.unmount();
+it('accepts standard sort values on the 18+ catalog without showing an error', async () => {
+  admin();
+  setMature(true);
+  page('/anime?source=adult&sort=alphabetical');
+  expect(await screen.findByRole('link', {name: /Otonari no Nie/})).toBeInTheDocument();
+  expect(vi.mocked(animeRequest).mock.calls.some(([path]) => path.startsWith('/adult/browse') && path.includes('sort=alphabetical'))).toBe(true);
+  expect(screen.queryByText(/Chưa tải được anime/)).toBeNull();
+  cleanup();
+  page('/anime?source=all&sort=popular');
+  expect(await screen.findByRole('link', {name: /Anime mẫu/})).toBeInTheDocument();
+  expect(await screen.findByRole('link', {name: /Otonari no Nie/})).toBeInTheDocument();
+  expect(vi.mocked(animeRequest).mock.calls.some(([path]) => path.startsWith('/adult/browse') && path.includes('sort=popular'))).toBe(true);
+});
+
+it('does not duplicate the existing mature-content switch in anime settings', () => {
   admin();
   render(<AnimeSettings />);
-  const toggle = screen.getByRole('switch', {name: 'Hiển thị nội dung 18+'});
-  expect(toggle).not.toBeChecked();
-  fireEvent.click(toggle);
-  expect(useAnimePreferences.getState().showAdult).toBe(true);
+  expect(screen.queryByRole('switch', {name: /18\+/})).toBeNull();
+  expect(screen.queryByText(/Hiển thị nội dung 18\+/)).toBeNull();
 });

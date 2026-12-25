@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { animeRequest, ratingApi } from '@/lib/api';
 import { animeIdentity } from '@/lib/animeIdentity';
 import { useUserStore } from '@/store/userStore';
+import { useSettingsStore } from '@/store/settingsStore';
 import { type Anime, type AnimeDetailData, type AnimeServer, useAnimePreferences } from '@/lib/anime';
 
 export type SourceCard = {slug: string; title?: string; altTitle?: string; originTitle?: string; name?: string;
@@ -31,12 +32,33 @@ export const adultSlugFromId = (id?: string | null) => String(id || '').slice(AD
 
 export function useAdultEnabled() {
   const isAdmin = useUserStore(s => String(s.user?.role || '').toLowerCase() === 'admin');
-  const showAdult = useAnimePreferences(s => s.showAdult === true);
-  return isAdmin && showAdult;
+  const showMature = useSettingsStore(s => s.settings.privacy.showMatureContent === true);
+  return isAdmin && showMature;
 }
 
 export type AdultCard = SourceCard & {slug: string; episode?: string | number | null; episodeNumber?: number | null;
-  duration?: number | null; views?: number | null; likes?: number | null; studios?: {name: string; slug: string}[]};
+  duration?: number | null; views?: number | null; likes?: number | null; studios?: {name: string; slug: string}[];
+  episodeCount?: number};
+
+export function groupAdultCards(rows: AdultCard[]): AdultCard[] {
+  const groups = new Map<string, {row: AdultCard; episodeCount: number; slugs: Set<string>}>();
+  for (const row of rows || []) {
+    if (!row || !row.slug) continue;
+    const key = String(row.title || row.name || row.slug).trim().toLocaleLowerCase('vi').replace(/\s+/g, ' ');
+    const ep = Number(row.episodeNumber ?? row.episode ?? 0) || 0;
+    const group = groups.get(key);
+    if (!group) {
+      groups.set(key, {row: {...row}, episodeCount: 1, slugs: new Set([row.slug])});
+      continue;
+    }
+    if (group.slugs.has(row.slug)) continue;
+    group.slugs.add(row.slug);
+    group.episodeCount += 1;
+    const previousEp = Number(group.row.episodeNumber ?? group.row.episode ?? 0) || 0;
+    if (ep >= previousEp) group.row = {...row, poster: row.poster || group.row.poster, backdrop: row.backdrop || group.row.backdrop};
+  }
+  return [...groups.values()].map(({row, episodeCount}) => ({...row, episodeCount}));
+}
 export type AdultHome = {hero?: AdultCard[]; sections?: {title?: string; key?: string; episodes?: AdultCard[]}[]};
 export type AdultBrowse = {items?: AdultCard[]; page?: number; totalPages?: number; totalCount?: number};
 export type AdultVariant = {id: string; codec?: string | null; resolution?: number | null; width?: number | null;
@@ -51,15 +73,15 @@ export type AdultDetail = {
 
 export function adaptAdult(row: AdultCard): Anime {
   const episodeNumber = Number(row.episodeNumber ?? row.episode) || 0;
+  const groupCount = Math.max(1, Number(row.episodeCount) || 0);
   const label = row.episodeLabel || (row.episode !== undefined && row.episode !== null && String(row.episode) !== '' ? `Tập ${row.episode}` : '');
   return {
     id: ADULT_ID_PREFIX + row.slug, title: row.title || row.name || row.slug,
     originalTitle: row.altTitle || row.originTitle || '', description: (row.description || '').replace(/<[^>]+>/g, ''),
     genres: (row.genres || []).map(g => g.name), genreSlugs: (row.genres || []).map(g => g.slug),
-    year: Number(row.year) || 0, episodes: episodeNumber || 1, status: 'Hoàn thành', color: 'from-rose-900 to-slate-950',
+    year: Number(row.year) || 0, episodes: Math.max(episodeNumber || 1, groupCount), status: 'Hoàn thành', color: 'from-rose-900 to-slate-950',
     poster: row.poster || row.thumb || row.backdrop || row.thumb_url, backdrop: row.backdrop || row.poster,
-    rating: null, episodeLabel: label || 'Đang cập nhật', language: '18+', quality: row.quality,
-    views: row.views === undefined || row.views === null ? undefined : Number(row.views), adult: true,
+    rating: null, episodeLabel: label || 'Đang cập nhật', quality: row.quality, adult: true,
   };
 }
 
@@ -141,7 +163,8 @@ export function useAdultHome(enabled = true) {
   return useQuery({queryKey: ['anime', owner, 'adult', 'home'], enabled: !!owner && enabled && allowed, staleTime: 60_000, retry: 1,
     queryFn: async ({signal}) => {
       const data = await animeRequest<AdultHome>('/adult/home', {signal});
-      return {hero: (data.hero || []).map(adaptAdult), sections: (data.sections || []).map(s => ({title: s.title || 'Mới cập nhật', items: (s.episodes || []).map(adaptAdult)}))};
+      return {hero: groupAdultCards(data.hero || []).map(adaptAdult),
+        sections: (data.sections || []).map(s => ({title: s.title || 'Mới cập nhật', items: groupAdultCards(s.episodes || []).map(adaptAdult)}))};
     }});
 }
 export function useAdultBrowse(params: string, enabled = true) {
@@ -150,7 +173,7 @@ export function useAdultBrowse(params: string, enabled = true) {
   return useQuery({queryKey: ['anime', owner, 'adult', 'browse', params], enabled: !!owner && enabled && allowed, staleTime: 60_000, retry: 1,
     queryFn: async ({signal}) => {
       const data = await animeRequest<AdultBrowse>('/adult/browse?' + params, {signal});
-      return {items: (data.items || []).map(adaptAdult), page: data.page || 1, totalPages: data.totalPages || 1, offline: false};
+      return {items: groupAdultCards(data.items || []).map(adaptAdult), page: data.page || 1, totalPages: data.totalPages || 1, offline: false};
     }});
 }
 export function useAdultGenres(enabled = true) {

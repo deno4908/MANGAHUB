@@ -13,14 +13,20 @@ export default function AnimeHome() {
   const genres = useAnimeGenres();
   const adultEnabled = useAdultEnabled();
   const adultHome = useAdultHome(adultEnabled);
-  const adultItems = adultEnabled ? (adultHome.data?.sections.find(s => s.items.length)?.items || adultHome.data?.hero || []) : [];
-  const stats = useAnimeStats([...(query.data?.hero || []),...(query.data?.sections.flatMap(s=>s.items) || [])]);
+  const adultSections = adultEnabled ? (adultHome.data?.sections || []) : [];
+  const adultSectionItems = adultSections.find(s => s.items.length)?.items || adultHome.data?.hero || [];
+  const adultHeroItems = adultEnabled ? (adultHome.data?.hero?.length ? adultHome.data.hero : adultSectionItems) : [];
+  const stats = useAnimeStats([...(query.data?.hero || []),...(query.data?.sections.flatMap(s=>s.items) || []), ...(adultHome.data?.hero || []), ...adultSections.flatMap(s => s.items)]);
   if (query.isPending) return <AnimeLoadState />;
   if (!query.data) return <AnimeLoadState error retry={() => void query.refetch()} />;
+  const adultItems = withAnimeStats(adultSectionItems, stats.data);
+  const adultHero = withAnimeStats(adultHeroItems, stats.data);
   const latestAnime = withAnimeStats(query.data.sections[0]?.items || query.data.hero,stats.data);
   // When 18+ is enabled, fresh 18+ updates appear in the regular "Mới cập nhật" list too.
   const latest = adultEnabled && adultItems.length ? [...adultItems.slice(0, 5), ...latestAnime] : latestAnime;
-  const items = withAnimeStats(query.data.hero.length ? query.data.hero : latest,stats.data).map(animePresentation);
+  const heroBase = query.data.hero.length ? query.data.hero : latestAnime;
+  const heroSource = adultEnabled && adultHero.length ? [...adultHero.slice(0, 5), ...heroBase] : heroBase;
+  const items = withAnimeStats(heroSource,stats.data).map(animePresentation);
   return <div className="min-h-screen">
     <section className="container mx-auto px-4 pt-5"><HeroSlider manga={items} presentation={{
       actionLabel: 'Xem ngay', detailPath: m => '/anime/' + m.id,

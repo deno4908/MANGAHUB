@@ -23,7 +23,7 @@ PLAY_ORIGINS = {'https://anime.mangahub.art', 'https://mangahub.art', 'https://a
 client = httpx.AsyncClient(trust_env=False, follow_redirects=False,
     timeout=httpx.Timeout(18, connect=2), limits=httpx.Limits(max_connections=12, max_keepalive_connections=6))
 adult_client = httpx.AsyncClient(trust_env=False, follow_redirects=False,
-    timeout=httpx.Timeout(18, connect=2), limits=httpx.Limits(max_connections=12, max_keepalive_connections=6))
+    timeout=httpx.Timeout(35, connect=2), limits=httpx.Limits(max_connections=12, max_keepalive_connections=6))
 
 def _consume(viewer, family, maximum):
     db = security_client()
@@ -85,10 +85,21 @@ def adult_admin(request: Request):
 
 @coalesce_reads
 async def read_adult(path: str, query: str = ''):
+    response = None
+    for attempt in range(2):
+        try:
+            response = await adult_client.get(ADULT_SOURCE + path, params=query)
+            if response.status_code in (404, 451):
+                raise HTTPException(404, 'Không tìm thấy nội dung.')
+            if response.status_code < 500:
+                break
+        except httpx.HTTPError:
+            response = None
+        if attempt == 0:
+            await asyncio.sleep(0.25)
     try:
-        response = await adult_client.get(ADULT_SOURCE + path, params=query)
-        if response.status_code in (404, 451):
-            raise HTTPException(404, 'Không tìm thấy nội dung.')
+        if response is None:
+            raise httpx.HTTPError('adult source unavailable')
         if response.status_code >= 400:
             raise HTTPException(503, 'Nguồn nội dung 18+ tạm thời không khả dụng. Vui lòng thử lại.')
         if len(response.content) > 4 * 1024 * 1024:
@@ -128,12 +139,21 @@ async def adult_series(data):
     return series[:200]
 
 async def adult_playlist(slug: str, variant: str):
-    try:
-        response = await adult_client.get(ADULT_SOURCE + 'hls/' + slug + '/' + variant + '.m3u8')
-    except httpx.HTTPError:
-        raise HTTPException(503, 'Chưa kết nối được nguồn phát 18+. Vui lòng thử lại.') from None
+    response = None
+    for attempt in range(2):
+        try:
+            response = await adult_client.get(ADULT_SOURCE + 'hls/' + slug + '/' + variant + '.m3u8')
+            if response.status_code < 500:
+                break
+        except httpx.HTTPError:
+            response = None
+        if attempt == 0:
+            await asyncio.sleep(0.3)
+    if response is None:
+        raise HTTPException(503, 'Chưa kết nối được nguồn phát 18+. Vui lòng thử lại.')
     text = response.text
-    if response.status_code == 404:
+    # 451 is the source guard for blocked titles. Treat it as missing; do not retry or rewrite it.
+    if response.status_code in (404, 451):
         raise HTTPException(404, 'Không tìm thấy chất lượng đã chọn cho phim này.')
     if response.status_code != 200 or len(response.content) > 2 * 1024 * 1024 or '#EXTM3U' not in text[:240]:
         raise HTTPException(503, 'Nguồn phát 18+ tạm thời không khả dụng. Vui lòng thử lại.')
@@ -193,7 +213,9 @@ async def browse(page: int = Query(1, ge=1, le=10000), q: str = Query('', max_le
                  category: str = Query('phim-moi', pattern=r'^(phim-moi|phim-bo|phim-le|phim-chieu-rap|hoat-hinh)$'),
                  genre: str = Query('', max_length=100), country: str = Query('', max_length=80),
                  year: str = Query('', pattern=r'^(19\d{2}|20\d{2})?$'), sort: str = Query('', max_length=30)):
-    params = httpx.QueryParams(dict(page=page, q=q, category=category, genre=genre, country=country, year=year, sort=sort))
+    # Rating and A-Z ordering are applied by the UI; never forward unsupported sort values upstream.
+    upstream_sort = sort if sort in {'popular', 'latest'} else ''
+    params = httpx.QueryParams(dict(page=page, q=q, category=category, genre=genre, country=country, year=year, sort=upstream_sort))
     return private(await enrich_cards(await read('browse', str(params))))
 
 @router.get('/detail/{slug}')
@@ -258,9 +280,10 @@ async def adult_genres(_admin: dict = Depends(adult_admin)):
 @router.get('/adult/browse')
 async def adult_browse(page: int = Query(1, ge=1, le=10000), q: str = Query('', max_length=120),
                        genre: str = Query('', max_length=100), studio: str = Query('', max_length=100),
-                       sort: str = Query('', pattern=r'^(latest|popular|publishedAt_desc|views_desc)?$'),
+                       sort: str = Query('', pattern=r'^(latest|popular|rating|alphabetical|publishedAt_desc|views_desc)?$'),
                        _admin: dict = Depends(adult_admin)):
-    order = {'latest': 'publishedAt_desc', 'popular': 'views_desc'}.get(sort, sort) or 'publishedAt_desc'
+    # The source supports newest/popular only; rating and A-Z are sorted by the UI on the current page.
+    order = {'popular': 'views_desc', 'views_desc': 'views_desc'}.get(sort, 'publishedAt_desc')
     params = httpx.QueryParams(dict(page=page, q=q, genres=genre, studios=studio, sort=order))
     return private(await read_adult('browse', str(params)))
 
@@ -292,10 +315,29 @@ async def adult_play(slug: str, selection: AdultSelection, request: Request, _ad
     checked_slug = checked(slug)
     if not ADULT_VARIANT.fullmatch(selection.variant):
         raise HTTPException(404, 'Không tìm thấy chất lượng đã chọn cho phim này.')
+    # Watch first so the source's underage-content guard (451) runs before any playlist fetch.
+    data = await read_adult('watch/' + checked_slug)
+    stream = data.get('stream') if isinstance(data, dict) else None
+    variants = (stream or {}).get('variants') or []
+    chosen = next((row for row in variants if isinstance(row, dict) and row.get('id') == selection.variant and not row.get('premium_only')), None)
+    if not chosen:
+        raise HTTPException(404, 'Không tìm thấy chất lượng đã chọn cho phim này.')
     text = await adult_playlist(checked_slug, selection.variant)
     # The playlist is returned after the authenticated selection; media segments stay on the CDN.
     return private({'mode': 'hls', 'url': '', 'playlist': text, 'host': _playlist_host(text),
                     'episode': checked_slug, 'variant': selection.variant, 'server': 0, 'externalOnly': False})
+
+@router.get('/adult/image')
+async def adult_image(url: str = Query(max_length=2048), _admin: dict = Depends(adult_admin)):
+    # Same bounded proxy as the regular catalog, but only the 18+ source's image allowlist.
+    try:
+        result = await adult_client.get(ADULT_SOURCE + 'image', params={'url': url})
+    except httpx.HTTPError:
+        raise HTTPException(502, 'Chưa tải được ảnh.') from None
+    kind = result.headers.get('content-type', '').split(';')[0]
+    if result.status_code != 200 or kind not in {'image/jpeg', 'image/png', 'image/webp', 'image/avif', 'image/gif'} or len(result.content) > 12 * 1024 * 1024:
+        raise HTTPException(502, 'Ảnh không khả dụng.')
+    return Response(result.content, media_type=kind, headers={'Cache-Control': 'private, max-age=3600', 'X-Content-Type-Options': 'nosniff'})
 
 @router.get('/image')
 async def image(url: str = Query(max_length=2048)):

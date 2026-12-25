@@ -106,7 +106,8 @@ export default function AnimeVideo({playback, poster, title, resume, save, next,
       }
       const connection=(navigator as Navigator & {connection?:{downlink?:number;saveData?:boolean}}).connection;
       const saver=config.dataMode==='saver' || config.dataMode!=='quality' && connection?.saveData;
-      const hls=new HlsClass({enableWorker:true,lowLatencyMode:false,capLevelToPlayerSize:config.dataMode!=='quality',
+      // A blob playlist is not visible to a worker, so keep that manifest load on the page thread.
+      const hls=new HlsClass({enableWorker:!playlistUrl,lowLatencyMode:false,capLevelToPlayerSize:config.dataMode!=='quality',
         maxDevicePixelRatio:config.dataMode==='quality'?3:saver?1:2,
         maxBufferLength:saver?10:20,maxMaxBufferLength:saver?18:35,backBufferLength:6,maxBufferSize:24*1024*1024,
         abrEwmaDefaultEstimate:Math.min(5_000_000,Math.max(500_000,(connection?.downlink||2)*700_000)),

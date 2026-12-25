@@ -16,17 +16,17 @@ export interface AnimeProgress { anime: Anime; episode: string; episodeName: str
 
 interface AnimePreferences {
   autoNext: boolean; rememberPosition: boolean; defaultMuted: boolean; speed: string;
-  dataMode: 'balanced' | 'quality' | 'saver'; showAdult: boolean;
+  dataMode: 'balanced' | 'quality' | 'saver';
   bookmarks: Record<string, string[]>; follows: Record<string, string[]>;
   records: Record<string, Record<string, Anime>>; history: Record<string, Record<string, AnimeProgress>>;
   remember: (owner: string, anime: Anime) => void;
   progress: (owner: string, row: AnimeProgress) => void;
   removeProgress: (owner: string, id?: string) => void;
-  configure: (values: Partial<Pick<AnimePreferences, 'autoNext' | 'rememberPosition' | 'defaultMuted' | 'speed' | 'dataMode' | 'showAdult'>>) => void;
+  configure: (values: Partial<Pick<AnimePreferences, 'autoNext' | 'rememberPosition' | 'defaultMuted' | 'speed' | 'dataMode'>>) => void;
   toggle: (owner: string, kind: 'bookmarks' | 'follows', id: string) => void;
 }
 export const useAnimePreferences = create<AnimePreferences>()(persist((set) => ({
-  autoNext: true, rememberPosition: true, defaultMuted: false, speed: '1', dataMode: 'balanced', showAdult: false, bookmarks: {}, follows: {}, records: {}, history: {},
+  autoNext: true, rememberPosition: true, defaultMuted: false, speed: '1', dataMode: 'balanced', bookmarks: {}, follows: {}, records: {}, history: {},
   remember: (owner, anime) => set(state => ({records: {...state.records, [owner]: {...state.records[owner], [anime.id]: anime}}})),
   progress: (owner, row) => set(state => {
     if (!owner || row.seconds < 0 || !Number.isFinite(row.seconds)) return {};

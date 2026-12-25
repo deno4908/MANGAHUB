@@ -279,8 +279,25 @@ def test_adult_browse_translates_filters_without_accepting_upstream_urls(adult_a
     assert path == 'browse'
     params = httpx.URL('http://local/?' + query).params
     assert (params['page'], params['q'], params['genres'], params['sort']) == ('2', 'abc', 'action', 'views_desc')
+    for sort in ('latest', 'rating', 'alphabetical'):
+        assert adult_api.get('/api/anime/adult/browse?sort=' + sort, headers=ADULT_ADMIN).status_code == 200
+        _, query = anime.read_adult.await_args.args
+        assert httpx.URL('http://local/?' + query).params['sort'] == 'publishedAt_desc'
     assert adult_api.get('/api/anime/adult/browse?page=10001', headers=ADULT_ADMIN).status_code == 422
     assert adult_api.get('/api/anime/adult/browse?sort=javascript', headers=ADULT_ADMIN).status_code == 422
+
+
+def test_coianime_browse_only_forwards_supported_sorts(adult_api, monkeypatch):
+    seen = []
+    async def fake_read(path, query=''):
+        seen.append((path, query))
+        return {'items': [], 'page': 1, 'totalPages': 1}
+    monkeypatch.setattr(anime, 'read', fake_read)
+    monkeypatch.setattr(anime, 'enrich_cards', AsyncMock(side_effect=lambda data: data))
+    for sort in ('popular', 'latest', 'rating', 'alphabetical'):
+        assert adult_api.get('/api/anime/browse?sort=' + sort, headers=ADULT_ADMIN).status_code == 200
+        params = httpx.URL('http://local/?' + seen[-1][1]).params
+        assert params['sort'] == (sort if sort in ('popular', 'latest') else '')
 
 
 def test_adult_play_releases_requested_playlist_to_admin_only(adult_api):
@@ -305,17 +322,22 @@ def test_adult_play_releases_requested_playlist_to_admin_only(adult_api):
 def test_adult_upstream_failures_are_mapped_without_disclosing_details(monkeypatch):
     async def check():
         cases = [
-            (httpx.Response(451, text='blocked upstream'), 404, 'blocked upstream'),
-            (httpx.Response(500, text='private upstream error'), 503, 'private upstream error'),
-            (httpx.Response(200, content=b'x' * (4 * 1024 * 1024 + 1)), 502, 'x' * 32),
+            (dict(status_code=451, text='blocked upstream'), 404, 'blocked upstream'),
+            (dict(status_code=500, text='private upstream error'), 503, 'private upstream error'),
+            (dict(status_code=200, content=b'x' * (4 * 1024 * 1024 + 1)), 502, 'x' * 32),
         ]
-        for response, status, secret in cases:
-            async with httpx.AsyncClient(transport=httpx.MockTransport(lambda request, r=response: r)) as source:
+        for kwargs, status, secret in cases:
+            calls = []
+            def handler(request, kw=kwargs):
+                calls.append(1)
+                return httpx.Response(**kw)
+            async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as source:
                 monkeypatch.setattr(anime, 'adult_client', source)
                 with pytest.raises(HTTPException) as failure:
                     await anime.read_adult('home')
                 assert failure.value.status_code == status
                 assert secret not in str(failure.value.detail)
+                assert len(calls) <= 2
     asyncio.run(check())
 
 
@@ -326,14 +348,19 @@ def test_adult_playlist_validation_and_host_extraction(monkeypatch):
 
     async def check():
         playlist = '#EXTM3U\n#EXT-X-VERSION:3\nhttps://cdn.example.test/seg-1.m4s\n'
-        for response, expected in [
-            (httpx.Response(200, text=playlist), playlist),
-            (httpx.Response(200, text='<html>not a playlist</html>'), 503),
-            (httpx.Response(200, content=playlist.encode() + b'#' * (2 * 1024 * 1024)), 503),
-            (httpx.Response(404, text='missing'), 404),
-            (httpx.Response(500, text='private upstream error'), 503),
-        ]:
-            async with httpx.AsyncClient(transport=httpx.MockTransport(lambda request, r=response: r)) as source:
+        cases = [
+            (dict(status_code=200, text=playlist), playlist),
+            (dict(status_code=200, text='<html>not a playlist</html>'), 503),
+            (dict(status_code=200, content=playlist.encode() + b'#' * (2 * 1024 * 1024)), 503),
+            (dict(status_code=404, text='missing'), 404),
+            (dict(status_code=500, text='private upstream error'), 503),
+        ]
+        for kwargs, expected in cases:
+            calls = []
+            def handler(request, kw=kwargs):
+                calls.append(1)
+                return httpx.Response(**kw)
+            async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as source:
                 monkeypatch.setattr(anime, 'adult_client', source)
                 if isinstance(expected, str):
                     assert await anime.adult_playlist('slug', 'avc') == expected
@@ -342,6 +369,7 @@ def test_adult_playlist_validation_and_host_extraction(monkeypatch):
                         await anime.adult_playlist('slug', 'avc')
                     assert failure.value.status_code == expected
                     assert 'private upstream' not in str(failure.value.detail)
+                assert len(calls) <= 2
     asyncio.run(check())
 
 
@@ -349,3 +377,12 @@ def test_adult_endpoints_require_admin_role_floor():
     from fastapi_app.main import _minimum_api_role_for_path
     for path in ('/api/anime/adult/home', '/api/anime/adult/browse', '/api/anime/adult/detail/slug', '/api/anime/adult/play/slug'):
         assert _minimum_api_role_for_path(path) == 'admin'
+
+
+def test_adult_series_view_validation_accepts_episodes_in_same_series(adult_api):
+    from fastapi_app.routers.manga import _validate_view_chapter_owner
+    async def check():
+        assert await _validate_view_chapter_owner(None, 'anime--adult--otonari-2', 'anime-ep--1') == 'valid'
+        assert await _validate_view_chapter_owner(None, 'anime--adult--otonari-2', 'anime-ep--2') == 'valid'
+        assert await _validate_view_chapter_owner(None, 'anime--adult--otonari-2', 'anime-ep--9') == 'invalid'
+    asyncio.run(check())

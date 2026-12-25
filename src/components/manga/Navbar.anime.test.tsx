@@ -36,7 +36,9 @@ it('keeps the existing manga destinations when the same navbar renders in manga 
   expect(screen.getByPlaceholderText('Tìm truyện, tác giả...')).toBeInTheDocument();
 });
 it('searches anime through its API without sending requests to the manga providers', async () => {
-  vi.spyOn(api, 'animeRequest').mockImplementation(async path => path === '/random' ? {slug:'sample'} : {items:[{slug:'thanh-pho-tren-may',title:'Thành Phố Trên Mây',genres:[]}],page:1,totalPages:1});
+  vi.spyOn(api, 'animeRequest').mockImplementation(async path => path === '/random' ? {slug:'sample'}
+    : path.startsWith('/adult/') ? {items:[],page:1,totalPages:0}
+    : {items:[{slug:'thanh-pho-tren-may',title:'Thành Phố Trên Mây',genres:[]}],page:1,totalPages:1});
   const read = vi.spyOn(mangaApi, 'libraryUpdates').mockResolvedValue([]);
   const random = vi.spyOn(mangaApi, 'getRandom');
   useSettingsStore.setState({loaded: true, matureViewer: 'viewer', settings: {...useSettingsStore.getState().settings, privacy: {...useSettingsStore.getState().settings.privacy, showMatureContent: true}}});
