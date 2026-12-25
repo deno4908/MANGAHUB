@@ -5,6 +5,7 @@ import { Loader2, Maximize, Minimize, PictureInPicture2, RotateCcw, RotateCw, Vo
 import type { AnimeProgress } from '@/lib/anime';
 import { useAnimePreferences } from '@/lib/anime';
 import type { Playback } from '@/hooks/useAnimeApi';
+import { createAnimeLandscapeLock } from '@/lib/animeFullscreen';
 
 interface Props {
   playback: Playback; poster: string; title: string; resume?: AnimeProgress;
@@ -35,6 +36,7 @@ export default function AnimeVideo({playback, poster, title, resume, save, next,
   const [controls,setControls]=useState(true);
   const [menu,setMenu]=useState(false);
   const [fullscreenActive,setFullscreenActive]=useState(false);
+  const [landscapeLock]=useState(createAnimeLandscapeLock);
   const [captions,setCaptions]=useState<{index:number;label:string}[]>([]);
   const [caption,setCaption]=useState(-1);
   const [seekPreview,setSeekPreview]=useState<number|null>(null);
@@ -62,13 +64,17 @@ export default function AnimeVideo({playback, poster, title, resume, save, next,
   },[playing,menu,controls,seekPreview]);
   useEffect(()=>{
     const video=videoRef.current;
-    const sync=()=>setFullscreenActive(document.fullscreenElement===containerRef.current);
-    const nativeBegin=()=>setFullscreenActive(true);
-    const nativeEnd=()=>setFullscreenActive(false);
+    const sync=()=>{
+      const active=!!containerRef.current?.contains(document.fullscreenElement);
+      setFullscreenActive(active);
+      if(active)landscapeLock.enter();else landscapeLock.exit();
+    };
+    const nativeBegin=()=>{setFullscreenActive(true);landscapeLock.enter();};
+    const nativeEnd=()=>{setFullscreenActive(false);landscapeLock.exit();};
     document.addEventListener('fullscreenchange',sync);
     video?.addEventListener('webkitbeginfullscreen',nativeBegin);video?.addEventListener('webkitendfullscreen',nativeEnd);
-    return()=>{document.removeEventListener('fullscreenchange',sync);video?.removeEventListener('webkitbeginfullscreen',nativeBegin);video?.removeEventListener('webkitendfullscreen',nativeEnd);};
-  },[]);
+    return()=>{document.removeEventListener('fullscreenchange',sync);video?.removeEventListener('webkitbeginfullscreen',nativeBegin);video?.removeEventListener('webkitendfullscreen',nativeEnd);landscapeLock.exit();};
+  },[landscapeLock]);
   useEffect(()=>()=>{clearTimeout(touchTimer.current);clearTimeout(mouseTimer.current);clearTimeout(feedbackTimer.current);},[]);
 
   useEffect(()=>{
@@ -146,7 +152,9 @@ export default function AnimeVideo({playback, poster, title, resume, save, next,
     const native=()=>{try{video?.webkitEnterFullscreen?.();}catch{/* Browser may require its own video fullscreen UI. */}};
     if(document.fullscreenElement)void document.exitFullscreen().catch(()=>{});
     else if(video?.webkitDisplayingFullscreen)video.webkitExitFullscreen?.();
-    else if(containerRef.current?.requestFullscreen)void containerRef.current.requestFullscreen().catch(native);
+    else if(containerRef.current?.requestFullscreen)void containerRef.current.requestFullscreen().then(()=>{
+      if(containerRef.current?.contains(document.fullscreenElement))landscapeLock.enter();
+    }).catch(native);
     else native();
   };
   const toggle=()=>{const video=videoRef.current;if(!video || pendingResume.current)return;if(video.paused)void video.play().catch(()=>setBusy(false));else video.pause();showControls();};
@@ -192,9 +200,9 @@ export default function AnimeVideo({playback, poster, title, resume, save, next,
   const displayPosition=seekPreview??position;
   const qualityLabel=(quality===-1 && activeQuality!=='Tự động'?'Tự động · ':'')+activeQuality;
   const visible=controls || !playing || menu || !!error;
-  if(playback.mode==='embed')return <div className="overflow-hidden rounded-xl border border-border bg-black">
+  if(playback.mode==='embed')return <div ref={containerRef} className="overflow-hidden rounded-xl border border-border bg-black">
     {playback.externalOnly?<div role="status" className="aspect-video flex flex-col items-center justify-center gap-4 p-5 text-center"><Play className="h-9 w-9 text-primary" /><p className="text-sm text-zinc-300">Server này không hỗ trợ phát tại đây. Vui lòng chọn server khác có cùng tập ở bên dưới.</p></div>
-      :<iframe key={playback.url} src={playback.url} title={title} referrerPolicy="no-referrer" allow="autoplay; fullscreen; picture-in-picture" sandbox="allow-scripts allow-same-origin allow-presentation" allowFullScreen className="w-full aspect-video border-0" />}
+      :<iframe key={playback.url} src={playback.url} title={title} referrerPolicy="no-referrer" allow="autoplay; fullscreen; picture-in-picture" sandbox="allow-scripts allow-same-origin allow-presentation allow-orientation-lock" allowFullScreen className="w-full aspect-video border-0" />}
   </div>;
   return <div ref={containerRef} tabIndex={0} className="relative aspect-video overflow-hidden rounded-xl border border-border bg-black text-white outline-none group [&:fullscreen]:rounded-none [&:fullscreen]:border-0" onPointerDownCapture={e=>{if((e.target as Element).closest('button,input,select'))showControls();}} onFocusCapture={showControls} onPointerMove={e=>{if(e.pointerType==='mouse')showControls();}} onPointerLeave={e=>{if(e.pointerType==='mouse' && playing && !menu && !seeking.current)setControls(false);}}
     onKeyDown={e=>{if((e.target as HTMLElement).matches('input,select,button') || e.ctrlKey || e.altKey || e.metaKey)return;
@@ -242,7 +250,7 @@ export default function AnimeVideo({playback, poster, title, resume, save, next,
         <span className="flex-1" />
         <button onClick={()=>{showControls();setMenu(!menu);}} aria-label="Cài đặt video" title={'Đang phát: '+qualityLabel} aria-expanded={menu} className="flex items-center gap-1.5 p-3 sm:p-1.5 hover:text-primary"><span aria-label="Chất lượng đang phát" className="hidden min-[360px]:inline text-[9px] sm:text-[10px] font-semibold whitespace-nowrap">{activeQuality}</span><Settings2 className="h-5 w-5" /></button>
         {document.pictureInPictureEnabled && <button aria-label="Hình trong hình" onClick={()=>{const v=videoRef.current;if(v)void v.requestPictureInPicture().catch(()=>{});}} className="hidden sm:block p-1.5 hover:text-primary"><PictureInPicture2 className="h-5 w-5" /></button>}
-        <button onClick={fullscreen} aria-label="Toàn màn hình" className="p-3 sm:p-1.5 hover:text-primary">{fullscreenActive?<Minimize className="h-5 w-5" />:<Maximize className="h-5 w-5" />}</button>
+        <button onClick={fullscreen} aria-label={fullscreenActive?'Thoát toàn màn hình':'Toàn màn hình'} className="p-3 sm:p-1.5 hover:text-primary">{fullscreenActive?<Minimize className="h-5 w-5" />:<Maximize className="h-5 w-5" />}</button>
       </div>
     </div>
     {menu && <div className="absolute right-3 bottom-14 z-10 w-60 max-h-[70%] overflow-y-auto scrollbar-hide rounded-xl border border-white/15 bg-zinc-950/95 p-3 shadow-xl backdrop-blur text-xs">

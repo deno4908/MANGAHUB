@@ -15,6 +15,7 @@ vi.mock('hls.js',()=>({default:class FakeHls {
 }}));
 
 const props = () => ({playback:{mode:'hls' as const,url:'https://media.example.test/a.m3u8',episode:'tap-1',server:0,externalOnly:false},poster:'',title:'Anime',save:vi.fn(),next:vi.fn(),retry:vi.fn()});
+const fullscreenDescriptor=Object.getOwnPropertyDescriptor(document,'fullscreenElement');
 beforeEach(()=>{
   mock.supported=false;mock.instances=[];
   vi.spyOn(HTMLMediaElement.prototype,'canPlayType').mockReturnValue('probably');
@@ -23,7 +24,11 @@ beforeEach(()=>{
   vi.spyOn(HTMLMediaElement.prototype,'play').mockResolvedValue();
   useAnimePreferences.setState({rememberPosition:true,autoNext:true,speed:'1',defaultMuted:false,dataMode:'balanced'});
 });
-afterEach(()=>{cleanup();vi.restoreAllMocks();vi.useRealTimers();});
+afterEach(()=>{
+  cleanup();vi.restoreAllMocks();vi.unstubAllGlobals();vi.useRealTimers();
+  if(fullscreenDescriptor)Object.defineProperty(document,'fullscreenElement',fullscreenDescriptor);
+  else Reflect.deleteProperty(document,'fullscreenElement');
+});
 const rect={left:0,top:0,width:300,height:169,right:300,bottom:169,x:0,y:0,toJSON:()=>({})} as DOMRect;
 function pointer(target:Element,type:string,x:number,y=30){
   const event=new Event(type,{bubbles:true,cancelable:true});
@@ -256,4 +261,81 @@ it('falls back to native iOS fullscreen when element fullscreen is unavailable',
   Object.defineProperty(video,'webkitEnterFullscreen',{value:native,configurable:true});
   fireEvent.click(screen.getByRole('button',{name:'Toàn màn hình'}));
   await waitFor(()=>expect(native).toHaveBeenCalledTimes(1));
+});
+
+function orientationApi(lock=vi.fn().mockResolvedValue(undefined),touch=true){
+  const unlock=vi.fn();
+  vi.stubGlobal('screen',{orientation:{lock,unlock}});
+  const media=window.matchMedia('(pointer: coarse)');
+  vi.spyOn(window,'matchMedia').mockReturnValue({...media,matches:touch});
+  return {lock,unlock};
+}
+function setFullscreen(element:Element|null){
+  Object.defineProperty(document,'fullscreenElement',{value:element,configurable:true});
+  fireEvent(document,new Event('fullscreenchange'));
+}
+it('requests landscape only after touch fullscreen succeeds and unlocks on browser back',async()=>{
+  const {view}=await readyPlayer();const orientation=orientationApi();
+  let complete:()=>void=()=>{};
+  const root=view.container.firstElementChild!;
+  Object.defineProperty(root,'requestFullscreen',{value:vi.fn(()=>new Promise<void>(resolve=>{complete=resolve;})),configurable:true});
+  fireEvent.click(screen.getByRole('button',{name:'Toàn màn hình'}));
+  expect(orientation.lock).not.toHaveBeenCalled();
+  act(()=>{Object.defineProperty(document,'fullscreenElement',{value:root,configurable:true});complete();});
+  await waitFor(()=>expect(orientation.lock).toHaveBeenCalledWith('landscape'));
+  setFullscreen(root);
+  expect(orientation.lock).toHaveBeenCalledTimes(1);
+  expect(screen.getByRole('button',{name:'Thoát toàn màn hình'})).toBeInTheDocument();
+  setFullscreen(null);
+  expect(orientation.unlock).toHaveBeenCalledTimes(1);
+  expect(screen.getByRole('button',{name:'Toàn màn hình'})).toBeInTheDocument();
+});
+it('releases landscape when leaving the player even if the lock completes late',async()=>{
+  const {view}=await readyPlayer();
+  let complete:()=>void=()=>{};
+  const orientation=orientationApi(vi.fn(()=>new Promise<void>(resolve=>{complete=resolve;})));
+  setFullscreen(view.container.firstElementChild!);
+  expect(orientation.lock).toHaveBeenCalledWith('landscape');
+  view.unmount();
+  expect(orientation.unlock).toHaveBeenCalledTimes(1);
+  await act(async()=>complete());
+  expect(orientation.unlock).toHaveBeenCalledTimes(2);
+});
+it('keeps fullscreen working when orientation locking is rejected or unsupported',async()=>{
+  const {view}=await readyPlayer();const orientation=orientationApi(vi.fn().mockRejectedValue(new DOMException('Unsupported','NotSupportedError')));
+  setFullscreen(view.container.firstElementChild!);
+  await waitFor(()=>expect(orientation.lock).toHaveBeenCalledTimes(1));
+  expect(screen.getByRole('button',{name:'Thoát toàn màn hình'})).toBeInTheDocument();
+  expect(screen.queryByRole('alert')).toBeNull();
+  setFullscreen(null);
+  vi.stubGlobal('screen',{orientation:{}});
+  setFullscreen(view.container.firstElementChild!);
+  expect(screen.getByRole('button',{name:'Thoát toàn màn hình'})).toBeInTheDocument();
+});
+it('preserves desktop orientation and ignores fullscreen belonging to another element',async()=>{
+  const {view}=await readyPlayer();const orientation=orientationApi(undefined,false);
+  setFullscreen(view.container.firstElementChild!);
+  expect(orientation.lock).not.toHaveBeenCalled();
+  setFullscreen(null);
+  const media=window.matchMedia('');vi.mocked(window.matchMedia).mockReturnValue({...media,matches:true});
+  setFullscreen(document.body);
+  expect(orientation.lock).not.toHaveBeenCalled();
+  expect(orientation.unlock).not.toHaveBeenCalled();
+});
+it('handles native video fullscreen orientation and releases it when native fullscreen ends',async()=>{
+  const {video}=await readyPlayer();const orientation=orientationApi();
+  fireEvent(video,new Event('webkitbeginfullscreen'));
+  expect(orientation.lock).toHaveBeenCalledWith('landscape');
+  fireEvent(video,new Event('webkitendfullscreen'));
+  expect(orientation.unlock).toHaveBeenCalledTimes(1);
+});
+it('permits orientation locking for embedded playback and tracks its fullscreen lifecycle',()=>{
+  const orientation=orientationApi();const p=props();
+  const view=render(<AnimeVideo {...p} playback={{...p.playback,mode:'embed'}} />);
+  const frame=view.container.querySelector('iframe')!;
+  expect(frame.getAttribute('sandbox')?.split(' ')).toContain('allow-orientation-lock');
+  setFullscreen(frame);
+  expect(orientation.lock).toHaveBeenCalledWith('landscape');
+  setFullscreen(null);
+  expect(orientation.unlock).toHaveBeenCalledTimes(1);
 });
