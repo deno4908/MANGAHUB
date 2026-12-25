@@ -742,7 +742,7 @@ const AppContent = () => {
       </div>
     );
   }
-  const isReader = location.pathname.startsWith('/chapter/');
+  const isReader = location.pathname.startsWith('/chapter/') || (isAnimeSite && location.pathname.startsWith('/watch/'));
   const isAdminReview = location.pathname.startsWith('/admin/review/');
   const isBanned = location.pathname === '/banned';
   const isForbidden = location.pathname === '/forbidden';
@@ -782,13 +782,13 @@ const AppContent = () => {
                 <Route path="/bookmarks" element={<ProtectedRoute>{isAnimeSite ? <AnimePage /> : <BookmarksPage />}</ProtectedRoute>} />
                 <Route path="/history" element={<ProtectedRoute>{isAnimeSite ? <AnimePage /> : <HistoryPage />}</ProtectedRoute>} />
                 <Route path="/settings" element={<ProtectedRoute><SettingsPage /></ProtectedRoute>} />
-                <Route path="/notifications" element={<ProtectedRoute><NotificationsPage /></ProtectedRoute>} />
+                <Route path="/notifications" element={<ProtectedRoute>{isAnimeSite ? <AnimePage /> : <NotificationsPage />}</ProtectedRoute>} />
                 <Route path="/upload" element={<ProtectedRoute allowedRoles={['uploader','moderator','admin']}><UploadDashboard /></ProtectedRoute>} />
                 <Route path="/upload/new" element={<ProtectedRoute allowedRoles={['uploader','moderator','admin']}><UploadChapter /></ProtectedRoute>} />
                 <Route path="/upload/editor" element={<ProtectedRoute allowedRoles={['uploader','moderator','admin']}><UploadTranslationStudio /></ProtectedRoute>} />
                 <Route path="/admin" element={<ProtectedRoute allowedRoles={['moderator','admin']}><AdminPanel /></ProtectedRoute>} />
                 <Route path="/admin/review/:id" element={<ProtectedRoute allowedRoles={['moderator','admin']}><AdminChapterReview /></ProtectedRoute>} />
-                <Route path="/rankings" element={<>{isAnimeSite ? <Navigate to="/anime" replace /> : <RankingsPage />}</>} />
+                <Route path="/rankings" element={isAnimeSite ? <ProtectedRoute><AnimePage /></ProtectedRoute> : <RankingsPage />} />
                 <Route path="/login" element={<GuestRoute><LoginPage /></GuestRoute>} />
                 <Route path="/register" element={<GuestRoute><RegisterPage /></GuestRoute>} />
                 <Route path="/forgot-password" element={<GuestRoute><ForgotPasswordPage /></GuestRoute>} />

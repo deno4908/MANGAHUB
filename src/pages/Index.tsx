@@ -1,3 +1,4 @@
+import Section from '@/components/manga/CatalogSection';
 import { useFmpOwner } from '@/hooks/useFmpOwner';
 import { useMixedBrowsePrefetch } from '@/hooks/useMixedBrowsePrefetch';
 import { mixedFilters } from '@/lib/mixedBrowse';
@@ -12,7 +13,7 @@ import { useLibraryOwner, useLibraryPreview } from '@/hooks/usePrivateLibrary';
 import { useUserStore } from '@/store/userStore';
 import MangaGrid from '@/components/manga/MangaGrid';
 import HeroSlider from '@/components/manga/HeroSlider';
-import GenreCloud from '@/components/manga/GenreCloud';
+import GenreCloud, { GenreSection } from '@/components/manga/GenreCloud';
 import { AlertTriangle, ArrowRight, Bell, CalendarDays, Wrench, X } from 'lucide-react';
 import { announcementApi, mangaApi, ratingApi, subscribeHomepageRefresh } from '@/lib/api';
 import {
@@ -1792,33 +1793,11 @@ const Index = () => {
           {isHomeSynchronizedLoading ? <SkeletonGrid /> : <MangaGrid manga={latestHomeDisplay.slice(0, 6)} lazyBatch={false} animateEntrance={false} deferCovers />}
         </Section>
 
-        <section>
-          <div className="flex items-center gap-3 mb-4">
-            <div className="accent-line" />
-            <h2 className="ed-heading text-2xl">Thể loại</h2>
-          </div>
-          <div className="ed-card p-5">
-            <GenreCloud />
-          </div>
-        </section>
+        <GenreSection><GenreCloud /></GenreSection>
       </div>
     </div>
   );
 };
 
-const Section = ({ title, link, children }: { title: string; link: string; children: React.ReactNode }) => (
-  <section>
-    <div className="flex items-center justify-between mb-5">
-      <div className="flex items-center gap-3">
-        <div className="accent-line" />
-        <h2 className="ed-heading text-2xl">{title}</h2>
-      </div>
-      <Link to={link} className="flex items-center gap-1 text-xs text-primary font-semibold hover:underline transition-all">
-        Xem tất cả <ArrowRight className="w-3 h-3" />
-      </Link>
-    </div>
-    {children}
-  </section>
-);
 
 export default Index;

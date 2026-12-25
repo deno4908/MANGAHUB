@@ -123,6 +123,25 @@ const FilterPanel = () => {
   const statuses = isMangaDexSource || isAllSources
     ? ['ongoing', 'completed', 'hiatus', 'cancelled'] as const
     : ['ongoing', 'completed'] as const;
+  return <FilterPanelView filters={filters} setFilter={setFilter} resetFilters={resetFilters}
+    categories={categories} toggleGenre={toggleGenre} statuses={statuses} isMangaDexSource={isMangaDexSource}
+    genreError={isLibrary && genres.isError && <button className="text-sm text-primary" onClick={() => genres.refetch()}>Tải lại thể loại</button>} />;
+};
+
+type FilterState = ReturnType<typeof useMangaStore.getState>['filters'];
+export const FilterPanelView = ({ filters, setFilter, resetFilters, categories, toggleGenre,
+  statuses = ['ongoing', 'completed'], isMangaDexSource = false, genreError, statusLabels = statusVi,
+}: {
+  filters: FilterState;
+  setFilter: ReturnType<typeof useMangaStore.getState>['setFilter'];
+  resetFilters: () => void;
+  categories: { slug: string; name: string; group?: string }[];
+  toggleGenre: (slug: string) => void;
+  statuses?: readonly string[];
+  isMangaDexSource?: boolean;
+  genreError?: React.ReactNode;
+  statusLabels?: Record<string, string>;
+}) => {
   const years = Array.from({ length: 10 }, (_, i) => new Date().getFullYear() - i);
   const sorts = [
     { value: 'popular' as const, label: 'Phổ biến', icon: TrendingUp },
@@ -190,7 +209,7 @@ const FilterPanel = () => {
       <div>
         <h4 className="text-xs font-bold mb-2 text-foreground/80 uppercase tracking-wider">Thể loại</h4>
         <div className="space-y-3">
-          {isLibrary && genres.isError && <button className="text-sm text-primary" onClick={() => genres.refetch()}>Tải lại thể loại</button>}
+          {genreError}
           {(isMangaDexSource ? MANGADEX_TAG_GROUPS : [{ group: 'all', label: '' }]).map(section => (
             <div key={section.group}>
               {section.label && <h5 className="mb-1.5 text-xs font-semibold text-muted-foreground">{section.label}</h5>}
@@ -216,14 +235,14 @@ const FilterPanel = () => {
           {statuses.map(s => (
             <button
               key={s}
-              onClick={() => setFilter('status', filters.status === s ? null : s)}
+              onClick={() => setFilter('status', filters.status === s ? null : s as FilterState['status'])}
               className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
                 filters.status === s
                   ? 'bg-primary text-primary-foreground comic-shadow'
                   : 'bg-secondary text-muted-foreground hover:text-foreground border border-border/50'
               }`}
             >
-              {statusVi[s] || (s === 'cancelled' ? 'Đã huỷ' : s)}
+              {statusLabels[s] || (s === 'cancelled' ? 'Đã huỷ' : s)}
             </button>
           ))}
         </div>

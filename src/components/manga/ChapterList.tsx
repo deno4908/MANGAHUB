@@ -15,6 +15,7 @@ interface ChapterListProps {
   onNavigateChapter?: (ch: Chapter) => void;
   onPrepareChapter?: (id: string) => void;
   onOpenChapter?: (id: string) => void;
+  unitLabel?: string;
 }
 
 const CHAPTERS_PER_PAGE = 100;
@@ -53,6 +54,7 @@ const ChapterList = ({
   onNavigateChapter,
   onPrepareChapter,
   onOpenChapter,
+  unitLabel = 'Chương',
 }: ChapterListProps) => {
   const [sortAsc, setSortAsc] = useState(defaultSortAsc);
   const [page, setPage] = useState(1);
@@ -98,8 +100,8 @@ const ChapterList = ({
   return (
     <div>
       <div id="chapter-list-top" className="flex items-center justify-between mb-4">
-        <h3 className="text-lg font-comic text-gradient">{chapters.length} Chương
-          {showLatest && <span className="ml-2 text-xs font-medium text-muted-foreground">Mới nhất · Chương {newest.number}</span>}
+        <h3 className="text-lg font-comic text-gradient">{chapters.length} {unitLabel}
+          {showLatest && <span className="ml-2 text-xs font-medium text-muted-foreground">Mới nhất · {unitLabel} {newest.number}</span>}
         </h3>
         <div className="flex items-center gap-2">
           {totalPages > 1 && (
@@ -143,9 +145,9 @@ const ChapterList = ({
                 <BookOpen className="w-4 h-4 text-muted-foreground group-hover:text-primary transition-colors" />
                 <div>
                   <span className="text-sm font-semibold group-hover:text-primary transition-colors">
-                    {ch.number < 0 ? ch.title : `Chương ${ch.number}`}
+                    {ch.number < 0 ? ch.title : `${unitLabel} ${ch.number}`}
                   </span>
-                  {ch.number >= 0 && ch.title !== `Chapter ${ch.number}` && ch.title !== `Chương ${ch.number}` && (
+                  {ch.number >= 0 && ch.title !== `Chapter ${ch.number}` && ch.title !== `Chương ${ch.number}` && ch.title !== `${unitLabel} ${ch.number}` && (
                     <span className="text-xs text-muted-foreground ml-2">- {ch.title}</span>
                   )}
                 </div>

@@ -1,6 +1,7 @@
 import { privateSource, libraryBook } from '@/lib/fmp';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useState, useEffect } from 'react';
+import type { ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowRight, ChevronLeft, ChevronRight, Star } from 'lucide-react';
 import { Manga } from '@/types/manga';
@@ -11,11 +12,21 @@ import { resolveSavedMangaCover } from '@/lib/savedManga';
 
 const DEFAULT_COVER_FALLBACK = '/no-cover.svg';
 
-const HeroSlider = ({ manga }: { manga: Manga[] }) => {
+export interface HeroPresentation {
+  actionLabel: string;
+  detailPath: (item: Manga) => string;
+  playPath: (item: Manga) => string;
+  releaseLabel: (item: Manga) => string;
+  ratingLabel?: (item: Manga) => string;
+  cover?: (item: Manga, className: string) => ReactNode;
+}
+
+const HeroSlider = ({ manga, presentation }: { manga: Manga[]; presentation?: HeroPresentation }) => {
   const [current, setCurrent] = useState(0);
   const items = manga.slice(0, 5);
 
   useEffect(() => {
+    if (items.length < 2) return;
     const timer = setInterval(() => setCurrent(prev => (prev + 1) % items.length), 6000);
     return () => clearInterval(timer);
   }, [items.length]);
@@ -76,10 +87,10 @@ const HeroSlider = ({ manga }: { manga: Manga[] }) => {
     <div className="relative w-full h-[320px] md:h-[420px] rounded-lg overflow-hidden group border border-border">
       <AnimatePresence mode="wait">
         <motion.div key={m.id} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.5 }} className="absolute inset-0">
-          <OptimizedImage src={heroCoverSrc} fallbackSrc={heroCoverFallbackSrc} fallbackDelayMs={isMangaDexManga ? 12000 : undefined} maxRetries={isMangaDexManga ? 5 : 2} alt={m.title} className="w-full h-full object-cover scale-115 blur-[2px] opacity-85" priority />
+          {presentation?.cover ? presentation.cover(m, 'w-full h-full object-cover scale-115 blur-[2px] opacity-85') : <OptimizedImage src={heroCoverSrc} fallbackSrc={heroCoverFallbackSrc} fallbackDelayMs={isMangaDexManga ? 12000 : undefined} maxRetries={isMangaDexManga ? 5 : 2} alt={m.title} className="w-full h-full object-cover scale-115 blur-[2px] opacity-85" priority />}
           <div className="absolute inset-0 bg-[radial-gradient(circle_at_center,rgba(255,255,255,0.10)_0%,rgba(255,255,255,0)_70%)]" />
           <div className="absolute inset-0 p-0 md:p-1">
-            <OptimizedImage src={heroCoverSrc} fallbackSrc={heroCoverFallbackSrc} fallbackDelayMs={isMangaDexManga ? 12000 : undefined} maxRetries={isMangaDexManga ? 5 : 2} alt={m.title} className="w-full h-full object-contain scale-[1.03] brightness-95 saturate-100 drop-shadow-[0_10px_30px_rgba(0,0,0,0.35)]" priority />
+            {presentation?.cover ? presentation.cover(m, 'w-full h-full object-contain scale-[1.03] brightness-95 saturate-100 drop-shadow-[0_10px_30px_rgba(0,0,0,0.35)]') : <OptimizedImage src={heroCoverSrc} fallbackSrc={heroCoverFallbackSrc} fallbackDelayMs={isMangaDexManga ? 12000 : undefined} maxRetries={isMangaDexManga ? 5 : 2} alt={m.title} className="w-full h-full object-contain scale-[1.03] brightness-95 saturate-100 drop-shadow-[0_10px_30px_rgba(0,0,0,0.35)]" priority />}
           </div>
           <div className="absolute inset-0 bg-gradient-to-r from-foreground/84 via-foreground/62 to-transparent" />
           <div className="absolute inset-0 bg-gradient-to-t from-foreground/52 via-transparent to-transparent" />
@@ -94,14 +105,14 @@ const HeroSlider = ({ manga }: { manga: Manga[] }) => {
                 Nổi bật
               </span>
               <span className="flex items-center gap-1 text-xs font-bold text-manga-yellow">
-                <Star className="w-3 h-3 fill-manga-yellow" /> {m.ratingPending ? '…' : Number(m.rating).toFixed(1)}
+                <Star className="w-3 h-3 fill-manga-yellow" /> {presentation?.ratingLabel ? presentation.ratingLabel(m) : m.ratingPending ? '…' : Number(m.rating).toFixed(1)}
               </span>
             </div>
             <h2 className="ed-heading text-3xl md:text-5xl text-white mb-1 line-clamp-2 leading-[1.1]">{m.title}</h2>
             {m.altTitle && <p className="text-sm text-white/70 mb-2">{m.altTitle}</p>}
             {chapterLabel && (
               <p className="text-xs text-white/80 font-semibold mb-2">
-                {chapterLabel}
+                {presentation ? presentation.releaseLabel(m) : chapterLabel}
               </p>
             )}
             <p className="text-sm text-white/80 line-clamp-2 mb-4 max-w-md">{m.description}</p>
@@ -113,13 +124,13 @@ const HeroSlider = ({ manga }: { manga: Manga[] }) => {
               ))}
             </div>
             <div className="flex gap-3">
-              <Link to={readNowTarget}
-                state={readNowState}
+              <Link to={presentation ? presentation.playPath(m) : readNowTarget}
+                state={presentation ? undefined : readNowState}
                 className="px-5 py-2 rounded-lg bg-primary text-primary-foreground font-bold text-sm hover:brightness-110 transition-all flex items-center gap-2">
-                Đọc ngay <ArrowRight className="w-4 h-4" />
+                {presentation?.actionLabel || 'Đọc ngay'} <ArrowRight className="w-4 h-4" />
               </Link>
-              <Link to={detailPath}
-                state={privateItem ? undefined : { previewManga: m }}
+              <Link to={presentation ? presentation.detailPath(m) : detailPath}
+                state={presentation || privateItem ? undefined : { previewManga: m }}
                 className="px-5 py-2 rounded-lg bg-white/15 text-white font-bold text-sm hover:bg-white/25 transition-all border border-white/25">
                 Chi tiết
               </Link>

@@ -1,3 +1,4 @@
+import CatalogCard, { CatalogMetrics } from './CatalogCard';
 import { useFmpOwner } from '@/hooks/useFmpOwner';
 import { privateSource, libraryBook } from '@/lib/fmp';
 import { Link } from 'react-router-dom';
@@ -238,21 +239,7 @@ const CardView = ({ manga, owner, index = 0, variant = 'default', animateEntranc
       : rawViewCount;
   const viewCountLabel = manga.viewsPending ? '…' : formatCompactViews(viewCount);
   const fullViewCountLabel = manga.viewsPending ? 'Đang tải lượt xem' : `${viewCount.toLocaleString('vi-VN')} lượt xem`;
-  const coverMetrics = (
-    <div className="absolute top-2 right-2 flex flex-col items-end gap-1">
-      <div className="flex items-center gap-0.5 bg-card/90 backdrop-blur-sm rounded px-1.5 py-0.5 border border-border">
-        <Star className="w-3 h-3 text-manga-yellow fill-manga-yellow" />
-        <span className="text-[10px] font-bold">{ratingLabel}</span>
-      </div>
-      <div
-        className="flex items-center gap-0.5 bg-card/90 backdrop-blur-sm rounded px-1.5 py-0.5 border border-border"
-        title={fullViewCountLabel}
-      >
-        <Eye className="w-3 h-3 text-primary" />
-        <span className="text-[10px] font-bold">{viewCountLabel}</span>
-      </div>
-    </div>
-  );
+  const coverMetrics = <CatalogMetrics rating={ratingLabel} views={viewCountLabel} viewTitle={fullViewCountLabel} />;
 
   const prefetchDetail = useCallback((opening = false) => {
     const network = (navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
@@ -463,47 +450,10 @@ const CardView = ({ manga, owner, index = 0, variant = 'default', animateEntranc
         </a>
       ) : (
       <Link to={detailPath} state={detailLinkState} className="group block h-full" {...detailIntent}>
-        <div className="ed-card h-full flex flex-col">
-          <div className="relative aspect-[2/3] overflow-hidden">
-            <OptimizedImage src={coverSrc} fallbackSrc={coverFallbackSrc} fallbackDelayMs={coverFallbackDelayMs} maxRetries={coverMaxRetries} alt={manga.title} className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105" priority={coverPriority} rootMargin="320px" />
-            
-            {/* Hover overlay */}
-            <div className="absolute inset-0 bg-gradient-to-t from-foreground/90 via-foreground/40 to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-300 flex flex-col justify-end p-3">
-              <span className="inline-flex items-center gap-1 text-[11px] font-bold text-primary-foreground bg-primary px-3 py-1 rounded w-fit">
-                Đọc ngay <ArrowRight className="w-3 h-3" />
-              </span>
-            </div>
-
-            {/* Status */}
-            <div className="absolute top-2 left-2">
-              <span className={`tag-pill ${statusClass[manga.status] || 'tag-pill'}`}>
-                {statusVi[manga.status]}
-              </span>
-            </div>
-
-            {/* Rating */}
-            {coverMetrics}
-          </div>
-
-          <div className="p-2.5 flex flex-col flex-1">
-            <h3 className="text-[13px] font-semibold line-clamp-2 leading-snug min-h-[36px] group-hover:text-primary transition-colors">
-              {manga.title}
-            </h3>
-            <p className="text-[10px] text-muted-foreground font-medium mt-1 truncate min-h-[16px]">
-              {chapterMetaLabel}
-            </p>
-            {manga.myRating != null && (
-              <p className="text-[10px] font-semibold text-primary mt-1">Bạn: {manga.myRating}★</p>
-            )}
-            <div className="flex flex-wrap gap-1 mt-auto pt-1.5 min-h-[24px]">
-              {displayTags.slice(0, 2).map(g => (
-                <span key={g} className="px-1.5 py-0.5 rounded text-[8px] bg-muted text-muted-foreground font-medium uppercase tracking-wide">
-                  {g}
-                </span>
-              ))}
-            </div>
-          </div>
-        </div>
+        <CatalogCard title={manga.title} cover={<OptimizedImage src={coverSrc} fallbackSrc={coverFallbackSrc} fallbackDelayMs={coverFallbackDelayMs} maxRetries={coverMaxRetries} alt={manga.title} className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105" priority={coverPriority} rootMargin="320px" />}
+          status={<span className={`tag-pill ${statusClass[manga.status] || 'tag-pill'}`}>{statusVi[manga.status]}</span>}
+          metrics={coverMetrics} meta={chapterMetaLabel} tags={displayTags}
+          extra={manga.myRating != null && <p className="text-[10px] font-semibold text-primary mt-1">Bạn: {manga.myRating}★</p>} />
       </Link>
       )}
     </motion.div>

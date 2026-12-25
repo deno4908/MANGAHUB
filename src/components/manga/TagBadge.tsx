@@ -8,6 +8,7 @@ interface TagBadgeProps {
 const TagBadge = ({ tag, active, onClick, onMouseEnter }: TagBadgeProps) => {
   return (
     <button
+      aria-pressed={active}
       onClick={onClick}
       onMouseEnter={onMouseEnter}
       className={`px-3 py-1 rounded-full text-xs font-medium transition-all ${

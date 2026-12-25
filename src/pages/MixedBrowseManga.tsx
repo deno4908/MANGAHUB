@@ -1,10 +1,9 @@
+import BrowseLayout from '@/components/manga/BrowseLayout';
 import { useFmpOwner } from '@/hooks/useFmpOwner';
 import { privateSource, isFmp } from '@/lib/fmp';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { AnimatePresence, motion } from 'framer-motion';
-import { SlidersHorizontal, X } from 'lucide-react';
 import { useMangaStore } from '@/store/mangaStore';
 import { useSettingsStore } from '@/store/settingsStore';
 import { mangaApi } from '@/lib/api';
@@ -19,7 +18,6 @@ import { MangaGridSkeleton } from '@/components/manga/Skeletons';
 export default function MixedBrowseManga() {
   const client = useQueryClient();
   const [params, setParams] = useSearchParams();
-  const [showFilter, setShowFilter] = useState(false);
   const filters = useMangaStore(state => state.filters);
   const mature = useSettingsStore(state => state.settings.privacy.showMatureContent);
   const dcn = useLibraryOwner();
@@ -77,21 +75,8 @@ export default function MixedBrowseManga() {
     ? Math.ceil((data.publicCount + count.data.count) / 24) : data?.totalPages;
   const pageIntent = useMixedBrowsePrefetch(query.isSuccess && !query.isPlaceholderData, selected, mature,
     [page + 1, page + 2].filter(number => number <= (totalPages || 0)), owner, onlyLibrary);
-  return <div className="container mx-auto px-4 py-8" data-browse-scroll data-browse-ready={query.isSuccess}>
-    <div className="flex items-center justify-between mb-6">
-      <div className="flex items-center gap-3"><div className="accent-line" /><h1 className="ed-heading text-2xl">Khám Phá Truyện</h1></div>
-      <button onClick={() => setShowFilter(!showFilter)} className="lg:hidden flex items-center gap-2 px-3 py-2 rounded-lg bg-muted text-sm font-medium text-muted-foreground hover:text-foreground transition-colors border border-border">
-        {showFilter ? <X className="w-4 h-4" /> : <SlidersHorizontal className="w-4 h-4" />} Bộ lọc
-      </button>
-    </div>
-    <BrowseSourceTabs active={active} onChange={changeSource} />
-    <div className="flex gap-8">
-      <div className="hidden lg:block w-64 shrink-0"><div className="sticky top-20 ed-card p-4"><FilterPanel /></div></div>
-      <AnimatePresence>{showFilter && <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }} exit={{ opacity: 0, height: 0 }} className="lg:hidden fixed inset-x-0 top-0 z-40 bg-card/95 backdrop-blur-md border-b border-border p-4 overflow-y-auto max-h-[70vh] pt-16">
-        <div className="flex items-center justify-between mb-3"><span className="text-sm font-bold">Bộ lọc</span><button onClick={() => setShowFilter(false)} className="p-1.5 rounded-lg hover:bg-secondary transition-colors"><X className="w-4 h-4" /></button></div>
-        <FilterPanel />
-      </motion.div>}</AnimatePresence>
-      <div className="flex-1 min-w-0">
+  return <BrowseLayout title="Khám Phá Truyện" ready={query.isSuccess}
+    tabs={<BrowseSourceTabs active={active} onChange={changeSource} />} filters={<FilterPanel />}>
         {query.isPending ? <MangaGridSkeleton count={24} /> : query.isError && !data ? <div role="alert" className="py-16 text-center text-muted-foreground">
           <p>Chưa tải được danh sách truyện. Vui lòng thử lại.</p>
           <button className="mt-4 text-primary" onClick={() => query.refetch()}>Thử lại</button>
@@ -101,7 +86,5 @@ export default function MixedBrowseManga() {
           {!data.items.length && <p className="py-16 text-center text-muted-foreground">Không tìm thấy truyện phù hợp.</p>}
           <div className="mt-8"><MangaPagination currentPage={data.currentPage} totalPages={totalPages || data.totalPages} onPageChange={changePage} onPageIntent={pageIntent} /></div>
         </>}
-      </div>
-    </div>
-  </div>;
+  </BrowseLayout>;
 }

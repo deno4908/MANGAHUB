@@ -15,7 +15,7 @@ vi.mock('@/store/userStore', () => ({ useUserStore: (select: (state: unknown) =>
 vi.mock('@/hooks/useCardMetadata', () => ({ useCardMetadata: (item: unknown) => item,
   useCanonicalMangaRecords: (items: unknown) => items }));
 vi.mock('@/hooks/useCardChapter', () => ({ useCardChapter: (item: unknown) => item }));
-vi.mock('@/components/manga/GenreCloud', () => ({ default: () => null }));
+vi.mock('@/components/manga/GenreCloud', async importOriginal => ({ ...await importOriginal<typeof import('@/components/manga/GenreCloud')>(), default: () => null }));
 vi.mock('framer-motion', async () => {
   const { forwardRef } = await import('react');
   const component = (tag: string) => forwardRef(({ initial, animate, exit, transition, whileInView, viewport, ...props }: any, ref: any) => {

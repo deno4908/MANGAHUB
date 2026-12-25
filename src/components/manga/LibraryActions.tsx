@@ -6,10 +6,11 @@ interface Props {
   handleToggleFollow: () => void;
   handleToggleBookmark: () => void;
   disabled?: boolean;
+  bookmarkLabel?: string;
 }
 
 export default function LibraryActions({
-  isFollowed, isBookmarked, handleToggleFollow, handleToggleBookmark, disabled,
+  isFollowed, isBookmarked, handleToggleFollow, handleToggleBookmark, disabled, bookmarkLabel = 'Lưu truyện',
 }: Props) {
   return <>
     <button
@@ -30,7 +31,7 @@ export default function LibraryActions({
       }`}
     >
       <Bookmark className={`w-4 h-4 ${isBookmarked ? 'fill-current' : ''}`} />
-      {isBookmarked ? 'Đã lưu' : 'Lưu truyện'}
+      {isBookmarked ? 'Đã lưu' : bookmarkLabel}
     </button>
   </>;
 }
