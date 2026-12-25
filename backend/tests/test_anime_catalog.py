@@ -51,6 +51,14 @@ def test_vietnamese_title_collation_preserves_distinct_letters_and_drops_tones()
     assert sorted(['World', 'Jojo', 'Fantasy', 'Zeta', 'Iron'], key=catalog.title_key) == ['Fantasy', 'Iron', 'Jojo', 'World', 'Zeta']
 
 
+def test_global_a_z_matches_browser_collation_for_spaces_punctuation_and_foreign_accents():
+    titles = ('Abc', 'A Dark', 'Über', 'Uzumaki', 'Zeta')
+    if catalog._alphabetical_ranks(tuple(sorted(titles))) is None:
+        pytest.skip('The optional Node runtime is unavailable')
+    result = catalog.page([film(i, title=title) for i, title in enumerate(titles)], sort='alphabetical')
+    assert [row['title'] for row in result['items']] == ['Abc', 'A Dark', 'Über', 'Uzumaki', 'Zeta']
+
+
 def test_filters_apply_before_pagination_and_can_combine_year_and_genre():
     rows = [film(i, year=2026 if i % 2 else 2025, episodeLabel='Hoàn tất (2/2)') for i in range(110)]
     result = catalog.page(rows, year='2026', genres='action', status='completed')

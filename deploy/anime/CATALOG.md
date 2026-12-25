@@ -17,7 +17,10 @@ the shared CDN must never cache a personalized catalog response.
 ## Ordering and pagination
 
 - A–Z orders the full indexed catalog using Vietnamese letters and natural
-  numeric ordering, then selects a page. Changing filters resets to page 1.
+  numeric ordering, then selects a page. The existing Node runtime supplies the
+  same `Intl.Collator` settings as the browser template, including ignored
+  spaces/punctuation. Title ranks are cached across pages and view updates.
+  Changing filters resets to page 1.
 - Popular and rating use MangaHub's view and user-rating counters, matching
   the card labels. Unrated films keep their latest-order baseline. External
   IMDb scores do not become MangaHub user votes.

@@ -13,6 +13,8 @@ import math
 import os
 from pathlib import Path
 import re
+import subprocess
+import threading
 import time
 import unicodedata
 
@@ -30,6 +32,7 @@ _tasks = set()
 _metrics = None
 _retry_after = {}
 _limits = {}
+_sort_lock = threading.Lock()
 
 
 def normalise(value):
@@ -57,6 +60,35 @@ def title_key(value):
                 letters.append(1 if char.isspace() else weights.get(base, ord(char) + 100))
             parts.append((1, tuple(letters)))
     return tuple(parts)
+
+
+@lru_cache(maxsize=4)
+def _cached_alphabetical_ranks(titles):
+    # Use the same collation as the existing browser template. Cache by title
+    # set, so pagination and counter updates never start another process.
+    script = """const fs=require('node:fs');
+const titles=JSON.parse(fs.readFileSync(0,'utf8'));
+const c=new Intl.Collator('vi',{sensitivity:'base',numeric:true,ignorePunctuation:true});
+titles.sort(c.compare);
+let group=0,previous=null;
+process.stdout.write(JSON.stringify(titles.map(title=>{
+  if(previous!==null && c.compare(previous,title)!==0)group++;
+  previous=title;return [title,group];
+})));"""
+    try:
+        result = subprocess.run(['node', '--input-type=commonjs', '-e', script], input=json.dumps(titles), text=True, encoding='utf8',
+                                capture_output=True, timeout=3, check=True)
+        ranks = dict(json.loads(result.stdout))
+        if set(ranks) != set(titles) or any(not isinstance(rank, int) for rank in ranks.values()):
+            return None
+        return ranks
+    except (OSError, ValueError, TypeError, subprocess.SubprocessError):
+        return None
+
+
+def _alphabetical_ranks(titles):
+    with _sort_lock:
+        return _cached_alphabetical_ranks(titles)
 
 
 def _card(row, source, rank):
@@ -330,7 +362,10 @@ def page(rows, *, number=1, sort='latest', keyword='', genres='', year='', statu
     # Latest/relevance is source order, interleaved only when update timestamps are unavailable.
     result.sort(key=lambda row: (row['sourceRank'], row['catalogSource'], row['slug']))
     if sort == 'alphabetical':
-        result.sort(key=lambda row: (title_key(row.get('title') or row.get('name') or ''), row['catalogSource'], row['slug']))
+        titles = tuple(sorted({str(row.get('title') or row.get('name') or '') for row in result}))
+        ranks = _alphabetical_ranks(titles)
+        result.sort(key=lambda row: (ranks[str(row.get('title') or row.get('name') or '')] if ranks is not None
+            else title_key(row.get('title') or row.get('name') or ''), row['catalogSource'], row['slug']))
     elif sort == 'popular':
         result.sort(key=lambda row: -row.get('localViews', 0))
     elif sort == 'rating':
