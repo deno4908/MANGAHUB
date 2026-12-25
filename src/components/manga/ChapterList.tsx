@@ -13,6 +13,7 @@ interface ChapterListProps {
   readerChapters?: Chapter[];
   readerChapterSourceFilter?: string;
   onNavigateChapter?: (ch: Chapter) => void;
+  onPrepareChapter?: (id: string) => void;
   onOpenChapter?: (id: string) => void;
 }
 
@@ -50,6 +51,7 @@ const ChapterList = ({
   readerChapters,
   readerChapterSourceFilter,
   onNavigateChapter,
+  onPrepareChapter,
   onOpenChapter,
 }: ChapterListProps) => {
   const [sortAsc, setSortAsc] = useState(defaultSortAsc);
@@ -127,6 +129,13 @@ const ChapterList = ({
             transition={{ delay: Math.min(i * 0.01, 0.5) }}
           >
             <button
+              onPointerDown={onPrepareChapter && (event => {
+                if (event.pointerType === 'mouse' && event.button === 0) onPrepareChapter(ch.id);
+              })}
+              onPointerUp={onPrepareChapter && (event => {
+                // A touch scroll cancels the pointer before release.
+                if (event.pointerType !== 'mouse' && event.isPrimary) onPrepareChapter(ch.id);
+              })}
               onClick={() => handleChapterClick(ch)}
               className="w-full flex items-center justify-between px-4 py-3 rounded-xl hover:bg-secondary/80 transition-all group border border-transparent hover:border-border/50 text-left"
             >

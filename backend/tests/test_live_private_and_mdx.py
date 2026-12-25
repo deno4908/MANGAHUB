@@ -170,6 +170,20 @@ def test_large_detail_uses_only_the_book_and_preserves_tags_dates_and_metadata(m
     assert parser.parse(html, url) == actual
 
 
+def test_overlapping_chapter_requests_share_only_the_inflight_result(monkeypatch):
+    from fastapi_app.routers.private_library import _live_chapter
+
+    async def check():
+        read = AsyncMock(return_value={"pages": ["sample"]})
+        monkeypatch.setattr(live, "chapter", read)
+        first, second = await asyncio.gather(_live_chapter("test"), _live_chapter("test"))
+        assert first == second and first is not second
+        read.assert_awaited_once_with("test")
+        await _live_chapter("test")
+        assert read.await_count == 2
+    asyncio.run(check())
+
+
 def test_tag_warmup_is_bounded_and_defers_to_inflight_books(monkeypatch):
     from fastapi_app.routers.private_library import _TagQueue
     import time
@@ -189,6 +203,9 @@ def test_tag_warmup_is_bounded_and_defers_to_inflight_books(monkeypatch):
         assert list(queue.pending) == ["first", "second"]
         queue.offer(str(i) for i in range(90))
         queue.offer(["overflow"])
+        assert len(queue.pending) == 32
+        queue.offer(["first", "current", "known", "second", "current"], first=True)
+        assert list(queue.pending)[:3] == ["first", "current", "second"]
         assert len(queue.pending) == 32
         worker = asyncio.create_task(queue.run())
         try:

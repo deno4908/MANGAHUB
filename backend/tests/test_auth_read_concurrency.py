@@ -14,6 +14,43 @@ from fastapi_app import dependencies as auth
 PROFILE_READER = auth._fetch_auth_profile
 
 
+def test_library_settings_are_live_and_never_cached(provider):
+    query = Mock()
+    for method in ("select", "eq", "single"):
+        getattr(query, method).return_value = query
+    auth._supabase_admin.table = Mock(return_value=query)
+    yes = {"show_mature_content": True}
+    for settings, expected in [(yes, True), (None, False), ([yes], True), ([], False),
+                               ([yes, yes], False), ({"show_mature_content": 1}, False),
+                               ({"show_mature_content": False}, False)]:
+        query.execute.return_value = SimpleNamespace(data={"role": "admin", "user_settings": settings})
+        user = asyncio.run(auth.authorize_api_request("Bearer valid", minimum_role="admin"))
+        assert user["_library_opt_in"] is expected
+        assert "user_settings" not in auth._profile_cache["reader"][1]
+        assert "_library_opt_in" not in auth._auth_cache["valid"][1]
+    assert query.execute.call_count == 7
+    assert "user_settings(show_mature_content)" in query.select.call_args.args[0]
+    assert "session_revoked_at" in query.select.call_args.args[0]
+    for profile in ({"role": "reader"}, {"role": "admin", "is_banned": True}):
+        query.execute.return_value = SimpleNamespace(data=dict(profile, user_settings=yes))
+        with pytest.raises(HTTPException) as exc:
+            asyncio.run(auth.authorize_api_request("Bearer valid", minimum_role="admin"))
+        assert exc.value.status_code == 403
+
+
+def test_library_schema_fallback_rechecks_profile_and_preserves_cutoffs(provider, monkeypatch):
+    query = Mock()
+    for method in ("select", "eq", "single"):
+        getattr(query, method).return_value = query
+    auth._supabase_admin.table = Mock(return_value=query)
+    monkeypatch.setattr(auth, "_fetch_auth_profile", PROFILE_READER)
+    query.execute.side_effect = [APIError({"code": "PGRST200", "message": "missing relationship"}),
+                                 SimpleNamespace(data={"role": "admin"})]
+    user = asyncio.run(auth.authorize_api_request("Bearer valid", minimum_role="admin"))
+    assert "_library_opt_in" not in user
+    assert "session_revoked_at" in query.select.call_args.args[0]
+
+
 @pytest.fixture
 def provider(monkeypatch):
     client = SimpleNamespace(auth=SimpleNamespace(get_user=Mock(return_value=SimpleNamespace(

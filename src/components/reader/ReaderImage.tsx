@@ -37,6 +37,7 @@ const ReaderImage = memo(({ src, alt, index, imageFit, pageGap, onVisible, prior
   const imgRef = useRef<HTMLDivElement>(null);
   const resourceRef = useRef<ReturnType<typeof acquireReaderImage>>();
   const began = useRef(0);
+  const nativeStart = useRef(0);
   const failedAt = useRef(0);
   const retryAfterAt = useRef(0);
   const wasVisible = useRef(priority);
@@ -136,6 +137,10 @@ const ReaderImage = memo(({ src, alt, index, imageFit, pageGap, onVisible, prior
     return () => window.clearTimeout(timer);
   }, [key, activeSrc, inView, loaded, error, waiting, failed, managed]);
 
+  useEffect(() => {
+    if (dcn && firstProxyFallback && !attempt && inView && !managed) nativeStart.current = performance.now();
+  }, [key, dcn, firstProxyFallback, attempt, inView, managed]);
+
   // A native CDN request can hang without firing onError. Give only
   // one visible, still blank page an early turn on the normal proxy route.
   // Keep the existing deadline for pages that have started decoding.
@@ -143,14 +148,19 @@ const ReaderImage = memo(({ src, alt, index, imageFit, pageGap, onVisible, prior
     if (!firstProxyFallback || attempt || !visible || !inView || managed || loaded || waiting || error) return;
     const connection = (navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
     if (!dcn && (connection?.saveData || connection?.effectiveType?.endsWith('2g'))) return;
+    const constrained = connection?.saveData || connection?.effectiveType?.endsWith('2g');
+    // Time spent loading ahead counts too. Allow already downloaded images
+    // a frame to decode after a scroll before considering recovery.
+    const deadline = constrained ? 5000 : connection?.effectiveType === '3g' ? 2500 : 1800;
+    const delay = dcn ? Math.max(100, deadline - (performance.now() - nativeStart.current))
+      : connection?.effectiveType === '3g' ? 5_000 : 3_500;
     const timer = window.setTimeout(() => {
       const image = imgRef.current?.querySelector('img');
       if (!image || image.complete || image.naturalWidth || document.hidden || navigator.onLine === false ||
           (!dcn && performance.now() < nextVisibleRecovery)) return;
       if (!dcn) nextVisibleRecovery = performance.now() + 3_000;
       failed();
-    }, dcn ? (connection?.saveData || connection?.effectiveType?.endsWith('2g') ? 5000 : 2500)
-      : connection?.effectiveType === '3g' ? 5_000 : 3_500);
+    }, delay);
     return () => window.clearTimeout(timer);
   }, [key, dcn, firstProxyFallback, attempt, visible, inView, managed, loaded, waiting, error, failed]);
 

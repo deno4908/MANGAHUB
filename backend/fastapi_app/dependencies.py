@@ -11,7 +11,7 @@ from time import time, sleep, perf_counter
 from types import SimpleNamespace
 from threading import Lock
 from concurrent.futures import ThreadPoolExecutor
-from contextvars import copy_context
+from contextvars import ContextVar, copy_context
 
 from config import config
 from fastapi import Depends, Header, HTTPException
@@ -34,6 +34,7 @@ _AUTH_CACHE_TTL = 3.0
 _auth_cache: dict[str, tuple[float, dict]] = {}
 _profile_cache: dict[str, tuple[float, dict]] = {}
 _cleanup_counter = 0
+_library_settings = ContextVar("library_settings", default=False)
 _auth_read_executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="auth-read")
 _ticket_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="auth-ticket")
 
@@ -138,6 +139,24 @@ def _fetch_auth_profile(user_id: str) -> dict:
         return profile.data or {}
 
 
+def _fetch_library_profile(user_id: str) -> dict:
+    try:
+        profile = (
+            _supabase_admin.table("profiles")
+            .select("role,is_banned,session_revoked_at,password_changed_at,user_settings(show_mature_content)")
+            .eq("id", user_id)
+            .single()
+            .execute()
+        )
+        return profile.data or {}
+    except APIError as error:
+        # Older installations may lack the embedded relationship. Keep the
+        # normal revocation checks and let the route read settings separately.
+        if str(error.code) not in {"42703", "PGRST204", "PGRST200", "PGRST201", "PGRST205"}:
+            raise
+        return _fetch_auth_profile(user_id)
+
+
 def _cleanup_expired_caches():
     """Remove expired entries from caches to prevent unbounded memory growth."""
     now = time()
@@ -220,7 +239,7 @@ def invalidate_auth_cache(user_id: str | None = None) -> None:
             _auth_cache.pop(token, None)
 
 
-def _get_current_user_sync(authorization: str | None, force_live=False):
+def _get_current_user_sync(authorization: str | None, force_live=False, with_library_settings=False):
     """
     Extract and verify current user from Bearer token.
     Always fetches role from profiles table.
@@ -241,6 +260,8 @@ def _get_current_user_sync(authorization: str | None, force_live=False):
         _cleanup_counter = 0
         _cleanup_expired_caches()
 
+    force_live = force_live or with_library_settings
+    library_opt_in = None
     cached_auth = _auth_cache.get(token)
     if not force_live and cached_auth and cached_auth[0] > now:
         cached_user = cached_auth[1]
@@ -271,7 +292,15 @@ def _get_current_user_sync(authorization: str | None, force_live=False):
         if not force_live and cached_profile and cached_profile[0] > time():
             profile_data = cached_profile[1]
         else:
-            profile_data = _retry_auth_read(lambda: _fetch_auth_profile(user_id), "profile")
+            fetch = _fetch_library_profile if with_library_settings else _fetch_auth_profile
+            profile_data = _retry_auth_read(lambda: fetch(user_id), "profile")
+            if with_library_settings and "user_settings" in profile_data:
+                # Never retain the private preference in either shared cache.
+                profile_data = dict(profile_data)
+                settings = profile_data.pop("user_settings")
+                if isinstance(settings, list) and len(settings) == 1:
+                    settings = settings[0]
+                library_opt_in = isinstance(settings, dict) and settings.get("show_mature_content") is True
             _profile_cache[user_id] = (time() + _AUTH_CACHE_TTL, profile_data)
 
         role = str(profile_data.get("role", "reader") or "reader").strip().lower()
@@ -305,6 +334,7 @@ def _get_current_user_sync(authorization: str | None, force_live=False):
             "id": user_id,
             "email": user_response.user.email,
             "role": role,
+            **({"_library_opt_in": library_opt_in} if library_opt_in is not None else {}),
         }
     except HTTPException:
         raise
@@ -321,9 +351,11 @@ def _get_current_user_sync(authorization: str | None, force_live=False):
 
 
 @coalesce_reads
-async def _live_user_read(authorization, force_live):
+async def _live_user_read(authorization, force_live, with_library_settings=False):
     # Supabase auth/profile clients are synchronous. Share the verification for
     # concurrent reads and keep their network waits out of the ASGI event loop.
+    if with_library_settings:
+        return await _run_auth_read(_get_current_user_sync, authorization, True, True)
     return await _run_auth_read(_get_current_user_sync, authorization, force_live)
 
 
@@ -368,7 +400,8 @@ async def _shared_capability_read(capability):
 
 async def get_current_user(authorization: str = Header(None)):
     access_tickets.current_record.set(None)
-    force_live = access_tickets.live_auth.get()
+    with_library_settings = _library_settings.get()
+    force_live = with_library_settings or access_tickets.live_auth.get()
     # Revocation guards apply to writes too; a revoked login must not regain
     # access through live profile verification or a short-lived profile cache.
     record, changed = await _shared_ticket_read(authorization)
@@ -377,6 +410,8 @@ async def get_current_user(authorization: str = Header(None)):
         access_tickets.current_record.set(record)
         return access_tickets.user(record)
     force_live = force_live or changed
+    if with_library_settings:
+        return await _live_user_read(authorization, True, True)
     return await _live_user_read(authorization, force_live)
 
 
@@ -416,9 +451,11 @@ async def authorize_api_request(
         return None
 
     context = access_tickets.live_auth.set(bool(required_role) or access_tickets.live_auth.get())
+    settings_context = _library_settings.set(required_role == "admin")
     try:
         user = await get_current_user(authorization)
     finally:
+        _library_settings.reset(settings_context)
         access_tickets.live_auth.reset(context)
     if not required_role:
         return user

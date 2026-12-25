@@ -12,63 +12,84 @@ interface Entry {
   done: (item: Manga | null) => void;
   distance: () => number;
 }
-const queues = new WeakMap<QueryClient, Map<string, Entry[]>>();
+interface Queue {
+  pending: Entry[];
+  active: Set<Map<string, Entry>>;
+  scheduled: boolean;
+}
+const queues = new WeakMap<QueryClient, Map<string, Queue>>();
 
-// Only enrich cards close to the viewport. One batch at a time leaves slots
-// free on the origin for detail navigation and reader requests.
+// Let a newly visible row start if just one slow card holds up the stream.
+// Never run two full batches together or enqueue a second request for a card.
 function enqueue(client: QueryClient, owner: string, book: string, signal: AbortSignal, distance: () => number) {
   let byOwner = queues.get(client);
   if (!byOwner) { byOwner = new Map(); queues.set(client, byOwner); }
-  const pending = byOwner.get(owner) || [];
-  if (!byOwner.has(owner)) {
-    byOwner.set(owner, pending);
-    setTimeout(async () => {
-      while (pending.length) {
-        // The lookahead margin can contain a whole row above the viewport.
-        // Recheck once at dispatch, including after a fast scroll or a jump.
-        const ranked = pending.splice(0).filter(e => {
-          if (e.signal.aborted) e.done(null);
-          return !e.signal.aborted;
-        }).map(entry => ({ entry, distance: entry.distance() }));
-        ranked.sort((a, b) => a.distance - b.distance);
-        const batch = ranked.slice(0, 12).map(r => r.entry);
-        pending.push(...ranked.slice(12).map(r => r.entry));
-        if (!batch.length) continue;
-        const controller = new AbortController();
-        const cancel = () => { if (batch.every(e => e.signal.aborted)) controller.abort(); };
-        batch.forEach(e => e.signal.addEventListener('abort', cancel));
-        try {
-          const waiting = new Map(batch.map(entry => ['dcn-' + entry.book, entry]));
-          const accept = (row: LibraryMetadata) => {
-            const entry = waiting.get(row.id);
-            if (!entry) return;
-            waiting.delete(row.id);
-            const detail = row.detail;
-            if (detail && detail.id === row.id && detail.chapters?.length && detail.ttl > 0 &&
-                !entry.signal.aborted && canEditLibrary(owner)) {
-              const key = libraryDetailOptions(owner, entry.book).queryKey;
-              const state = client.getQueryState(key);
-              if (!state?.data && !state?.isInvalidated && state?.fetchStatus !== 'fetching') {
-                client.setQueryData(key, detail, {
-                  updatedAt: Date.now() - Math.max(0, 180 - detail.ttl) * 1000,
-                });
-              }
-            }
-            entry.done(adaptMangaItem({ ...row, source: 'damconuong', slug: row.id }));
-          };
-          const rows = await mangaApi.libraryMetadata(batch.map(e => e.book), controller.signal, accept);
-          rows.forEach(accept);
-          waiting.forEach(e => e.done(null));
-        } catch {
-          batch.forEach(e => e.done(null));
-        } finally {
-          batch.forEach(e => e.signal.removeEventListener('abort', cancel));
-        }
-      }
-      byOwner.delete(owner);
-    }, 12);
+  const queue: Queue = byOwner.get(owner) ?? { pending: [], active: new Set(), scheduled: false };
+  byOwner.set(owner, queue);
+  const { pending, active } = queue;
+
+  function schedule() {
+    if (!pending.length && !active.size) { byOwner!.delete(owner); return; }
+    if (!pending.length || queue.scheduled || active.size >= 2 || [...active].some(batch => batch.size > 1)) return;
+    queue.scheduled = true;
+    setTimeout(dispatch, 12);
   }
-  return new Promise<Manga | null>(done => pending.push({ book, signal, done, distance }));
+
+  async function dispatch() {
+    queue.scheduled = false;
+    const ranked = pending.splice(0).filter(e => {
+      if (e.signal.aborted) e.done(null);
+      return !e.signal.aborted;
+    }).map(entry => ({ entry, distance: entry.distance() }));
+    ranked.sort((a, b) => a.distance - b.distance);
+    // Only overlap for on-screen content. Leave lookahead in the queue.
+    const count = active.size ? Math.min(12, ranked.filter(r => r.distance === 0).length) : 12;
+    const batch = ranked.slice(0, count).map(r => r.entry);
+    pending.push(...ranked.slice(count).map(r => r.entry));
+    if (!batch.length) {
+      if (!active.size) schedule();
+      return;
+    }
+    const waiting = new Map(batch.map(entry => ['dcn-' + entry.book, entry]));
+    active.add(waiting);
+    const controller = new AbortController();
+    const cancel = () => { if (batch.every(e => e.signal.aborted)) controller.abort(); };
+    batch.forEach(e => e.signal.addEventListener('abort', cancel));
+    try {
+      const accept = (row: LibraryMetadata) => {
+        const entry = waiting.get(row.id);
+        if (!entry) return;
+        waiting.delete(row.id);
+        if (waiting.size === 1) schedule();
+        const detail = row.detail;
+        if (detail && detail.id === row.id && detail.chapters?.length && detail.ttl > 0 &&
+            !entry.signal.aborted && canEditLibrary(owner)) {
+          const key = libraryDetailOptions(owner, entry.book).queryKey;
+          const state = client.getQueryState(key);
+          if (!state?.data && !state?.isInvalidated && state?.fetchStatus !== 'fetching') {
+            client.setQueryData(key, detail, {
+              updatedAt: Date.now() - Math.max(0, 180 - detail.ttl) * 1000,
+            });
+          }
+        }
+        entry.done(adaptMangaItem({ ...row, source: 'damconuong', slug: row.id }));
+      };
+      const rows = await mangaApi.libraryMetadata(batch.map(e => e.book), controller.signal, accept);
+      rows.forEach(accept);
+      waiting.forEach(e => e.done(null));
+    } catch {
+      batch.forEach(e => e.done(null));
+    } finally {
+      batch.forEach(e => e.signal.removeEventListener('abort', cancel));
+      active.delete(waiting);
+      schedule();
+    }
+  }
+
+  return new Promise<Manga | null>(done => {
+    pending.push({ book, signal, done, distance });
+    schedule();
+  });
 }
 
 export function useLibraryCard(owner: string, manga: Manga) {
@@ -104,9 +125,12 @@ export function useLibraryCard(owner: string, manga: Manga) {
   useEffect(() => {
     if (!observe || !ref.current) return;
     if (!window.IntersectionObserver) { setNear(true); return; }
+    const connection = (navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
+    const margin = connection?.saveData || connection?.effectiveType?.endsWith('2g')
+      ? 320 : Math.min(900, Math.max(320, window.innerHeight));
     const observer = new IntersectionObserver(entries => {
       setNear(entries.some(e => e.isIntersecting));
-    }, { rootMargin: '320px 0px' });
+    }, { rootMargin: `${margin}px 0px` });
     observer.observe(ref.current);
     return () => observer.disconnect();
   }, [observe, owner, book]);

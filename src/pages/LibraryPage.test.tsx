@@ -85,6 +85,16 @@ it('redirects legacy URLs to the shared detail and reader without sending titles
   fireEvent.click(screen.getByText('Lưu truyện'));
   expect(await screen.findByText('Đã lưu')).toBeInTheDocument();
   expect(save).toHaveBeenCalledTimes(2);
+  const row = screen.getByText('Chương 1');
+  const touch = (type: string) => Object.assign(new Event(type, { bubbles: true }), {
+    pointerType: 'touch', isPrimary: true,
+  });
+  fireEvent(row, touch('pointerdown'));
+  fireEvent(row, touch('pointercancel'));
+  expect(chapter).not.toHaveBeenCalled();
+  fireEvent(row, touch('pointerdown'));
+  fireEvent(row, touch('pointerup'));
+  expect(chapter).toHaveBeenCalledTimes(1);
   fireEvent.click(screen.getByText('Chương 1'));
   expect(await screen.findByText('/chapter/dcn--test.dcn-ch-1')).toBeInTheDocument();
   expect(await screen.findByAltText('Trang 1', {}, { timeout: 4000 })).toHaveAttribute('src', '/page.jpg');
@@ -342,6 +352,37 @@ it('batches visible card tags and leaves public lookups untouched', async () => 
     await act(async () => finish());
     await waitFor(() => expect(screen.getAllByText('Adventure')).toHaveLength(2));
     expect(batch).toHaveBeenCalledTimes(1);
+  } finally { vi.unstubAllGlobals(); }
+});
+
+it('delivers visible tags while the last card in a previous batch is still pending', async () => {
+  viewer('admin');
+  let finish!: () => void;
+  const batch = vi.spyOn(mangaApi, 'libraryMetadata').mockImplementation(async (books, signal, emit) => {
+    const rows = books.map(book => ({
+      id: 'dcn-' + book, name: book, cover_url: '', category: [{name: 'Art'}, {name: 'Adventure'}],
+    }));
+    if (books.length === 12) {
+      rows.slice(0, 11).forEach(row => emit?.(row));
+      await new Promise<void>(resolve => { finish = resolve; });
+    }
+    return rows;
+  });
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(private notify: (entries: {isIntersecting: boolean}[]) => void) {}
+    observe() { this.notify([{ isIntersecting: true }]); }
+    unobserve() {}
+    disconnect() {}
+  });
+  try {
+    const cards = Array.from({length: 14}, (_, i) =>
+      adaptMangaItem({...item, id: 'dcn-book-' + i, slug: 'dcn-book-' + i, name: 'Book ' + i}));
+    render(<QueryClientProvider client={client}><MemoryRouter><MangaGrid manga={cards} /></MemoryRouter></QueryClientProvider>);
+    await waitFor(() => expect(screen.getAllByText('Adventure')).toHaveLength(13));
+    expect(batch.mock.calls.map(([books]) => books.length)).toEqual([12, 2]);
+    expect(new Set(batch.mock.calls.flatMap(([books]) => books)).size).toBe(14);
+    await act(async () => finish());
+    await waitFor(() => expect(screen.getAllByText('Adventure')).toHaveLength(14));
   } finally { vi.unstubAllGlobals(); }
 });
 

@@ -152,7 +152,8 @@ function LibraryContent({ owner, book, token }: { owner: string; book: string; t
     >
       <div className="mt-12 bg-card rounded-xl comic-border p-6">
         <ChapterList chapters={chapters} mangaId={id} mangaTitle={manga.title}
-          defaultSortAsc onNavigateChapter={ch => openChapter(ch.id)} />
+          defaultSortAsc onPrepareChapter={isFmp(book) ? undefined : prepareChapter}
+          onNavigateChapter={ch => openChapter(ch.id)} />
       </div>
       <div className="mt-12">
         <CommentSection privateBook={book} mangaSlug={id} chapterMap={Object.fromEntries(chapters.map(ch =>

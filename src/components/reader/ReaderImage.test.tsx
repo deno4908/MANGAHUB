@@ -76,7 +76,9 @@ it('switches one stalled visible DCN image to the authenticated route without re
   const view = render(<ReaderImage src={src} alt="DCN" index={0} imageFit="width" pageGap={0} priority />);
   expect(screen.getByRole('img')).toHaveAttribute('src', src);
   expect(request).not.toHaveBeenCalled();
-  await act(async () => vi.advanceTimersByTimeAsync(2600));
+  await act(async () => vi.advanceTimersByTimeAsync(1750));
+  expect(request).not.toHaveBeenCalled();
+  await act(async () => vi.advanceTimersByTimeAsync(100));
   await act(async () => vi.advanceTimersByTimeAsync(10));
   expect(request).toHaveBeenCalledTimes(1);
   expect(request.mock.calls[0][0]).toContain('/api/images/dcn?original=true&src=' + encodeURIComponent(src));

@@ -36,16 +36,20 @@ class _TagQueue:
         self.ready = asyncio.Event()
         self.busy = None
 
-    def offer(self, books):
+    def offer(self, books, *, first=False):
         now = time.monotonic()
+        target = {} if first else self.pending
         for book in books:
-            if len(self.pending) >= 32:
+            if len(target) >= 32:
                 break
             if not BOOK.fullmatch(book) or book == self.busy:
                 continue
             if dcn_live._summaries.get(book, (0,))[0] > now:
                 continue
-            self.pending.setdefault(book, None)
+            target.setdefault(book, None)
+        if first and target:
+            # The reader's current grid takes precedence over startup work.
+            self.pending = dict.fromkeys(list(target | self.pending)[:32])
         if self.pending:
             self.ready.set()
 
@@ -116,7 +120,10 @@ async def require_library_admin(request: Request, db=Depends(get_supabase)):
     if user.get("role") != "admin":
         raise HTTPException(403)
     try:
-        allowed = await _adult_opt_in(user["id"], db)
+        if "_library_opt_in" in user:
+            allowed = user["_library_opt_in"] is True
+        else:
+            allowed = await _adult_opt_in(user["id"], db)
     except Exception:
         raise HTTPException(503, "Settings unavailable") from None
     if not allowed:
@@ -138,9 +145,9 @@ async def private_cards(result):
     if _tag_queue is not None:
         # Includes the grid already prefetched by the client. Only warm its
         # first row and let actual viewport requests handle the rest.
-        _tag_queue.offer(row["id"][4:] for row in result["data"]["items"][:6]
+        _tag_queue.offer((row["id"][4:] for row in result["data"]["items"][:6]
                          if row.get("source") == "damconuong" and row.get("id", "").startswith("dcn-")
-                         and not row.get("tagsResolved") and len(row.get("category") or ()) < 2)
+                         and not row.get("tagsResolved") and len(row.get("category") or ()) < 2), first=True)
     try:
         result = await asyncio.to_thread(library_comments.attach_counts, result)
     except (OSError, sqlite3.Error):
@@ -341,11 +348,18 @@ async def chapter(token: str):
     if not TOKEN.fullmatch(token):
         raise HTTPException(404)
     if token.startswith("dcn-p-"):
-        return private(await dcn_live.chapter(token))
+        return private(await _live_chapter(token))
     pages = await asyncio.to_thread(lambda: library().pages(token))
     if not pages or not all(pages):
         raise HTTPException(404)
     return private({"pages": pages})
+
+
+@coalesce_reads
+async def _live_chapter(token: str):
+    # Only share an in-flight manifest. Each request has already passed the
+    # live admin and opt-in checks and gets a separate no-store response.
+    return await dcn_live.chapter(token)
 
 
 @router.post("/rating/{book}")

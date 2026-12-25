@@ -66,6 +66,18 @@ def test_gates(ctx):
     assert client.get("/browse").status_code == 401
 
 
+def test_private_gate_uses_only_strict_joined_opt_in(ctx):
+    client, user, result = ctx
+    for value in (False, None, 1, "true"):
+        user["_library_opt_in"] = value
+        assert client.get("/genres").status_code == 403
+    result.data = None
+    user["_library_opt_in"] = True
+    assert client.get("/genres").status_code == 200
+    user["role"] = "reader"
+    assert client.get("/genres").status_code == 403
+
+
 def test_no_settings_record_cannot_enable_private_sources(ctx):
     client, _, result = ctx
     result.data = None
