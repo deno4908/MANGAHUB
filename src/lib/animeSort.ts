@@ -42,8 +42,6 @@ export function sortAnimeItems(items: Anime[], sort: string): Anime[] {
         const sourceDiff = (Number(b.item.rating) || 0) - (Number(a.item.rating) || 0);
         if (sourceDiff !== 0) return sourceDiff;
       }
-      const viewsDiff = (Number(b.item.views) || 0) - (Number(a.item.views) || 0);
-      if (viewsDiff !== 0) return viewsDiff;
       return a.index - b.index;
     });
   }

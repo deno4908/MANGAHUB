@@ -70,7 +70,7 @@ export default function AnimeBrowse() {
   const animeItems = withAnimeStats(rawAnime, stats.data);
   const adultItems = withAnimeStats(rawAdult, stats.data);
   let visible: Anime[] = source === 'adult' ? adultItems : source === 'anime' ? animeItems
-    : (adultEnabled ? interleaveItems(animeItems, adultItems) : animeItems);
+    : (adultEnabled ? interleaveItems(adultItems, animeItems) : animeItems);
   if (filters.status) visible = visible.filter(a => filters.status === 'ongoing' ? a.status === 'Đang phát sóng' : a.status === 'Hoàn thành');
   if (filters.minRating) visible = visible.filter(a => animeStars(a) >= filters.minRating);
   visible = sortAnimeItems(visible, filters.sort);
