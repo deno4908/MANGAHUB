@@ -3,7 +3,7 @@ import { Switch } from '@/components/ui/switch';
 
 export default function AnimeSettings() {
   const prefs = useAnimePreferences();
-  return <div className="space-y-6"><div><h2 className="text-lg font-bold">Trình xem anime</h2><p className="text-xs text-muted-foreground mt-1">Các tùy chọn được lưu trên thiết bị này và sẽ áp dụng khi kết nối nguồn phát.</p></div>
+  return <div className="space-y-6"><div><h2 className="text-lg font-bold">Trình xem anime</h2><p className="text-xs text-muted-foreground mt-1">Các tùy chọn được lưu trên thiết bị này và áp dụng cho trình phát HLS.</p></div>
     {([{ key: 'autoNext', title: 'Tự động chuyển tập', description: 'Chuyển sang tập kế tiếp khi tập hiện tại kết thúc.' },
       { key: 'rememberPosition', title: 'Ghi nhớ vị trí xem', description: 'Tiếp tục tại thời điểm đã rời khỏi video.' },
       { key: 'defaultMuted', title: 'Bắt đầu với âm thanh tắt', description: 'Chủ động bật âm thanh khi sẵn sàng xem.' }] as const).map(row => <div key={row.key} className="flex justify-between items-center gap-4 border-b border-border pb-4"><div><label htmlFor={row.key} className="text-sm font-semibold">{row.title}</label><p className="text-xs text-muted-foreground mt-1">{row.description}</p></div><Switch id={row.key} checked={prefs[row.key]} onCheckedChange={value => prefs.configure({[row.key]: value})} /></div>)}

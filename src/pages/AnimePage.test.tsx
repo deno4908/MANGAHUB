@@ -1,120 +1,108 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Routes, Route } from 'react-router-dom';
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import AnimePage from './AnimePage';
 import AnimeSettings from '@/components/anime/AnimeSettings';
 import { useAnimePreferences } from '@/lib/anime';
 import { useUserStore } from '@/store/userStore';
-import { vi } from 'vitest';
+import { animeRequest } from '@/lib/api';
 
+vi.mock('@/lib/api', async importOriginal => ({...await importOriginal<typeof import('@/lib/api')>(), animeRequest: vi.fn()}));
+vi.mock('@/components/anime/AnimeVideo', () => ({default: (p: {save:(s:number,d:number)=>void;next:()=>void;resume?:{seconds:number}}) => <div><button onClick={()=>p.save(123,1200)}>Simulate playback</button><button onClick={p.next}>Simulate ended</button><span>Resume: {p.resume?.seconds || 0}</span></div>}));
+const film = {slug:'sample-anime', title:'Anime mẫu', poster:'https://images.example.test/poster.webp', genres:[{name:'Phiêu lưu',slug:'phieu-luu'}], episodeLabel:'Hoàn tất (2/2)', imdb:'7.1'};
+const detail = {...film, description:'Mô tả anime', defaultServerIndex:0, related:[], servers:[{index:0,name:'SV1',episodes:[{name:'1',slug:'tap-1',mode:'hls'},{name:'2',slug:'tap-2',mode:'hls'}]}, {index:1,name:'SV2',episodes:[{name:'1',slug:'tap-1',mode:'hls'}]}]};
 const initial = useAnimePreferences.getState();
+let client: QueryClient;
 beforeEach(() => {
   useAnimePreferences.setState(initial, true);
   useUserStore.setState({user: {id: 'viewer'} as never});
+  client = new QueryClient({defaultOptions:{queries:{retry:false}}});
+  vi.mocked(animeRequest).mockImplementation(async path => {
+    if(path === '/home')return {hero:[film],sections:[{title:'Mới cập nhật',cards:[film]}]};
+    if(path === '/genres')return {genres:film.genres};
+    if(path.startsWith('/browse'))return {items:path.includes('q=missing')?[]:[film],page:1,totalPages:2,itemCount:1};
+    if(path.startsWith('/detail/'))return detail;
+    if(path.startsWith('/play/'))return {mode:'hls',url:'https://media.example.test/stream.m3u8',episode:'tap-1',server:0,externalOnly:false};
+    throw new Error('Unexpected request');
+  });
 });
-afterEach(cleanup);
+afterEach(() => {cleanup(); client.clear();vi.clearAllMocks();});
 function page(path: string) {
-  return render(<MemoryRouter initialEntries={[path]}><Routes>
-    <Route path="/" element={<AnimePage />} />
-    <Route path="/anime" element={<AnimePage />} />
-    <Route path="/search" element={<AnimePage />} />
-    <Route path="/anime/:id" element={<AnimePage />} />
-    <Route path="/watch/:id/:episode" element={<AnimePage />} />
-    <Route path="/bookmarks" element={<AnimePage />} />
-    <Route path="/following" element={<AnimePage />} />
-    <Route path="/history" element={<AnimePage />} />
-    <Route path="/rankings" element={<AnimePage />} />
-    <Route path="/notifications" element={<AnimePage />} />
-  </Routes></MemoryRouter>);
+  return render(<QueryClientProvider client={client}><MemoryRouter initialEntries={[path]}><Routes>
+    {['/', '/anime', '/search', '/anime/:id', '/watch/:id/:episode', '/bookmarks', '/following', '/history', '/rankings', '/notifications'].map(path=><Route key={path} path={path} element={<AnimePage />} />)}
+  </Routes></MemoryRouter></QueryClientProvider>);
 }
-it('labels preview titles and supports genre and name filtering', () => {
-  page('/search?genre=Âm nhạc');
-  expect(screen.getByRole('link', {name: /Bản Nhạc Bình Minh/})).toBeInTheDocument();
-  expect(screen.queryByRole('link', {name: /Thành Phố Trên Mây/})).toBeNull();
-  fireEvent.change(screen.getByLabelText('Tìm theo tên anime'), {target: {value: 'không tồn tại'}});
-  expect(screen.getByText('Chưa có anime trong danh sách này')).toBeInTheDocument();
-});
-it('uses the shared manga genre section and keeps genre navigation on anime', () => {
-  const view = page('/');
-  const section = screen.getByRole('heading', {name: 'Thể loại'}).closest('section');
-  const cloud = section?.querySelector('.ed-card.p-5 .home-genre-cloud');
-  expect(cloud).toHaveClass('flex', 'flex-wrap', 'gap-1.5');
-  const genre = cloud?.querySelector('a');
-  expect(genre).toHaveClass('tag-pill');
-  expect(genre?.getAttribute('href')).toBe('/anime?genre=' + encodeURIComponent('Phiêu lưu'));
-  expect(section?.querySelector('a svg')).toBeNull();
-  if (!genre) throw new Error('Genre link missing');
-  fireEvent.click(genre);
-  expect(screen.getByRole('button', {name: 'Phiêu lưu'})).toHaveAttribute('aria-pressed', 'true');
-  expect(view.container.querySelectorAll('a[href^="/manga?genre="]')).toHaveLength(0);
-});
-it('shares the discovery sidebar and mobile filter controls with manga', () => {
+it('loads a real catalog adapter, shared sidebar, filters and pagination', async () => {
   const view = page('/anime');
-  expect(screen.getByRole('heading', {name: 'Khám Phá Anime'})).toBeInTheDocument();
+  expect(await screen.findByRole('link',{name:/Anime mẫu/})).toHaveAttribute('href','/anime/sample-anime');
   expect(view.container.querySelector('.hidden.lg\\:block.w-64 .sticky.ed-card')).toBeInTheDocument();
-  fireEvent.click(screen.getByRole('button', {name: 'Hoàn thành'}));
-  expect(screen.getByRole('link', {name: /Người Giữ Vì Sao/})).toBeInTheDocument();
-  expect(screen.queryByRole('link', {name: /Thành Phố Trên Mây/})).toBeNull();
-  fireEvent.click(screen.getByRole('button', {name: 'Xoá bộ lọc'}));
-  fireEvent.click(screen.getByRole('button', {name: 'Mở bộ lọc'}));
-  expect(screen.getByRole('button', {name: 'Đóng bộ lọc'})).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button',{name:'Phiêu lưu'}));
+  await waitFor(()=>expect(vi.mocked(animeRequest).mock.calls.some(([p])=>p.includes('genre=phieu-luu'))).toBe(true));
+  fireEvent.click(screen.getByRole('button',{name:'Mở bộ lọc'}));
+  expect(screen.getByRole('button',{name:'Đóng bộ lọc'})).toBeInTheDocument();
 });
-it('keeps saved previews separate for each account', () => {
-  const view = page('/anime/thanh-pho-tren-may');
-  fireEvent.click(screen.getByRole('button', {name: 'Lưu anime'}));
-  expect(useAnimePreferences.getState().bookmarks.viewer).toEqual(['thanh-pho-tren-may']);
+it('keeps the shared home genre section and correct anime links', async () => {
+  const view = page('/');
+  const section = (await screen.findByRole('heading',{name:'Thể loại'})).closest('section');
+  const genre = section?.querySelector('.home-genre-cloud a');
+  expect(genre).toHaveClass('tag-pill');
+  expect(genre?.getAttribute('href')).toBe('/anime?genre=phieu-luu');
+  expect(view.container.querySelectorAll('a[href^="/manga"]')).toHaveLength(0);
+});
+it('keeps saved metadata separate for each account', async () => {
+  const view = page('/anime/sample-anime');
+  fireEvent.click(await screen.findByRole('button',{name:'Lưu anime'}));
+  expect(useAnimePreferences.getState().bookmarks.viewer).toEqual(['sample-anime']);
+  expect(useAnimePreferences.getState().records.viewer['sample-anime'].title).toBe('Anime mẫu');
   view.unmount();
-  useUserStore.setState({user: {id: 'other'} as never});
+  useUserStore.setState({user:{id:'other'} as never});
   page('/bookmarks');
   expect(screen.getByText('Chưa lưu anime nào.')).toBeInTheDocument();
 });
-it('navigates episodes without pretending to play or creating watch history', () => {
-  page('/watch/thanh-pho-tren-may/1');
-  expect(screen.getByText('Trình xem anime đã sẵn sàng')).toBeInTheDocument();
-  expect(screen.getByRole('button', {name: 'Tập trước'})).toBeDisabled();
-  fireEvent.click(screen.getByRole('button', {name: 'Tập sau'}));
-  expect(screen.getByText('Tập 2')).toBeInTheDocument();
-  expect(document.querySelector('video')).toBeNull();
+it('does not fetch playback URLs from detail and renders actual episode identifiers', async () => {
+  page('/anime/sample-anime');
+  expect(await screen.findByRole('button',{name:/^Tập 1/})).toBeInTheDocument();
+  expect(vi.mocked(animeRequest).mock.calls.some(([p])=>p.startsWith('/play/'))).toBe(false);
+  fireEvent.click(screen.getByRole('button',{name:/^Tập 2/}));
+  expect(await screen.findByText('Simulate playback')).toBeInTheDocument();
+  expect(screen.getByRole('button',{name:'Tập sau'})).toBeDisabled();
+  const call = vi.mocked(animeRequest).mock.calls.find(([p])=>p.startsWith('/play/'));
+  expect(JSON.parse(call?.[1]?.body as string)).toEqual({server:0,episode:'tap-2'});
 });
-it.each(['0', '13', 'abc', '-1'])('rejects an invalid episode %s', episode => {
-  page('/watch/thanh-pho-tren-may/' + episode);
-  expect(screen.getByText('Không tìm thấy anime hoặc tập phim')).toBeInTheDocument();
+it('saves actual viewing position and opens history at the same episode and server', async () => {
+  const view = page('/watch/sample-anime/tap-1');
+  expect(await screen.findByText('Simulate playback')).toBeInTheDocument();
+  expect(useAnimePreferences.getState().history.viewer).toBeUndefined();
+  fireEvent.click(screen.getByText('Simulate playback'));
+  expect(useAnimePreferences.getState().history.viewer['sample-anime'].seconds).toBe(123);
+  view.unmount();
+  const history = page('/history');
+  expect(screen.getByRole('link',{name:/Anime mẫu/})).toHaveAttribute('href','/watch/sample-anime/tap-1?server=0');
+  history.unmount();
+  page('/watch/sample-anime/tap-1');
+  await waitFor(()=>expect(screen.getByText('Resume: 123')).toBeInTheDocument());
 });
-it('retains anime player preferences in the shared settings layout', () => {
+it('switches servers without requesting all media links', async () => {
+  page('/watch/sample-anime/tap-1');
+  await screen.findByText('Simulate playback');
+  fireEvent.change(screen.getByLabelText('Server phát'),{target:{value:'1'}});
+  await waitFor(()=>expect(vi.mocked(animeRequest).mock.calls.some(([p,o])=>p.startsWith('/play/') && JSON.parse(o?.body as string).server===1)).toBe(true));
+});
+it.each(['0','missing','-1'])('does not play or invent a missing episode %s', async episode => {
+  page('/watch/sample-anime/'+episode);
+  expect(await screen.findByText(/Không tìm thấy tập phim/)).toBeInTheDocument();
+  expect(vi.mocked(animeRequest).mock.calls.some(([p])=>p.startsWith('/play/'))).toBe(false);
+});
+it('retains anime player preferences in shared settings', () => {
   render(<AnimeSettings />);
-  fireEvent.click(screen.getByRole('switch', {name: 'Tự động chuyển tập'}));
+  fireEvent.click(screen.getByRole('switch',{name:'Tự động chuyển tập'}));
   expect(useAnimePreferences.getState().autoNext).toBe(false);
-  fireEvent.change(screen.getByLabelText('Tốc độ phát mặc định'), {target: {value: '1.5'}});
+  fireEvent.change(screen.getByLabelText('Tốc độ phát mặc định'),{target:{value:'1.5'}});
   expect(useAnimePreferences.getState().speed).toBe('1.5');
 });
-it('uses the shared detail layout and the episode list in ascending order', () => {
-  const view = page('/anime/thanh-pho-tren-may');
-  expect(view.container.querySelector('.comic-border-accent')).toBeInTheDocument();
-  expect(screen.getByText(/12 Tập/)).toBeInTheDocument();
-  expect(screen.queryByText('Chương 1')).toBeNull();
-  fireEvent.click(screen.getByRole('button', {name: /^Tập 12/}));
-  expect(screen.getByText('Tập 12')).toBeInTheDocument();
-  expect(screen.getByRole('button', {name: 'Tập sau'})).toBeDisabled();
-});
-it('scrolls to the episode comment area and leaves history empty for preview playback', () => {
-  const scroll = vi.fn();
-  const original = Element.prototype.scrollIntoView;
-  Element.prototype.scrollIntoView = scroll;
-  try {
-    const view = page('/watch/thanh-pho-tren-may/1');
-    fireEvent.click(screen.getByRole('button', {name: 'Bình luận'}));
-    expect(scroll).toHaveBeenCalledWith({behavior: 'smooth', block: 'start'});
-    view.unmount();
-    page('/history');
-    expect(screen.getByText('Chưa xem anime nào.')).toBeInTheDocument();
-  } finally { Element.prototype.scrollIntoView = original; }
-});
-it('renders anime rankings and notifications independently of manga data', () => {
-  const ranking = page('/rankings');
-  fireEvent.click(screen.getByRole('button', {name: 'Hoàn thành'}));
-  expect(screen.queryByRole('link', {name: /Thành Phố Trên Mây/})).toBeNull();
-  ranking.unmount();
-  page('/notifications');
-  expect(screen.getByRole('button', {name: 'Tập mới'})).toBeInTheDocument();
-  expect(screen.getByText('Chưa có thông báo.')).toBeInTheDocument();
+it('renders a catalog retry action after a source failure', async () => {
+  vi.mocked(animeRequest).mockRejectedValue(new Error('Source unavailable'));
+  page('/anime');
+  expect(await screen.findByRole('button',{name:/Thử lại/},{timeout:4000})).toBeInTheDocument();
 });

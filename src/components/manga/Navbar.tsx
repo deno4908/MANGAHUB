@@ -6,7 +6,7 @@ import { useState, useRef, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Search, Menu, X, User, Home, Compass, History, Bell, Shuffle, Settings, LogOut, LogIn, Bookmark, Trophy, LifeBuoy, Heart, ShieldCheck, Upload, Loader2 } from 'lucide-react';
 import { useUserStore } from '@/store/userStore';
-import { mangaApi } from '@/lib/api';
+import { mangaApi, animeRequest } from '@/lib/api';
 import { adaptMangaItem } from '@/lib/adapters';
 import { libraryPath, useLibraryNotifications, useLibraryOwner } from '@/hooks/usePrivateLibrary';
 import { useMangaSuggestions } from '@/hooks/useMangaSuggestions';
@@ -17,7 +17,8 @@ import { notificationReaderState } from '@/lib/readerMetadata';
 import { getMangaDetailPath } from '@/lib/mangaLinks';
 import BrandLogo from '@/components/manga/BrandLogo';
 import { isAnimeSite } from '@/lib/siteMode';
-import { animePreviews, type Anime } from '@/lib/anime';
+import { type Anime } from '@/lib/anime';
+import { useAnimeBrowse } from '@/hooks/useAnimeApi';
 import type { Manga } from '@/types/manga';
 
 function compactAuthorText(author: string): string {
@@ -59,15 +60,18 @@ const Navbar = ({ maintenanceMode = false, anime = isAnimeSite }: NavbarProps) =
   const search = useMangaSuggestions(searchQuery, { enabled: !anime && !maintenanceMode && !dismissedSearch,
     showMature, fmp: !!fmp, library: Boolean(libraryOwner), client: searchClient, viewerKey: isLoggedIn ? user?.id || 'restoring' : 'guest' });
   const animeQuery = searchQuery.trim().toLocaleLowerCase('vi');
+  const [animeKeyword, setAnimeKeyword] = useState('');
+  useEffect(() => {if(!anime)return;const timer=setTimeout(()=>setAnimeKeyword(animeQuery),250);return()=>clearTimeout(timer);},[anime,animeQuery]);
+  const animeSearch = useAnimeBrowse('q=' + encodeURIComponent(animeKeyword), anime && !maintenanceMode && !dismissedSearch && animeKeyword.length >= 2);
   const suggestions: (Manga | Anime)[] = anime
-    ? !dismissedSearch && animeQuery.length >= 2 ? animePreviews.filter(a =>
-      (a.title + ' ' + a.originalTitle).toLocaleLowerCase('vi').includes(animeQuery)).slice(0, 6) : []
+    ? !dismissedSearch && animeQuery.length >= 2 && animeKeyword === animeQuery ? (animeSearch.data?.items || []).slice(0,6) : []
     : search.items.filter(m => m.source === 'fapmanga' ? !!fmp : m.source !== 'damconuong' || libraryOwner);
   const showSuggestions = anime ? !dismissedSearch && animeQuery.length >= 2
     : suggestions.length > 0 || search.loading || search.settled;
   const suggestionPath = (item: Manga | Anime) => 'originalTitle' in item ? '/anime/' + item.id
     : privateSource(item.source) ? libraryPath(item.id) : getMangaDetailPath(item.id);
-  const searchMessage = anime ? 'Không tìm thấy anime phù hợp.' : search.loading ? 'Đang tìm truyện…'
+  const suggestionsLoading = anime ? animeKeyword !== animeQuery || animeSearch.isFetching : search.loading;
+  const searchMessage = anime ? suggestionsLoading ? 'Đang tìm anime…' : animeSearch.isError ? 'Chưa tải được gợi ý. Vui lòng thử lại.' : 'Không tìm thấy anime phù hợp.' : search.loading ? 'Đang tìm truyện…'
     : search.failed ? 'Chưa tải được gợi ý. Vui lòng thử lại.' : 'Không tìm thấy truyện phù hợp.';
   const clearSuggestions = () => setDismissedSearch(true);
   const changeSearch = (value: string) => { setDismissedSearch(false); setSearchQuery(value); };
@@ -97,10 +101,10 @@ const Navbar = ({ maintenanceMode = false, anime = isAnimeSite }: NavbarProps) =
 
   const handleRandom = async () => {
     if (maintenanceMode) return;
-    if (anime) { navigate('/anime/' + animePreviews[Math.floor(Math.random() * animePreviews.length)].id); return; }
     if (loadingRandom) return;
     setLoadingRandom(true);
     try {
+      if(anime) {const item=await animeRequest<{slug:string}>('/random');if(item.slug)navigate('/anime/'+item.slug);return;}
       const data = await mangaApi.getRandom();
       const previewManga = data?.item ? adaptMangaItem(data.item) : null;
       const identifier = previewManga?.id || data?.id || data?.item?._id || data?.item?.id || data?.slug;
@@ -212,16 +216,16 @@ const Navbar = ({ maintenanceMode = false, anime = isAnimeSite }: NavbarProps) =
                   {suggestions.map(m => (
                     <Link key={m.id} to={suggestionPath(m)} onClick={() => { setSearchQuery(''); clearSuggestions(); }}
                       className="flex items-center gap-3 px-3 py-2 rounded-md hover:bg-muted transition-colors">
-                      {'originalTitle' in m ? <div className={`w-10 h-14 shrink-0 rounded bg-gradient-to-br ${m.color} flex items-center justify-center`}><Trophy className="w-4 h-4 text-white/50" /></div> : <SuggestionCover manga={m} />}
+                      {'originalTitle' in m ? <img src={m.poster || '/no-cover.svg'} alt="" loading="lazy" referrerPolicy="no-referrer" className="w-10 h-14 shrink-0 rounded object-cover" /> : <SuggestionCover manga={m} />}
                       <div className="min-w-0">
                         <p className="text-sm font-semibold line-clamp-1">{m.title}</p>
                         <p className="text-[10px] text-muted-foreground line-clamp-1">{'originalTitle' in m ? m.originalTitle + ' · ' + m.episodes + ' tập' : privateSource(m.source) ? m.chapters[0]?.title : <>{compactAuthorText(m.author)} · <SuggestionChapter manga={m} /></>}</p>
                       </div>
                     </Link>
                   ))}
-                  {(search.loading || !suggestions.length) && (
+                  {(suggestionsLoading || !suggestions.length) && (
                     <p role="status" className="flex items-center gap-2 px-3 py-2 text-xs text-muted-foreground">
-                      {search.loading && <Loader2 className="h-3 w-3 animate-spin" />}{searchMessage}
+                      {suggestionsLoading && <Loader2 className="h-3 w-3 animate-spin" />}{searchMessage}
                     </p>
                   )}
                   <button
@@ -352,16 +356,16 @@ const Navbar = ({ maintenanceMode = false, anime = isAnimeSite }: NavbarProps) =
                 {suggestions.map(m => (
                   <Link key={m.id} to={suggestionPath(m)} onClick={() => { setSearchQuery(''); clearSuggestions(); setShowSearch(false); }}
                     className="flex items-center gap-3 px-4 py-2.5 hover:bg-muted transition-colors">
-                    {'originalTitle' in m ? <div className={`w-10 h-14 shrink-0 rounded bg-gradient-to-br ${m.color} flex items-center justify-center`}><Trophy className="w-4 h-4 text-white/50" /></div> : <SuggestionCover manga={m} />}
+                    {'originalTitle' in m ? <img src={m.poster || '/no-cover.svg'} alt="" loading="lazy" referrerPolicy="no-referrer" className="w-10 h-14 shrink-0 rounded object-cover" /> : <SuggestionCover manga={m} />}
                     <div className="min-w-0">
                       <p className="text-sm font-semibold line-clamp-1">{m.title}</p>
                       <p className="text-[10px] text-muted-foreground line-clamp-1">{'originalTitle' in m ? m.originalTitle + ' · ' + m.episodes + ' tập' : privateSource(m.source) ? m.chapters[0]?.title : <>{compactAuthorText(m.author)} · <SuggestionChapter manga={m} /></>}</p>
                     </div>
                   </Link>
                 ))}
-                {(search.loading || !suggestions.length) && (
+                {(suggestionsLoading || !suggestions.length) && (
                   <p role="status" className="flex items-center gap-2 px-4 py-2 text-xs text-muted-foreground">
-                    {search.loading && <Loader2 className="h-3 w-3 animate-spin" />}{searchMessage}
+                    {suggestionsLoading && <Loader2 className="h-3 w-3 animate-spin" />}{searchMessage}
                   </p>
                 )}
                 <button

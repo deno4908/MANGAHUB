@@ -378,6 +378,8 @@ def _minimum_api_role_for_path(path: str) -> str | None:
     boundary so a future endpoint cannot accidentally expose an admin, upload,
     or editor operation just because it missed a dependency declaration.
     """
+    if path.startswith('/api/anime/play/'):
+        return 'reader'
     if path.startswith(("/api/admin/library/", "/api/fmp/")) or path == "/api/images/dcn":
         return "admin"
     if path.startswith("/api/admin/"):
@@ -608,6 +610,8 @@ app.add_middleware(QQRecoveryMiddleware, allowed_origins=_cors_origins)
 
 # Include routers
 app.include_router(manga.router, prefix="/api/manga", tags=["Manga"])
+from fastapi_app.routers import anime as anime_router
+app.include_router(anime_router.router, prefix="/api/anime", tags=["Anime"])
 app.include_router(site_access_router.router, prefix="/api", tags=["Site access"])
 app.include_router(catalog_updates_router.router, prefix="/api/manga", tags=["Catalog Updates"])
 app.include_router(truyenqq.router, prefix="/api/manga", tags=["TruyenQQ"])

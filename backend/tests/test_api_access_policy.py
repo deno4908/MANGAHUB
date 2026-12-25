@@ -12,6 +12,7 @@ from fastapi_app.main import _minimum_api_role_for_path
 
 class ApiAccessPolicyTests(unittest.TestCase):
     def test_privileged_api_namespaces_have_a_role_floor(self):
+        self.assertEqual(_minimum_api_role_for_path('/api/anime/play/movie'), 'reader')
         self.assertEqual(_minimum_api_role_for_path("/api/admin/users"), "moderator")
         self.assertEqual(_minimum_api_role_for_path("/api/uploads/manga"), "uploader")
         self.assertEqual(_minimum_api_role_for_path("/api/editor/inpaint"), "uploader")

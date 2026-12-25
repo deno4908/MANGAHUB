@@ -866,6 +866,10 @@ function apiResponse(path: string, options?: ApiRequestInit) {
   return apiFetchResponse(`${API_BASE}${path}`, options);
 }
 
+export function animeRequest<T>(path: string, options?: ApiRequestInit) {
+  return api<T>('/api/anime' + path, options);
+}
+
 function adminURL(path: string) {
   const local = (path.startsWith('/api/admin/library/') || path.startsWith('/api/fmp/')) && typeof window !== 'undefined' &&
     window.location.origin === 'https://standby.mangahub.art';
