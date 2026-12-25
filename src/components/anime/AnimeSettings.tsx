@@ -1,9 +1,12 @@
 import { useAnimePreferences } from '@/lib/anime';
+import { useUserStore } from '@/store/userStore';
 import { Switch } from '@/components/ui/switch';
 
 export default function AnimeSettings() {
   const prefs = useAnimePreferences();
+  const isAdmin = useUserStore(s => String(s.user?.role || '').toLowerCase() === 'admin');
   return <div className="space-y-6"><div><h2 className="text-lg font-bold">Trình xem anime</h2><p className="text-xs text-muted-foreground mt-1">Tùy chỉnh trình phát phim MangaHub.</p></div>
+    {isAdmin && <div className="flex justify-between items-center gap-4 border-b border-border pb-4"><div><label htmlFor="showAdult" className="text-sm font-semibold">Hiển thị nội dung 18+</label><p className="text-xs text-muted-foreground mt-1">Chỉ quản trị viên: hiện mục 18+ trong trang chủ, khám phá và tìm kiếm.</p></div><Switch id="showAdult" checked={!!prefs.showAdult} onCheckedChange={value => prefs.configure({showAdult: value})} /></div>}
     <div className="flex items-center justify-between gap-4"><div><label htmlFor="anime-data" className="text-sm font-semibold">Chất lượng và dữ liệu</label><p className="text-xs text-muted-foreground mt-1">Tự điều chỉnh chất lượng theo đường truyền và màn hình.</p></div><select id="anime-data" value={prefs.dataMode} onChange={e=>prefs.configure({dataMode:e.target.value as typeof prefs.dataMode})} className="bg-secondary border border-border rounded-lg p-2 text-sm"><option value="balanced">Cân bằng</option><option value="quality">Ưu tiên đẹp</option><option value="saver">Tiết kiệm</option></select></div>
     {([{ key: 'autoNext', title: 'Tự động chuyển tập', description: 'Chuyển sang tập kế tiếp khi tập hiện tại kết thúc.' },
       { key: 'rememberPosition', title: 'Ghi nhớ vị trí xem', description: 'Tiếp tục tại thời điểm đã rời khỏi video.' },

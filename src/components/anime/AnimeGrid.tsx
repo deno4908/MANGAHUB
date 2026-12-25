@@ -12,7 +12,7 @@ export function AnimePoster({ anime, wide = false, eager = false }: { anime: Ani
 function Card({ anime, eager }: { anime: Anime; eager: boolean }) {
   return <Link to={'/anime/' + anime.id} className="group block h-full"><CatalogCard title={anime.title}
     cover={<AnimePoster anime={anime} eager={eager} />} action="Xem ngay"
-    status={<span className={anime.status === 'Hoàn thành' ? 'tag-pill tag-completed' : 'tag-pill tag-ongoing'}>{anime.status === 'Hoàn thành' ? 'Hoàn thành' : 'Đang phát'}</span>}
+    status={<span className={anime.status === 'Hoàn thành' ? 'tag-pill tag-completed' : 'tag-pill tag-ongoing'}>{anime.adult ? '18+ · ' : ''}{anime.status === 'Hoàn thành' ? 'Hoàn thành' : 'Đang phát'}</span>}
     metrics={<CatalogMetrics rating={animeStars(anime).toFixed(1)} views={anime.views == null ? '…' : anime.views.toLocaleString('vi-VN')} viewTitle="Lượt xem trên AnimeHub" />}
     meta={`${anime.episodeLabel || 'Đang cập nhật'}${anime.year ? ' · ' + anime.year : ''}${anime.language ? ' · ' + anime.language : ''}`} tags={anime.genres} /></Link>;
 }

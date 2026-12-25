@@ -18,7 +18,7 @@ import { getMangaDetailPath } from '@/lib/mangaLinks';
 import BrandLogo from '@/components/manga/BrandLogo';
 import { isAnimeSite } from '@/lib/siteMode';
 import { type Anime } from '@/lib/anime';
-import { useAnimeBrowse } from '@/hooks/useAnimeApi';
+import { useAnimeBrowse, useAdultBrowse, useAdultEnabled } from '@/hooks/useAnimeApi';
 import type { Manga } from '@/types/manga';
 
 function compactAuthorText(author: string): string {
@@ -62,16 +62,21 @@ const Navbar = ({ maintenanceMode = false, anime = isAnimeSite }: NavbarProps) =
   const animeQuery = searchQuery.trim().toLocaleLowerCase('vi');
   const [animeKeyword, setAnimeKeyword] = useState('');
   useEffect(() => {if(!anime)return;const timer=setTimeout(()=>setAnimeKeyword(animeQuery),250);return()=>clearTimeout(timer);},[anime,animeQuery]);
-  const animeSearch = useAnimeBrowse('q=' + encodeURIComponent(animeKeyword), anime && !maintenanceMode && !dismissedSearch && animeKeyword.length >= 2);
+  const adultEnabled = useAdultEnabled();
+  const animeSuggestionsEnabled = anime && !maintenanceMode && !dismissedSearch && animeKeyword.length >= 2;
+  const animeSearch = useAnimeBrowse('q=' + encodeURIComponent(animeKeyword), animeSuggestionsEnabled);
+  const adultSearch = useAdultBrowse('q=' + encodeURIComponent(animeKeyword), animeSuggestionsEnabled && adultEnabled);
+  const adultHints = adultEnabled ? (adultSearch.data?.items || []) : [];
   const suggestions: (Manga | Anime)[] = anime
-    ? !dismissedSearch && animeQuery.length >= 2 && animeKeyword === animeQuery ? (animeSearch.data?.items || []).slice(0,6) : []
+    ? !dismissedSearch && animeQuery.length >= 2 && animeKeyword === animeQuery ? [...adultHints.slice(0,3), ...(animeSearch.data?.items || [])].slice(0,6) : []
     : search.items.filter(m => m.source === 'fapmanga' ? !!fmp : m.source !== 'damconuong' || libraryOwner);
   const showSuggestions = anime ? !dismissedSearch && animeQuery.length >= 2
     : suggestions.length > 0 || search.loading || search.settled;
   const suggestionPath = (item: Manga | Anime) => 'originalTitle' in item ? '/anime/' + item.id
     : privateSource(item.source) ? libraryPath(item.id) : getMangaDetailPath(item.id);
-  const suggestionsLoading = anime ? animeKeyword !== animeQuery || animeSearch.isFetching : search.loading;
-  const searchMessage = anime ? suggestionsLoading ? 'Đang tìm anime…' : animeSearch.isError ? 'Chưa tải được gợi ý. Vui lòng thử lại.' : 'Không tìm thấy anime phù hợp.' : search.loading ? 'Đang tìm truyện…'
+  const suggestionsLoading = anime ? animeKeyword !== animeQuery || animeSearch.isFetching || (adultEnabled && adultSearch.isFetching) : search.loading;
+  const animeSuggestionsFailed = animeSearch.isError && (!adultEnabled || adultSearch.isError);
+  const searchMessage = anime ? suggestionsLoading ? 'Đang tìm anime…' : animeSuggestionsFailed ? 'Chưa tải được gợi ý. Vui lòng thử lại.' : 'Không tìm thấy anime phù hợp.' : search.loading ? 'Đang tìm truyện…'
     : search.failed ? 'Chưa tải được gợi ý. Vui lòng thử lại.' : 'Không tìm thấy truyện phù hợp.';
   const clearSuggestions = () => setDismissedSearch(true);
   const changeSearch = (value: string) => { setDismissedSearch(false); setSearchQuery(value); };
@@ -219,7 +224,7 @@ const Navbar = ({ maintenanceMode = false, anime = isAnimeSite }: NavbarProps) =
                       {'originalTitle' in m ? <img src={m.poster || '/no-cover.svg'} alt="" loading="lazy" referrerPolicy="no-referrer" className="w-10 h-14 shrink-0 rounded object-cover" /> : <SuggestionCover manga={m} />}
                       <div className="min-w-0">
                         <p className="text-sm font-semibold line-clamp-1">{m.title}</p>
-                        <p className="text-[10px] text-muted-foreground line-clamp-1">{'originalTitle' in m ? m.originalTitle + ' · ' + m.episodes + ' tập' : privateSource(m.source) ? m.chapters[0]?.title : <>{compactAuthorText(m.author)} · <SuggestionChapter manga={m} /></>}</p>
+                        <p className="text-[10px] text-muted-foreground line-clamp-1">{'originalTitle' in m ? (m.adult ? '18+' : m.originalTitle) + ' · ' + m.episodes + ' tập' : privateSource(m.source) ? m.chapters[0]?.title : <>{compactAuthorText(m.author)} · <SuggestionChapter manga={m} /></>}</p>
                       </div>
                     </Link>
                   ))}
@@ -359,7 +364,7 @@ const Navbar = ({ maintenanceMode = false, anime = isAnimeSite }: NavbarProps) =
                     {'originalTitle' in m ? <img src={m.poster || '/no-cover.svg'} alt="" loading="lazy" referrerPolicy="no-referrer" className="w-10 h-14 shrink-0 rounded object-cover" /> : <SuggestionCover manga={m} />}
                     <div className="min-w-0">
                       <p className="text-sm font-semibold line-clamp-1">{m.title}</p>
-                      <p className="text-[10px] text-muted-foreground line-clamp-1">{'originalTitle' in m ? m.originalTitle + ' · ' + m.episodes + ' tập' : privateSource(m.source) ? m.chapters[0]?.title : <>{compactAuthorText(m.author)} · <SuggestionChapter manga={m} /></>}</p>
+                      <p className="text-[10px] text-muted-foreground line-clamp-1">{'originalTitle' in m ? (m.adult ? '18+' : m.originalTitle) + ' · ' + m.episodes + ' tập' : privateSource(m.source) ? m.chapters[0]?.title : <>{compactAuthorText(m.author)} · <SuggestionChapter manga={m} /></>}</p>
                     </div>
                   </Link>
                 ))}

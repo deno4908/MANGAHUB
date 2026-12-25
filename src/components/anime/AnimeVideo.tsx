@@ -81,6 +81,14 @@ export default function AnimeVideo({playback, poster, title, resume, save, next,
     const video=videoRef.current;
     if(!video || playback.mode!=='hls')return;
     let disposed=false;
+    // Authenticated HLS playlists are delivered as text; play from a temporary blob URL so segments still load directly from the CDN.
+    const playlistUrl=playback.playlist && typeof URL!=='undefined' && typeof URL.createObjectURL==='function' && typeof Blob!=='undefined'
+      ? URL.createObjectURL(new Blob([playback.playlist],{type:'application/vnd.apple.mpegurl'})) : '';
+    const sourceUrl=playlistUrl || playback.url;
+    const preconnectHost=playback.host && /^[a-z0-9.-]+$/i.test(playback.host) ? playback.host : '';
+    if(preconnectHost && !document.querySelector(`link[data-anime-preconnect="${preconnectHost}"]`)){
+      const link=document.createElement('link');link.rel='preconnect';link.href='https://'+preconnectHost;link.crossOrigin='anonymous';link.dataset.animePreconnect=preconnectHost;document.head.appendChild(link);
+    }
     setBusy(true);setError('');setQuality(-1);setLevels([]);setNativeHls(false);setPosition(0);setDuration(0);setActiveQuality('Tự động');savedAt.current=0;
     const config=useAnimePreferences.getState();
     video.playbackRate=Number(config.speed)||1;video.muted=config.defaultMuted;setMuted(video.muted);
@@ -88,7 +96,7 @@ export default function AnimeVideo({playback, poster, title, resume, save, next,
       // Chromium can return "maybe" for native HLS while failing to play it.
       // Prefer MSE/hls.js there; Safari keeps its efficient native path.
       const safari=/AppleWebKit/.test(navigator.userAgent) && /Safari/.test(navigator.userAgent) && !/Chrome|Chromium|Edg|OPR|Android/.test(navigator.userAgent);
-      const native=()=>{setNativeHls(true);video.src=playback.url;video.load();};
+      const native=()=>{setNativeHls(true);video.src=sourceUrl;video.load();};
       if(safari && video.canPlayType('application/vnd.apple.mpegurl')){native();return;}
       const {default:HlsClass}=await import('hls.js');
       if(disposed)return;
@@ -123,7 +131,7 @@ export default function AnimeVideo({playback, poster, title, resume, save, next,
         setError(data.type===HlsClass.ErrorTypes.NETWORK_ERROR?'Không kết nối được server phát. Thử lại hoặc chọn server khác bên dưới.':'Server này cung cấp video chưa tương thích. Hãy thử server khác.');
       });
       hls.attachMedia(video);
-      hls.loadSource(playback.url);
+      hls.loadSource(sourceUrl);
     };
     void start().catch(()=>{if(!disposed){setError('Chưa khởi tạo được trình phát. Vui lòng thử lại.');setBusy(false);}});
     const flush=()=>{if(!pendingResume.current && video.currentTime>0 && Number.isFinite(video.duration))saveRef.current(video.currentTime,video.duration);};
@@ -133,9 +141,9 @@ export default function AnimeVideo({playback, poster, title, resume, save, next,
     video.addEventListener('resize',resolution);video.addEventListener('loadedmetadata',resolution);
     video.textTracks?.addEventListener?.('addtrack',tracks);
     document.addEventListener('visibilitychange',visibility);window.addEventListener('pagehide',flush);
-    return()=>{disposed=true;flush();hlsRef.current?.destroy();hlsRef.current=undefined;video.pause();video.removeAttribute('src');video.load();
+    return()=>{disposed=true;flush();hlsRef.current?.destroy();hlsRef.current=undefined;video.pause();video.removeAttribute('src');video.load();if(playlistUrl)URL.revokeObjectURL(playlistUrl);
       video.textTracks?.removeEventListener?.('addtrack',tracks);video.removeEventListener('resize',resolution);video.removeEventListener('loadedmetadata',resolution);document.removeEventListener('visibilitychange',visibility);window.removeEventListener('pagehide',flush);};
-  },[playback.url,playback.mode]);
+  },[playback.url,playback.mode,playback.playlist,playback.host]);
   useEffect(()=>{
     const hls=hlsRef.current;if(!hls)return;
     const saver=prefs.dataMode==='saver' || prefs.dataMode!=='quality' && (navigator as Navigator & {connection?:{saveData?:boolean}}).connection?.saveData;

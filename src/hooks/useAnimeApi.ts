@@ -2,7 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { animeRequest, ratingApi } from '@/lib/api';
 import { animeIdentity } from '@/lib/animeIdentity';
 import { useUserStore } from '@/store/userStore';
-import type { Anime, AnimeDetailData, AnimeServer } from '@/lib/anime';
+import { type Anime, type AnimeDetailData, type AnimeServer, useAnimePreferences } from '@/lib/anime';
 
 export type SourceCard = {slug: string; title?: string; altTitle?: string; originTitle?: string; name?: string;
   poster?: string; backdrop?: string; thumb?: string; thumb_url?: string; year?: string | number; description?: string;
@@ -22,6 +22,82 @@ export function adaptAnime(row: SourceCard): Anime {
     status: /hoàn\s*tất|hoàn\s*thành|full/i.test(label) ? 'Hoàn thành' : 'Đang phát sóng', color: 'from-slate-800 to-slate-950',
     poster: row.poster || row.thumb || row.thumb_url, backdrop: row.backdrop, rating: rating > 0 && rating <= 10 ? rating : null,
     episodeLabel: label || 'Đang cập nhật', language: row.lang, quality: row.quality, directors: row.directors, authors: row.authors};
+}
+
+// ── Opt-in 18+ source (only rendered for admins who enable the setting) ──
+export const ADULT_ID_PREFIX = 'adult--';
+export const isAdultAnimeId = (id?: string | null) => String(id || '').startsWith(ADULT_ID_PREFIX);
+export const adultSlugFromId = (id?: string | null) => String(id || '').slice(ADULT_ID_PREFIX.length);
+
+export function useAdultEnabled() {
+  const isAdmin = useUserStore(s => String(s.user?.role || '').toLowerCase() === 'admin');
+  const showAdult = useAnimePreferences(s => s.showAdult === true);
+  return isAdmin && showAdult;
+}
+
+export type AdultCard = SourceCard & {slug: string; episode?: string | number | null; episodeNumber?: number | null;
+  duration?: number | null; views?: number | null; likes?: number | null; studios?: {name: string; slug: string}[]};
+export type AdultHome = {hero?: AdultCard[]; sections?: {title?: string; key?: string; episodes?: AdultCard[]}[]};
+export type AdultBrowse = {items?: AdultCard[]; page?: number; totalPages?: number; totalCount?: number};
+export type AdultVariant = {id: string; codec?: string | null; resolution?: number | null; width?: number | null;
+  height?: number | null; bandwidth?: number | null; tier?: string; premium_only?: boolean};
+export type AdultDetail = {
+  episode?: AdultCard & {description?: string; animationType?: string; contentRating?: string; episode?: string | number | null;
+    episodeNumber?: number | null; year?: number | string | null; poster?: string; backdrop?: string; views?: number | null;
+    likes?: number | null; genres?: {name: string; slug: string}[]; studios?: {name: string; slug: string}[]};
+  stream?: {default_variant?: string; variants?: AdultVariant[]} | null;
+  series?: AdultCard[]; offline?: {served_from?: string; offline_reason?: string | null};
+};
+
+export function adaptAdult(row: AdultCard): Anime {
+  const episodeNumber = Number(row.episodeNumber ?? row.episode) || 0;
+  const label = row.episodeLabel || (row.episode !== undefined && row.episode !== null && String(row.episode) !== '' ? `Tập ${row.episode}` : '');
+  return {
+    id: ADULT_ID_PREFIX + row.slug, title: row.title || row.name || row.slug,
+    originalTitle: row.altTitle || row.originTitle || '', description: (row.description || '').replace(/<[^>]+>/g, ''),
+    genres: (row.genres || []).map(g => g.name), genreSlugs: (row.genres || []).map(g => g.slug),
+    year: Number(row.year) || 0, episodes: episodeNumber || 1, status: 'Hoàn thành', color: 'from-rose-900 to-slate-950',
+    poster: row.poster || row.thumb || row.backdrop || row.thumb_url, backdrop: row.backdrop || row.poster,
+    rating: null, episodeLabel: label || 'Đang cập nhật', language: '18+', quality: row.quality,
+    views: row.views === undefined || row.views === null ? undefined : Number(row.views), adult: true,
+  };
+}
+
+function pickAdultVariant(variants: AdultVariant[], fallback?: string): AdultVariant | undefined {
+  if (!variants.length) return undefined;
+  const h264 = variants.filter(v => String(v.codec || '').toLowerCase() !== 'hevc');
+  const pool = h264.length ? h264 : variants;
+  const state = useAnimePreferences.getState();
+  const connection = typeof navigator !== 'undefined' ? (navigator as Navigator & {connection?: {saveData?: boolean}}).connection : undefined;
+  const small = typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 720px)').matches;
+  let target = 720;
+  if (state.dataMode === 'saver' || connection?.saveData || small) target = 480;
+  else if (state.dataMode === 'quality') target = 1080;
+  const resolution = (variant: AdultVariant) => Number(variant.resolution || variant.height || 0);
+  return pool.find(variant => resolution(variant) === target)
+    || pool.slice().sort((a, b) => Math.abs(resolution(a) - target) - Math.abs(resolution(b) - target))[0]
+    || pool.find(variant => variant.id === fallback) || pool[0];
+}
+
+export function adaptAdultDetail(data: AdultDetail): AnimeDetailData {
+  const episode = (data.episode || {}) as AdultDetail['episode'] & AdultCard;
+  const variants = (data.stream?.variants || []).filter(variant => variant && variant.id && !variant.premium_only);
+  const sorted = variants.slice().sort((a, b) => (Number(b.resolution || 0) - Number(a.resolution || 0))
+    || ((String(a.codec || '').toLowerCase() === 'hevc' ? 1 : 0) - (String(b.codec || '').toLowerCase() === 'hevc' ? 1 : 0)));
+  const list: AdultVariant[] = sorted.length ? sorted : [{id: data.stream?.default_variant || 'avc', codec: 'h264', resolution: null}];
+  const seriesRows = (data.series && data.series.length ? data.series : [episode]).slice();
+  if (episode.slug && !seriesRows.some(row => row.slug === episode.slug)) seriesRows.push(episode);
+  const series = seriesRows.slice().sort((a, b) => (Number(a.episodeNumber ?? a.episode ?? 0) - Number(b.episodeNumber ?? b.episode ?? 0))
+    || String(a.slug).localeCompare(String(b.slug)));
+  const anime = adaptAdult(episode);
+  const servers: AnimeServer[] = list.map((variant, index) => ({
+    index,
+    name: `${String(variant.codec || '').toLowerCase() === 'hevc' ? 'HEVC' : 'H.264'}${variant.resolution ? ' ' + variant.resolution + 'p' : ''}`,
+    episodes: series.map(row => ({name: String(row.episodeNumber ?? row.episode ?? 1), slug: row.slug, mode: 'hls' as const, canPlayInline: true, variant: variant.id})),
+  }));
+  const preferred = pickAdultVariant(list, data.stream?.default_variant);
+  const defaultServer = Math.max(0, list.findIndex(variant => variant.id === preferred?.id));
+  return {anime, servers, related: series.filter(row => row.slug !== episode.slug).map(adaptAdult), defaultServer};
 }
 
 export type AnimeStats = Record<string, {average: number; count: number; views?: number}>;
@@ -59,14 +135,46 @@ export function useAnimeBrowse(params: string, enabled = true) {
       return {items: data.items.map(adaptAnime), page: data.page, totalPages: data.totalPages, offline: data.offline};
     }});
 }
+export function useAdultHome(enabled = true) {
+  const owner = useUserStore(s => s.user?.id || '');
+  const allowed = useAdultEnabled();
+  return useQuery({queryKey: ['anime', owner, 'adult', 'home'], enabled: !!owner && enabled && allowed, staleTime: 60_000, retry: 1,
+    queryFn: async ({signal}) => {
+      const data = await animeRequest<AdultHome>('/adult/home', {signal});
+      return {hero: (data.hero || []).map(adaptAdult), sections: (data.sections || []).map(s => ({title: s.title || 'Mới cập nhật', items: (s.episodes || []).map(adaptAdult)}))};
+    }});
+}
+export function useAdultBrowse(params: string, enabled = true) {
+  const owner = useUserStore(s => s.user?.id || '');
+  const allowed = useAdultEnabled();
+  return useQuery({queryKey: ['anime', owner, 'adult', 'browse', params], enabled: !!owner && enabled && allowed, staleTime: 60_000, retry: 1,
+    queryFn: async ({signal}) => {
+      const data = await animeRequest<AdultBrowse>('/adult/browse?' + params, {signal});
+      return {items: (data.items || []).map(adaptAdult), page: data.page || 1, totalPages: data.totalPages || 1, offline: false};
+    }});
+}
+export function useAdultGenres(enabled = true) {
+  const owner = useUserStore(s => s.user?.id || '');
+  const allowed = useAdultEnabled();
+  return useQuery({queryKey: ['anime', owner, 'adult', 'genres'], enabled: !!owner && enabled && allowed, staleTime: 30 * 60_000, retry: 1,
+    queryFn: ({signal}) => animeRequest<{genres: {slug: string; name: string}[]}>('/adult/genres', {signal})});
+}
 export function useAnimeDetail(slug: string) {
   const owner = useUserStore(s => s.user?.id || '');
-  return useQuery<AnimeDetailData>({queryKey: ['anime', owner, 'detail', slug], enabled: !!owner && !!slug, staleTime: 120_000, retry: 1,
+  const adult = isAdultAnimeId(slug);
+  const allowed = useAdultEnabled();
+  return useQuery<AnimeDetailData>({queryKey: ['anime', owner, adult ? 'adult-detail' : 'detail', slug], enabled: !!owner && !!slug && (!adult || allowed), staleTime: 120_000, retry: 1,
     queryFn: async ({signal}) => {
+      if (adult) {
+        const data = await animeRequest<AdultDetail>('/adult/detail/' + encodeURIComponent(adultSlugFromId(slug)), {signal});
+        return adaptAdultDetail(data);
+      }
       const data = await animeRequest<SourceDetail>('/detail/' + encodeURIComponent(slug), {signal});
       return {anime: adaptAnime(data), servers: data.servers || [], related: (data.related || []).map(adaptAnime), defaultServer: data.defaultServerIndex || 0};
     }});
 }
-export interface Playback {mode: 'hls' | 'embed'; url: string; episode: string; server: number; externalOnly: boolean;}
-export const resolveAnimePlayback = (slug: string, server: number, episode: string, signal: AbortSignal) =>
-  animeRequest<Playback>('/play/' + encodeURIComponent(slug), {method: 'POST', body: JSON.stringify({server, episode}), signal, cache: 'no-store'});
+export interface Playback {mode: 'hls' | 'embed'; url: string; playlist?: string; host?: string; episode: string; server: number; variant?: string; externalOnly: boolean;}
+export const resolveAnimePlayback = (slug: string, server: number, episode: string, signal: AbortSignal, variant?: string) =>
+  isAdultAnimeId(slug)
+    ? animeRequest<Playback>('/adult/play/' + encodeURIComponent(episode), {method: 'POST', body: JSON.stringify({variant: variant || ''}), signal, cache: 'no-store'})
+    : animeRequest<Playback>('/play/' + encodeURIComponent(slug), {method: 'POST', body: JSON.stringify({server, episode}), signal, cache: 'no-store'});

@@ -1,6 +1,8 @@
-"""Authenticated gateway to the loopback-only anime source service."""
+"""Authenticated gateway to the loopback-only anime source services."""
 import asyncio
+import os
 import re
+import unicodedata
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -12,8 +14,15 @@ from redis_runtime import security_client
 from fastapi_app.services.request_coalescing import coalesce_reads
 
 SOURCE = 'http://127.0.0.1:3330/api/'
+ADULT_SOURCE = os.environ.get('ADULT_ANIME_SOURCE', 'http://127.0.0.1:3320/api/')
+if not ADULT_SOURCE.endswith('/'):
+    ADULT_SOURCE += '/'
 SLUG = re.compile(r'^[a-zA-Z0-9][a-zA-Z0-9_-]{0,240}$')
+ADULT_VARIANT = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$')
+PLAY_ORIGINS = {'https://anime.mangahub.art', 'https://mangahub.art', 'https://anime.mangahub.cloud', 'https://mangahub.cloud'}
 client = httpx.AsyncClient(trust_env=False, follow_redirects=False,
+    timeout=httpx.Timeout(18, connect=2), limits=httpx.Limits(max_connections=12, max_keepalive_connections=6))
+adult_client = httpx.AsyncClient(trust_env=False, follow_redirects=False,
     timeout=httpx.Timeout(18, connect=2), limits=httpx.Limits(max_connections=12, max_keepalive_connections=6))
 
 def _consume(viewer, family, maximum):
@@ -60,6 +69,87 @@ def checked(slug):
     if not SLUG.fullmatch(slug):
         raise HTTPException(404)
     return slug
+
+def _check_play_origin(request: Request):
+    origin = request.headers.get('origin')
+    if origin and origin not in PLAY_ORIGINS:
+        raise HTTPException(403)
+
+# ── Opt-in 18+ source (admin only, loopback-only service) ──────────────────
+def adult_admin(request: Request):
+    user = getattr(request.state, 'api_user', None)
+    if not user or not user.get('id') or str(user.get('role') or '').lower() != 'admin':
+        # Hidden content must look absent to everyone else, including direct URLs.
+        raise HTTPException(404, 'Không tìm thấy nội dung.')
+    return user
+
+@coalesce_reads
+async def read_adult(path: str, query: str = ''):
+    try:
+        response = await adult_client.get(ADULT_SOURCE + path, params=query)
+        if response.status_code in (404, 451):
+            raise HTTPException(404, 'Không tìm thấy nội dung.')
+        if response.status_code >= 400:
+            raise HTTPException(503, 'Nguồn nội dung 18+ tạm thời không khả dụng. Vui lòng thử lại.')
+        if len(response.content) > 4 * 1024 * 1024:
+            raise HTTPException(502, 'Dữ liệu nội dung 18+ không hợp lệ.')
+        return response.json()
+    except (httpx.HTTPError, ValueError):
+        raise HTTPException(503, 'Chưa kết nối được nguồn nội dung 18+. Vui lòng thử lại.') from None
+
+def _normalise_title(value):
+    text = str(value or '').lower().replace('đ', 'd')
+    text = unicodedata.normalize('NFD', text)
+    return ''.join(char for char in text if unicodedata.category(char) != 'Mn').strip()
+
+def _adult_episode_row(row):
+    fields = ('slug', 'title', 'episode', 'episodeNumber', 'poster', 'backdrop', 'year', 'views', 'likes')
+    return {field: row[field] for field in fields if row.get(field) is not None}
+
+async def adult_series(data):
+    episode = data.get('episode') or {}
+    series = []
+    title = str(episode.get('title') or '')[:120]
+    if title:
+        try:
+            listing = await read_adult('browse', str(httpx.QueryParams(dict(page=1, q=title))))
+            target = _normalise_title(title)
+            for row in listing.get('items') or []:
+                if isinstance(row, dict) and row.get('slug') and _normalise_title(row.get('title')) == target:
+                    series.append(_adult_episode_row(row))
+        except HTTPException:
+            series = []
+    if not any(row.get('slug') == episode.get('slug') for row in series):
+        series.append(_adult_episode_row(episode))
+    def order(row):
+        number = row.get('episodeNumber')
+        return (number is None, number if isinstance(number, (int, float)) else 0, str(row.get('slug') or ''))
+    series.sort(key=order)
+    return series[:200]
+
+async def adult_playlist(slug: str, variant: str):
+    try:
+        response = await adult_client.get(ADULT_SOURCE + 'hls/' + slug + '/' + variant + '.m3u8')
+    except httpx.HTTPError:
+        raise HTTPException(503, 'Chưa kết nối được nguồn phát 18+. Vui lòng thử lại.') from None
+    text = response.text
+    if response.status_code == 404:
+        raise HTTPException(404, 'Không tìm thấy chất lượng đã chọn cho phim này.')
+    if response.status_code != 200 or len(response.content) > 2 * 1024 * 1024 or '#EXTM3U' not in text[:240]:
+        raise HTTPException(503, 'Nguồn phát 18+ tạm thời không khả dụng. Vui lòng thử lại.')
+    return text
+
+def _playlist_host(text: str) -> str:
+    for line in text.splitlines():
+        value = line.strip()
+        if not value or value.startswith('#'):
+            continue
+        try:
+            parsed = httpx.URL(value)
+        except (httpx.InvalidURL, TypeError):
+            return ''
+        return parsed.host or '' if parsed.scheme == 'https' else ''
+    return ''
 
 async def enrich_cards(data):
     # Snapshot metadata is read locally in one request, never N upstream pages.
@@ -138,9 +228,7 @@ def can_play_inline(episode):
 @router.post('/play/{slug}')
 async def play(slug: str, selection: Selection, request: Request):
     # Cross-site requests never receive media URLs, even with a stolen hint cookie.
-    origin = request.headers.get('origin')
-    if origin and origin not in {'https://anime.mangahub.art', 'https://mangahub.art'}:
-        raise HTTPException(403)
+    _check_play_origin(request)
     data = await read('watch/' + checked(slug))
     server = next((s for s in data.get('servers', []) if s.get('index') == selection.server), None)
     episode = next((e for e in (server or {}).get('episodes', []) if e.get('slug') == selection.episode), None)
@@ -157,6 +245,57 @@ async def play(slug: str, selection: Selection, request: Request):
         raise HTTPException(503, 'Server này không hỗ trợ phát tại đây. Vui lòng chọn server khác có cùng tập.')
     return private({'mode': episode.get('mode'), 'url': url, 'episode': episode['slug'], 'server': selection.server,
                     'externalOnly': False})
+
+# ── Opt-in 18+ catalog/playback gateway (admin role required; 404 otherwise) ──
+@router.get('/adult/home')
+async def adult_home(_admin: dict = Depends(adult_admin)):
+    return private(await read_adult('home'))
+
+@router.get('/adult/genres')
+async def adult_genres(_admin: dict = Depends(adult_admin)):
+    return private(await read_adult('genres'))
+
+@router.get('/adult/browse')
+async def adult_browse(page: int = Query(1, ge=1, le=10000), q: str = Query('', max_length=120),
+                       genre: str = Query('', max_length=100), studio: str = Query('', max_length=100),
+                       sort: str = Query('', pattern=r'^(latest|popular|publishedAt_desc|views_desc)?$'),
+                       _admin: dict = Depends(adult_admin)):
+    order = {'latest': 'publishedAt_desc', 'popular': 'views_desc'}.get(sort, sort) or 'publishedAt_desc'
+    params = httpx.QueryParams(dict(page=page, q=q, genres=genre, studios=studio, sort=order))
+    return private(await read_adult('browse', str(params)))
+
+@router.get('/adult/random')
+async def adult_random(_admin: dict = Depends(adult_admin)):
+    return private(await read_adult('random'))
+
+@router.get('/adult/detail/{slug}')
+async def adult_detail(slug: str, _admin: dict = Depends(adult_admin)):
+    data = await read_adult('watch/' + checked(slug))
+    stream = data.get('stream')
+    if isinstance(stream, dict):
+        for variant in stream.get('variants') or []:
+            if isinstance(variant, dict):
+                variant['canPlayInline'] = True
+                for field in ('source_url', 'playlist_path'):
+                    variant.pop(field, None)
+        for field in ('hls_direct', 'playback_url', 'source_host', 'thumbnail_vtt'):
+            stream.pop(field, None)
+    data['series'] = await adult_series(data)
+    return private(data)
+
+class AdultSelection(BaseModel):
+    variant: str = Field(min_length=1, max_length=40, pattern=r'^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$')
+
+@router.post('/adult/play/{slug}')
+async def adult_play(slug: str, selection: AdultSelection, request: Request, _admin: dict = Depends(adult_admin)):
+    _check_play_origin(request)
+    checked_slug = checked(slug)
+    if not ADULT_VARIANT.fullmatch(selection.variant):
+        raise HTTPException(404, 'Không tìm thấy chất lượng đã chọn cho phim này.')
+    text = await adult_playlist(checked_slug, selection.variant)
+    # The playlist is returned after the authenticated selection; media segments stay on the CDN.
+    return private({'mode': 'hls', 'url': '', 'playlist': text, 'host': _playlist_host(text),
+                    'episode': checked_slug, 'variant': selection.variant, 'server': 0, 'externalOnly': False})
 
 @router.get('/image')
 async def image(url: str = Query(max_length=2048)):

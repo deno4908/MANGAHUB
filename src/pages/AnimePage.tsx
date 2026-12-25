@@ -1,5 +1,5 @@
-import { useLocation, useParams } from 'react-router-dom';
-import { useAnimeDetail } from '@/hooks/useAnimeApi';
+import { Link, useLocation, useParams } from 'react-router-dom';
+import { isAdultAnimeId, useAdultEnabled, useAnimeDetail } from '@/hooks/useAnimeApi';
 import AnimeLoadState from '@/components/anime/AnimeLoadState';
 import AnimeBrowse from '@/components/anime/AnimeBrowse';
 import AnimeHome from '@/components/anime/AnimeHome';
@@ -22,6 +22,12 @@ export default function AnimePage() {
 
 function AnimeEntry({id, episode}: {id: string; episode?: string}) {
   const query = useAnimeDetail(id);
+  const adultEnabled = useAdultEnabled();
+  // Hidden catalog entries must be indistinguishable from missing films for everyone else, including direct URLs.
+  if (isAdultAnimeId(id) && !adultEnabled) return <div className="container mx-auto px-4 py-20 text-center" role="status">
+    <p className="text-lg font-semibold">Không tìm thấy phim</p>
+    <Link to="/anime" className="text-primary text-sm font-bold mt-2 inline-block hover:underline">Khám phá anime →</Link>
+  </div>;
   if (query.isPending) return <AnimeLoadState />;
   if (!query.data) return <AnimeLoadState error retry={() => void query.refetch()} />;
   if (episode) return <AnimePlayer detail={query.data} episodeSlug={episode} />;

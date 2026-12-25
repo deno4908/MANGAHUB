@@ -380,6 +380,8 @@ def _minimum_api_role_for_path(path: str) -> str | None:
     """
     if path.startswith('/api/anime/play/'):
         return 'reader'
+    if path.startswith('/api/anime/adult/'):
+        return 'admin'
     if path.startswith(("/api/admin/library/", "/api/fmp/")) or path == "/api/images/dcn":
         return "admin"
     if path.startswith("/api/admin/"):

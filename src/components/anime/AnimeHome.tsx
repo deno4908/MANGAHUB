@@ -3,7 +3,7 @@ import { Clock, Eye, Star } from 'lucide-react';
 import HeroSlider from '@/components/manga/HeroSlider';
 import CatalogSection from '@/components/manga/CatalogSection';
 import { GenreCloudView, GenreSection } from '@/components/manga/GenreCloud';
-import { useAnimeHome, useAnimeGenres, useAnimeStats, withAnimeStats, animeStars } from '@/hooks/useAnimeApi';
+import { useAnimeHome, useAnimeGenres, useAnimeStats, withAnimeStats, animeStars, useAdultEnabled, useAdultHome } from '@/hooks/useAnimeApi';
 import AnimeLoadState from './AnimeLoadState';
 import { animePresentation, animeCover } from '@/lib/animePresentation';
 import { AnimeGrid } from './AnimeGrid';
@@ -11,10 +11,15 @@ import { AnimeGrid } from './AnimeGrid';
 export default function AnimeHome() {
   const query = useAnimeHome();
   const genres = useAnimeGenres();
+  const adultEnabled = useAdultEnabled();
+  const adultHome = useAdultHome(adultEnabled);
+  const adultItems = adultEnabled ? (adultHome.data?.sections.find(s => s.items.length)?.items || adultHome.data?.hero || []) : [];
   const stats = useAnimeStats([...(query.data?.hero || []),...(query.data?.sections.flatMap(s=>s.items) || [])]);
   if (query.isPending) return <AnimeLoadState />;
   if (!query.data) return <AnimeLoadState error retry={() => void query.refetch()} />;
-  const latest = withAnimeStats(query.data.sections[0]?.items || query.data.hero,stats.data);
+  const latestAnime = withAnimeStats(query.data.sections[0]?.items || query.data.hero,stats.data);
+  // When 18+ is enabled, fresh 18+ updates appear in the regular "Mới cập nhật" list too.
+  const latest = adultEnabled && adultItems.length ? [...adultItems.slice(0, 5), ...latestAnime] : latestAnime;
   const items = withAnimeStats(query.data.hero.length ? query.data.hero : latest,stats.data).map(animePresentation);
   return <div className="min-h-screen">
     <section className="container mx-auto px-4 pt-5"><HeroSlider manga={items} presentation={{
@@ -30,6 +35,7 @@ export default function AnimeHome() {
       </Link>)}</div>)}</div></CatalogSection>
       {query.data.sections.slice(1).map(section => <CatalogSection key={section.title} title={section.title} link="/anime"><AnimeGrid items={withAnimeStats(section.items,stats.data)} /></CatalogSection>)}
       <CatalogSection title="Mới thêm gần đây" link="/anime"><AnimeGrid items={latest.slice(0, 12)} /></CatalogSection>
+      {adultEnabled && adultItems.length > 0 && <CatalogSection title="18+ Mới cập nhật" link="/anime?source=adult"><AnimeGrid items={adultItems.slice(0, 12)} /></CatalogSection>}
       <GenreSection><GenreCloudView categories={genres.data?.genres || []} linkFor={g => '/anime?genre=' + encodeURIComponent(g.slug)} /></GenreSection>
     </div>
   </div>;

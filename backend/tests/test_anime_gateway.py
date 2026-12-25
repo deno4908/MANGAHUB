@@ -167,3 +167,185 @@ def test_episode_view_validation_uses_anime_catalog_and_matches_zero_padded_name
         assert await _validate_view_chapter_owner(None, 'anime--sample', 'anime-ep--1') == 'valid'
         assert await _validate_view_chapter_owner(None, 'anime--sample', 'anime-ep--99') == 'invalid'
     asyncio.run(check())
+
+
+ADULT_WATCH = {
+    'episode': {'slug': 'otonari-2', 'title': 'Otonari no Nie', 'episode': '2', 'episodeNumber': 2,
+                'poster': 'https://storage.example.test/poster.jpg', 'backdrop': 'https://storage.example.test/backdrop.jpg',
+                'year': 2026, 'views': 10, 'likes': 1, 'description': 'desc',
+                'genres': [{'name': 'Action', 'slug': 'action'}], 'studios': [{'name': 'T-Rex', 'slug': 't-rex'}]},
+    'stream': {
+        'default_variant': 'avc', 'playback_url': 'https://media.example.test/watch.m3u8',
+        'hls_direct': 'https://media.example.test/direct.m3u8', 'source_host': 'media.example.test',
+        'thumbnail_vtt': 'https://media.example.test/thumbs.vtt',
+        'variants': [
+            {'id': 'avc', 'codec': 'h264', 'resolution': 720, 'width': 1280, 'height': 720, 'bandwidth': 1000,
+             'source_url': 'https://media.example.test/avc.m3u8', 'playlist_path': '/api/hls/otonari-2/avc.m3u8',
+             'premium_only': False},
+            {'id': 'hevc-480p', 'codec': 'hevc', 'resolution': 480, 'width': 832, 'height': 468, 'bandwidth': 900,
+             'source_url': 'https://media.example.test/hevc.m3u8', 'playlist_path': '/api/hls/otonari-2/hevc-480p.m3u8',
+             'premium_only': False},
+        ],
+    },
+    'seriesNext': {'slug': 'otonari-3'},
+}
+
+
+@pytest.fixture
+def adult_api(monkeypatch):
+    app = FastAPI()
+
+    @app.middleware('http')
+    async def fixture_identity(request, call_next):
+        token = request.headers.get('authorization')
+        if token == 'Bearer adult-admin':
+            request.state.api_user = {'id': 'fixture-admin', 'role': 'admin'}
+        elif token == 'Bearer adult-reader':
+            request.state.api_user = {'id': 'fixture-reader', 'role': 'reader'}
+        return await call_next(request)
+
+    app.include_router(anime.router, prefix='/api/anime')
+    monkeypatch.setattr(anime, '_consume', lambda *args: None)
+
+    async def fake_read(path, query=''):
+        if path.startswith('watch/'):
+            if path == 'watch/missing':
+                raise HTTPException(404)
+            return deepcopy(ADULT_WATCH)
+        if path == 'browse':
+            return {'items': [
+                {'slug': 'otonari-1', 'title': 'Otonari no Nie', 'episodeNumber': 1, 'poster': 'https://storage.example.test/1.jpg'},
+                {'slug': 'otonari-2', 'title': 'Otonari no Nie', 'episodeNumber': 2, 'poster': 'https://storage.example.test/2.jpg'},
+                {'slug': 'other', 'title': 'Other', 'episodeNumber': 1},
+            ], 'page': 1, 'totalPages': 1}
+        if path == 'home':
+            return {'hero': [{'slug': 'otonari-2'}], 'sections': []}
+        if path == 'genres':
+            return {'count': 1, 'genres': [{'slug': 'action', 'name': 'Action'}]}
+        if path == 'random':
+            return {'slug': 'otonari-2'}
+        raise HTTPException(503)
+
+    monkeypatch.setattr(anime, 'read_adult', AsyncMock(side_effect=fake_read))
+    monkeypatch.setattr(anime, 'adult_playlist', AsyncMock(
+        return_value='#EXTM3U\n#EXT-X-VERSION:3\nhttps://cdn.example.test/seg-1.m4s\n'))
+    with TestClient(app) as session:
+        yield session
+
+
+ADULT_ADMIN = {'Authorization': 'Bearer adult-admin', 'Origin': 'https://anime.mangahub.art'}
+ADULT_READER = {'Authorization': 'Bearer adult-reader', 'Origin': 'https://anime.mangahub.art'}
+
+
+def test_adult_catalog_is_hidden_from_non_admins_and_guests(adult_api):
+    for path in ('/api/anime/adult/home', '/api/anime/adult/genres', '/api/anime/adult/browse',
+                 '/api/anime/adult/detail/otonari-2', '/api/anime/adult/random'):
+        assert adult_api.get(path, headers=ADULT_READER).status_code == 404
+        assert adult_api.get(path).status_code == 401
+        anime.read_adult.assert_not_called()
+    play = adult_api.post('/api/anime/adult/play/otonari-2', headers=ADULT_READER, json={'variant': 'avc'})
+    assert play.status_code == 404
+    assert 'otonari' not in play.text and '18+' not in play.text
+    anime.adult_playlist.assert_not_called()
+
+
+def test_adult_catalog_serves_admin_and_strips_upstream_video_urls(adult_api):
+    for path in ('/api/anime/adult/home', '/api/anime/adult/genres', '/api/anime/adult/random'):
+        response = adult_api.get(path, headers=ADULT_ADMIN)
+        assert response.status_code == 200
+        assert response.headers['cache-control'] == 'private, no-store'
+    response = adult_api.get('/api/anime/adult/detail/otonari-2', headers=ADULT_ADMIN)
+    assert response.status_code == 200
+    assert response.headers['cache-control'] == 'private, no-store'
+    data = response.json()
+    assert [variant['id'] for variant in data['stream']['variants']] == ['avc', 'hevc-480p']
+    assert all(variant['canPlayInline'] is True for variant in data['stream']['variants'])
+    for variant in data['stream']['variants']:
+        assert 'source_url' not in variant and 'playlist_path' not in variant
+    for field in ('playback_url', 'hls_direct', 'source_host', 'thumbnail_vtt'):
+        assert field not in data['stream']
+    assert 'media.example.test' not in response.text
+    assert '/api/hls/' not in response.text
+    assert [row['slug'] for row in data['series']] == ['otonari-1', 'otonari-2']
+    assert data['episode']['slug'] == 'otonari-2'
+    assert adult_api.get('/api/anime/adult/detail/missing', headers=ADULT_ADMIN).status_code == 404
+    assert adult_api.get('/api/anime/adult/detail/invalid.slug', headers=ADULT_ADMIN).status_code == 404
+
+
+def test_adult_browse_translates_filters_without_accepting_upstream_urls(adult_api):
+    response = adult_api.get('/api/anime/adult/browse?sort=popular&genre=action&page=2&q=abc', headers=ADULT_ADMIN)
+    assert response.status_code == 200
+    path, query = anime.read_adult.await_args.args
+    assert path == 'browse'
+    params = httpx.URL('http://local/?' + query).params
+    assert (params['page'], params['q'], params['genres'], params['sort']) == ('2', 'abc', 'action', 'views_desc')
+    assert adult_api.get('/api/anime/adult/browse?page=10001', headers=ADULT_ADMIN).status_code == 422
+    assert adult_api.get('/api/anime/adult/browse?sort=javascript', headers=ADULT_ADMIN).status_code == 422
+
+
+def test_adult_play_releases_requested_playlist_to_admin_only(adult_api):
+    response = adult_api.post('/api/anime/adult/play/otonari-2', headers=ADULT_ADMIN, json={'variant': 'avc'})
+    assert response.status_code == 200
+    data = response.json()
+    assert data['mode'] == 'hls' and data['url'] == ''
+    assert data['playlist'].startswith('#EXTM3U')
+    assert data['host'] == 'cdn.example.test'
+    assert response.headers['cache-control'] == 'private, no-store'
+    assert response.headers['cdn-cache-control'] == 'no-store'
+    anime.adult_playlist.assert_awaited_once_with('otonari-2', 'avc')
+    assert adult_api.post('/api/anime/adult/play/otonari-2', headers={**ADULT_ADMIN, 'Origin': 'https://other.example'},
+                          json={'variant': 'avc'}).status_code == 403
+    assert adult_api.post('/api/anime/adult/play/otonari-2', headers=ADULT_ADMIN,
+                          json={'variant': '../../etc/passwd'}).status_code == 422
+    assert adult_api.post('/api/anime/adult/play/invalid.slug', headers=ADULT_ADMIN,
+                          json={'variant': 'avc'}).status_code == 404
+    anime.adult_playlist.assert_awaited_once()
+
+
+def test_adult_upstream_failures_are_mapped_without_disclosing_details(monkeypatch):
+    async def check():
+        cases = [
+            (httpx.Response(451, text='blocked upstream'), 404, 'blocked upstream'),
+            (httpx.Response(500, text='private upstream error'), 503, 'private upstream error'),
+            (httpx.Response(200, content=b'x' * (4 * 1024 * 1024 + 1)), 502, 'x' * 32),
+        ]
+        for response, status, secret in cases:
+            async with httpx.AsyncClient(transport=httpx.MockTransport(lambda request, r=response: r)) as source:
+                monkeypatch.setattr(anime, 'adult_client', source)
+                with pytest.raises(HTTPException) as failure:
+                    await anime.read_adult('home')
+                assert failure.value.status_code == status
+                assert secret not in str(failure.value.detail)
+    asyncio.run(check())
+
+
+def test_adult_playlist_validation_and_host_extraction(monkeypatch):
+    assert anime._playlist_host('#EXTM3U\nhttps://cdn.example.test/a.m4s\n') == 'cdn.example.test'
+    assert anime._playlist_host('#EXTM3U\nhttp://cdn.example.test/a.m4s\n') == ''
+    assert anime._normalise_title('Đại chiến') == 'dai chien'
+
+    async def check():
+        playlist = '#EXTM3U\n#EXT-X-VERSION:3\nhttps://cdn.example.test/seg-1.m4s\n'
+        for response, expected in [
+            (httpx.Response(200, text=playlist), playlist),
+            (httpx.Response(200, text='<html>not a playlist</html>'), 503),
+            (httpx.Response(200, content=playlist.encode() + b'#' * (2 * 1024 * 1024)), 503),
+            (httpx.Response(404, text='missing'), 404),
+            (httpx.Response(500, text='private upstream error'), 503),
+        ]:
+            async with httpx.AsyncClient(transport=httpx.MockTransport(lambda request, r=response: r)) as source:
+                monkeypatch.setattr(anime, 'adult_client', source)
+                if isinstance(expected, str):
+                    assert await anime.adult_playlist('slug', 'avc') == expected
+                else:
+                    with pytest.raises(HTTPException) as failure:
+                        await anime.adult_playlist('slug', 'avc')
+                    assert failure.value.status_code == expected
+                    assert 'private upstream' not in str(failure.value.detail)
+    asyncio.run(check())
+
+
+def test_adult_endpoints_require_admin_role_floor():
+    from fastapi_app.main import _minimum_api_role_for_path
+    for path in ('/api/anime/adult/home', '/api/anime/adult/browse', '/api/anime/adult/detail/slug', '/api/anime/adult/play/slug'):
+        assert _minimum_api_role_for_path(path) == 'admin'

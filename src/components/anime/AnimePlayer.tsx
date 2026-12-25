@@ -58,9 +58,9 @@ export default function AnimePlayer({ detail, episodeSlug }: {detail: AnimeDetai
     if (target) {navigate('/watch/' + anime.id + '/' + encodeURIComponent(entry.slug) + '?server=' + target.index);setOpen(false);}
   };
   const next = () => {if (server?.episodes[index + 1]) go(server.episodes[index + 1]);};
-  const playback = useQuery({queryKey: ['anime', owner, 'play', anime.id, server?.index, episode?.slug],
+  const playback = useQuery({queryKey: ['anime', owner, 'play', anime.id, server?.index, episode?.slug, episode?.variant],
     enabled: !!owner && !!server && !!episode && inlineEpisode(episode), staleTime: 0, gcTime: 0, retry: false, refetchOnWindowFocus: false,
-    queryFn: ({signal}) => resolveAnimePlayback(anime.id, server.index, episode.slug, signal)});
+    queryFn: ({signal}) => resolveAnimePlayback(anime.id, server.index, episode.slug, signal, episode.variant)});
   const progress = prefs.history[owner]?.[anime.id];
   const resume = progress?.episode === episode?.slug && progress?.server === server?.index ? progress : undefined;
   const chapters = (server?.episodes || []).map((e, i) => ({id: e.slug, mangaId: anime.id, number: Number(e.name) || i + 1,

@@ -68,6 +68,7 @@ backend/database/*.sql
 /private-library/
 /damconuong-lab/
 /fapmanga-api/
+/hentaivs/
 .vercel/
 .wrangler/
 cloudflare/.wrangler-dry-run/

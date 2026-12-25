@@ -4,16 +4,25 @@ import BrowseLayout from '@/components/manga/BrowseLayout';
 import { FilterPanelView } from '@/components/manga/FilterPanel';
 import MangaPagination from '@/components/manga/MangaPagination';
 import { useMangaStore } from '@/store/mangaStore';
-import { useAnimeBrowse, useAnimeGenres, useAnimeStats, withAnimeStats, animeStars } from '@/hooks/useAnimeApi';
+import { useAnimeBrowse, useAnimeGenres, useAnimeStats, withAnimeStats, animeStars, useAdultEnabled, useAdultBrowse, useAdultGenres } from '@/hooks/useAnimeApi';
 import AnimeLoadState from './AnimeLoadState';
 import { AnimeGrid } from './AnimeGrid';
 
 type Filters = ReturnType<typeof useMangaStore.getState>['filters'];
-
+type Source = 'all' | 'anime' | 'adult';
 
 export default function AnimeBrowse() {
   const [params, setParams] = useSearchParams();
   const { pathname } = useLocation();
+  const adultEnabled = useAdultEnabled();
+  const rawSource = params.get('source');
+  const source: Source = rawSource === 'adult' && adultEnabled ? 'adult' : rawSource === 'anime' ? 'anime' : 'all';
+  const selectSource = (value: Source) => {
+    const next = new URLSearchParams(params);
+    next.set('source', value);
+    next.delete('page');
+    setParams(next);
+  };
   const filters: Filters = {
     genres: (params.get('genre') || '').split(',').filter(Boolean),
     status: params.get('status') as Filters['status'] || null,
@@ -29,20 +38,30 @@ export default function AnimeBrowse() {
     if (text && text !== '0') next.set(name, text); else next.delete(name);
     next.delete('page'); setParams(next, {replace: true});
   };
-  const genres = useAnimeGenres();
+  const animeGenres = useAnimeGenres(source !== 'adult');
+  const adultGenres = useAdultGenres(source === 'adult');
+  const genres = source === 'adult' ? adultGenres : animeGenres;
   const sourceParams = new URLSearchParams();
-  for (const [key, value] of params) if (['page','genre','q','year','sort','country','category'].includes(key)) sourceParams.set(key,value);
-  const query = useAnimeBrowse(sourceParams.toString());
+  const allowedKeys = source === 'adult' ? ['page','q','genre','sort'] : ['page','genre','q','year','sort','country','category'];
+  for (const [key, value] of params) if (allowedKeys.includes(key)) sourceParams.set(key, value);
+  const animeQuery = useAnimeBrowse(sourceParams.toString(), source !== 'adult');
+  const adultQuery = useAdultBrowse(sourceParams.toString(), source === 'adult');
+  const query = source === 'adult' ? adultQuery : animeQuery;
   const data = query.data;
-  const stats = useAnimeStats(data?.items || []);
-  let visible = withAnimeStats(data?.items || [],stats.data);
+  const stats = useAnimeStats(source === 'adult' ? [] : (data?.items || []));
+  let visible = source === 'adult' ? (data?.items || []) : withAnimeStats(data?.items || [], stats.data);
   if (filters.status) visible = visible.filter(a => filters.status === 'ongoing' ? a.status === 'Đang phát sóng' : a.status === 'Hoàn thành');
   if (filters.minRating) visible = visible.filter(a => animeStars(a) >= filters.minRating);
   const totalPages = data?.totalPages || 1;
   const page = data?.page || 1;
-  const reset = () => { const next = new URLSearchParams(); if (filters.search) next.set('q', filters.search); setParams(next); };
+  const reset = () => { const next = new URLSearchParams(); if (filters.search) next.set('q', filters.search); next.set('source', source); setParams(next); };
+  const sourceTabs: {value: Source; label: string}[] = [
+    { value: 'all', label: 'Tất cả phim' }, { value: 'anime', label: 'Anime' },
+    ...(adultEnabled ? [{ value: 'adult' as const, label: '18+' }] : []),
+  ];
   return <BrowseLayout title="Khám Phá Anime"
-    tabs={<div className="mb-6 flex flex-wrap items-center gap-2" aria-label="Nguồn anime"><button type="button" aria-pressed="true" className="px-3 py-1.5 rounded-lg text-sm font-semibold transition-all bg-primary text-primary-foreground comic-shadow">Tất cả anime</button><span className="text-xs text-muted-foreground">MangaHub</span></div>}
+    tabs={<div className="mb-6 flex flex-wrap items-center gap-2" role="group" aria-label="Nguồn phim">{sourceTabs.map(({ value, label }) => <button key={value} type="button" aria-pressed={source === value} onClick={() => selectSource(value)}
+      className={`px-3 py-1.5 rounded-lg text-sm font-semibold transition-all ${source === value ? 'bg-primary text-primary-foreground comic-shadow' : 'bg-secondary text-muted-foreground hover:text-foreground'}`}>{label}</button>)}<span className="text-xs text-muted-foreground">MangaHub</span></div>}
     filters={<FilterPanelView filters={filters} setFilter={setFilter} resetFilters={reset} categories={genres.data?.genres || []}
       toggleGenre={genre => setFilter('genres', filters.genres.includes(genre) ? [] : [genre])}
       statusLabels={{ongoing: 'Đang phát sóng', completed: 'Hoàn thành'}} />}>
