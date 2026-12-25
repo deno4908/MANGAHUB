@@ -1,6 +1,6 @@
-import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { ChevronLeft, ChevronRight, MessageCircle } from 'lucide-react';
-import { useState, useRef, useEffect } from 'react';
+import { useState, useRef, useEffect, useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import ChapterList from '@/components/manga/ChapterList';
 import { type AnimeDetailData, type AnimeServer, type AnimeEpisode, useAnimePreferences } from '@/lib/anime';
@@ -13,11 +13,13 @@ import { animeIdentity, animeEpisodeIdentity } from '@/lib/animeIdentity';
 import { mangaApi } from '@/lib/api';
 import AnimeWatchInfo from './AnimeWatchInfo';
 import { useSettingsStore } from '@/store/settingsStore';
+import { alternativeEpisode, inlineEpisode, matchingEpisode } from '@/lib/animePlayback';
 
 export default function AnimePlayer({ detail, episodeSlug }: {detail: AnimeDetailData; episodeSlug: string}) {
   const [open, setOpen] = useState(false);
   const [params] = useSearchParams();
   const navigate = useNavigate();
+  const location = useLocation();
   const owner = useUserStore(s => s.user?.id || '');
   const prefs = useAnimePreferences();
   const anime = detail.anime;
@@ -25,6 +27,13 @@ export default function AnimePlayer({ detail, episodeSlug }: {detail: AnimeDetai
   const server = detail.servers.find(s => s.index === requestedServer) || detail.servers[0];
   const episode = server?.episodes.find(e => e.slug === episodeSlug) || server?.episodes.find(e => e.name === episodeSlug)
     || (episodeSlug === '1' ? server?.episodes[0] : undefined);
+  const recovery = useMemo(() => server && episode && !inlineEpisode(episode)
+    ? alternativeEpisode(detail.servers, server, episode) : undefined, [detail.servers, server, episode]);
+  const recovered = location.state?.animeRecovery as {id:string; episode:string; server:number; from:string} | undefined;
+  useEffect(() => {
+    if (recovery) navigate('/watch/' + anime.id + '/' + encodeURIComponent(recovery.episode.slug) + '?server=' + recovery.server.index,
+      {replace:true, state:{animeRecovery:{id:anime.id,episode:recovery.episode.slug,server:recovery.server.index,from:server.name}}});
+  }, [anime.id, navigate, recovery, server?.name]);
   const index = server?.episodes.findIndex(e => e.slug === episode?.slug) ?? -1;
   const viewSession = useRef<{key:string;id:string;started:number;last:number;watched:number;ready:Promise<boolean>;counted:boolean}>();
   useEffect(()=>{viewSession.current=undefined;},[anime.id,episode?.slug]);
@@ -50,14 +59,14 @@ export default function AnimePlayer({ detail, episodeSlug }: {detail: AnimeDetai
   };
   const next = () => {if (server?.episodes[index + 1]) go(server.episodes[index + 1]);};
   const playback = useQuery({queryKey: ['anime', owner, 'play', anime.id, server?.index, episode?.slug],
-    enabled: !!owner && !!server && !!episode, staleTime: 0, gcTime: 0, retry: false, refetchOnWindowFocus: false,
+    enabled: !!owner && !!server && !!episode && inlineEpisode(episode), staleTime: 0, gcTime: 0, retry: false, refetchOnWindowFocus: false,
     queryFn: ({signal}) => resolveAnimePlayback(anime.id, server.index, episode.slug, signal)});
   const progress = prefs.history[owner]?.[anime.id];
   const resume = progress?.episode === episode?.slug && progress?.server === server?.index ? progress : undefined;
   const chapters = (server?.episodes || []).map((e, i) => ({id: e.slug, mangaId: anime.id, number: Number(e.name) || i + 1,
     title: e.name, pages: [], uploadDate: '', scanlationGroup: server?.name || ''}));
   const switchServer = (target: AnimeServer) => {
-    const entry = target.episodes.find(e => e.slug === episode?.slug) || target.episodes.find(e => episode && animeEpisodeIdentity(e.name) === animeEpisodeIdentity(episode.name)) || target.episodes[0];
+    const entry = episode ? matchingEpisode(target, episode) : target.episodes.find(inlineEpisode);
     if (entry) go(entry, target);
   };
   return <div className="min-h-screen bg-background">
@@ -68,7 +77,9 @@ export default function AnimePlayer({ detail, episodeSlug }: {detail: AnimeDetai
         <span aria-current="page" className="shrink-0 text-foreground">Tập {episode ? Number(episode.name) || episode.name : '—'}</span>
       </nav>
       <div className="space-y-1"><h1 className="ed-heading text-xl sm:text-2xl leading-snug">{anime.title}</h1><p className="text-xs text-muted-foreground">Đang xem tập {episode ? Number(episode.name) || episode.name : '—'} · {server?.name}</p></div>
+      {recovered?.id === anime.id && recovered.episode === episode?.slug && recovered.server === server?.index && <p role="status" className="rounded-lg border border-border bg-secondary px-4 py-3 text-sm text-muted-foreground">{recovered.from} không hỗ trợ phát tại đây. Đã chuyển cùng tập sang {server.name}.</p>}
       {!episode ? <div className="p-8 text-center rounded-xl bg-card border border-border">Không tìm thấy tập phim. Hãy chọn tập khác trong danh sách.</div>
+        : !inlineEpisode(episode) ? <div role="status" className="p-8 text-center rounded-xl bg-card border border-border">{recovery ? 'Đang chuyển cùng tập sang server khả dụng…' : 'Server này không hỗ trợ phát tại đây và chưa có server khác cho cùng tập. Vui lòng chọn tập khác hoặc thử lại sau.'}</div>
         : playback.isPending ? <AnimeLoadState /> : playback.isError ? <AnimeLoadState error retry={() => void playback.refetch()} />
           : <AnimeVideo key={anime.id + ':' + server.index + ':' + episode.slug + ':' + playback.dataUpdatedAt}
             playback={playback.data} poster={anime.backdrop || anime.poster || ''} title={anime.title + ' · Tập ' + episode.name}
@@ -76,7 +87,7 @@ export default function AnimePlayer({ detail, episodeSlug }: {detail: AnimeDetai
             save={saveProgress} />}
       <div className="rounded-xl border border-border bg-card p-4 space-y-4">
         <div className="flex flex-wrap gap-3 items-center">
-        <label className="text-sm flex gap-2 items-center">Server<select aria-label="Server phát" value={server?.index ?? ''} onChange={e => {const target=detail.servers.find(s=>s.index===Number(e.target.value));if(target)switchServer(target);}} className="bg-secondary px-2 py-1 rounded-lg max-w-48">{detail.servers.map(s=><option key={s.index} value={s.index} disabled={!s.episodes.length}>{s.name}</option>)}</select></label>
+        <label className="text-sm flex gap-2 items-center">Server<select aria-label="Server phát" value={server?.index ?? ''} onChange={e => {const target=detail.servers.find(s=>s.index===Number(e.target.value));if(target)switchServer(target);}} className="bg-secondary px-2 py-1 rounded-lg max-w-48">{detail.servers.map(s=>{const playable=episode ? !!matchingEpisode(s,episode) : s.episodes.some(inlineEpisode);return <option key={s.index} value={s.index} disabled={!playable}>{s.name}{!playable ? ' (không khả dụng cho tập này)' : ''}</option>;})}</select></label>
         <label className="text-sm flex gap-2 items-center">Tập<select aria-label="Chọn tập" value={episode?.slug || ''} onChange={e => {const target=server?.episodes.find(item=>item.slug===e.target.value);if(target)go(target);}} className="bg-secondary px-2 py-1 rounded-lg max-w-48">{server?.episodes.map(e=><option key={e.slug} value={e.slug}>{e.name}</option>)}</select></label>
         <label className="text-xs flex gap-2 items-center ml-auto"><input type="checkbox" checked={prefs.autoNext} onChange={e=>prefs.configure({autoNext:e.target.checked})} />Tự chuyển tập</label>
         </div>

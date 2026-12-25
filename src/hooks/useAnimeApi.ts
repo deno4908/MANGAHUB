@@ -7,7 +7,7 @@ import type { Anime, AnimeDetailData, AnimeServer } from '@/lib/anime';
 export type SourceCard = {slug: string; title?: string; altTitle?: string; originTitle?: string; name?: string;
   poster?: string; backdrop?: string; thumb?: string; thumb_url?: string; year?: string | number; description?: string;
   genres?: {name: string; slug: string}[]; episodeLabel?: string; episodeCount?: number; status?: string;
-  rating?: number | string; imdb?: number | string; quality?: string; lang?: string; directors?: string[]};
+  rating?: number | string; imdb?: number | string; quality?: string; lang?: string; directors?: string[]; authors?: string[]};
 export type SourceHome = {hero: SourceCard[]; sections: {title: string; cards: SourceCard[]}[]; source?: string; offline?: boolean};
 export type SourceBrowse = {items: SourceCard[]; page: number; totalPages: number; itemCount: number; source?: string; offline?: boolean};
 export type SourceDetail = SourceCard & {servers: AnimeServer[]; related: SourceCard[]; defaultServerIndex: number};
@@ -21,7 +21,7 @@ export function adaptAnime(row: SourceCard): Anime {
     genreSlugs: (row.genres || []).map(g => g.slug), year: Number(row.year) || 0, episodes: count,
     status: /hoàn\s*tất|hoàn\s*thành|full/i.test(label) ? 'Hoàn thành' : 'Đang phát sóng', color: 'from-slate-800 to-slate-950',
     poster: row.poster || row.thumb || row.thumb_url, backdrop: row.backdrop, rating: rating > 0 && rating <= 10 ? rating : null,
-    episodeLabel: label || 'Đang cập nhật', language: row.lang, quality: row.quality, directors: row.directors};
+    episodeLabel: label || 'Đang cập nhật', language: row.lang, quality: row.quality, directors: row.directors, authors: row.authors};
 }
 
 export type AnimeStats = Record<string, {average: number; count: number; views?: number}>;

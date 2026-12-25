@@ -74,6 +74,8 @@ async def enrich_cards(data):
             row['genres'] = saved.get('genres', [])
         if not (row.get('rating') or row.get('imdb')):
             row['rating'] = saved.get('rating') or 0
+        if not row.get('year'):
+            row['year'] = saved.get('year')
         return row
     for row in data.get('hero', []) + data.get('items', []) + data.get('related', []):
         fill(row)
@@ -111,6 +113,7 @@ async def detail(slug: str):
     # separately after a fresh bearer/session/whitelist check on POST /play.
     for server in data.get('servers', []):
         for episode in server.get('episodes', []):
+            episode['canPlayInline'] = can_play_inline(episode)
             for field in ('m3u8', 'embed', 'playbackUrl', 'host', 'embedHost'):
                 episode.pop(field, None)
     data.pop('playback', None)
@@ -119,6 +122,18 @@ async def detail(slug: str):
 class Selection(BaseModel):
     server: int = Field(ge=0, le=100)
     episode: str = Field(min_length=1, max_length=240)
+
+def can_play_inline(episode):
+    try:
+        parsed = httpx.URL(episode.get('playbackUrl') or '')
+    except (httpx.InvalidURL, TypeError):
+        return False
+    # This provider refuses framing. Do not expose a known broken external tab
+    # or bypass its frame policy; the UI can offer the same episode elsewhere.
+    host = parsed.host or ''
+    return bool(parsed.scheme == 'https' and host and not parsed.userinfo
+                and episode.get('mode') in {'hls', 'embed'}
+                and host != 'streamc.xyz' and not host.endswith('.streamc.xyz'))
 
 @router.post('/play/{slug}')
 async def play(slug: str, selection: Selection, request: Request):
@@ -138,8 +153,10 @@ async def play(slug: str, selection: Selection, request: Request):
         raise HTTPException(502, 'Nguồn phát không hợp lệ.') from None
     if parsed.scheme != 'https' or not parsed.host or parsed.userinfo or episode.get('mode') not in {'hls', 'embed'}:
         raise HTTPException(502, 'Nguồn phát không hợp lệ.')
+    if not can_play_inline(episode):
+        raise HTTPException(503, 'Server này không hỗ trợ phát tại đây. Vui lòng chọn server khác có cùng tập.')
     return private({'mode': episode.get('mode'), 'url': url, 'episode': episode['slug'], 'server': selection.server,
-                    'externalOnly': parsed.host.endswith('.streamc.xyz')})
+                    'externalOnly': False})
 
 @router.get('/image')
 async def image(url: str = Query(max_length=2048)):

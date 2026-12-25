@@ -147,7 +147,8 @@ it('does not invent progress for external embeds or try to reimplement their rea
   const p=props();
   const view=render(<AnimeVideo {...p} playback={{...p.playback,mode:'embed',externalOnly:true,url:'https://embed.example.test/player'}} />);
   expect(view.container.querySelector('video,iframe')).toBeNull();
-  expect(screen.getByRole('link',{name:'Mở trình phát'})).toHaveAttribute('rel','noopener noreferrer');
+  expect(screen.queryByRole('link',{name:'Mở trình phát'})).toBeNull();
+  expect(screen.getByRole('status')).toHaveTextContent('Server này không hỗ trợ phát tại đây.');
   expect(p.save).not.toHaveBeenCalled();
 });
 it('double taps seek on either side without pausing from the compatibility click',async()=>{

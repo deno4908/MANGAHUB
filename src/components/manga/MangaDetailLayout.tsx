@@ -26,6 +26,7 @@ interface DetailProps {
   genrePath?: (name: string, index: number) => string;
   statusLabel?: string;
   authorLabel?: string;
+  yearLabel?: string;
   viewsLabel?: string;
   coverView?: (className: string, alt: string) => ReactNode;
 }
@@ -40,7 +41,7 @@ export function MangaDetailLoader() {
 
 export default function MangaDetailLayout({
   manga, detailCover, detailCoverFallback, description, adminNote, rating, actions, children,
-  genrePath, statusLabel, authorLabel, viewsLabel, coverView,
+  genrePath, statusLabel, authorLabel, yearLabel, viewsLabel, coverView,
 }: DetailProps) {
   const navigate = useNavigate();
   const [isDescExpanded, setIsDescExpanded] = useState(false);
@@ -117,7 +118,7 @@ export default function MangaDetailLayout({
             <div className="flex flex-wrap items-center gap-4 mt-3 text-sm text-muted-foreground">
               <span className="flex items-center gap-1 font-medium"><Users className="w-4 h-4 text-primary" /> {authorLabel || manga.author}</span>
               <span className="flex items-center gap-1"><Eye className="w-4 h-4" /> {viewsLabel || `${manga.views.toLocaleString()} lượt xem`}</span>
-              <span className="flex items-center gap-1"><Calendar className="w-4 h-4" /> {manga.year || '—'}</span>
+              <span className="flex items-center gap-1"><Calendar className="w-4 h-4" /> {yearLabel || manga.year || '—'}</span>
               <span className={`px-2.5 py-0.5 rounded-lg text-xs font-bold uppercase comic-shadow ${
                 manga.status === 'ongoing' ? 'bg-manga-green/20 text-manga-green border border-manga-green/30' :
                 manga.status === 'completed' ? 'bg-primary/20 text-primary border border-primary/30' :

@@ -5,6 +5,7 @@ import { useAnimePreferences } from '@/lib/anime';
 import { useUserStore } from '@/store/userStore';
 import LibraryActions from '@/components/manga/LibraryActions';
 import { AnimePoster } from './AnimeGrid';
+import { animeCredits } from '@/lib/animePlayback';
 
 export default function AnimeWatchInfo({anime}: {anime: Anime}) {
   const owner = useUserStore(s => s.user?.id || '');
@@ -23,10 +24,10 @@ export default function AnimeWatchInfo({anime}: {anime: Anime}) {
           {anime.quality && <span className="rounded border border-border px-2 py-0.5 font-semibold">{anime.quality}</span>}
           {anime.language && <span className="text-muted-foreground">{anime.language}</span>}
           {anime.episodes > 0 && <span className="text-muted-foreground">{anime.episodes} tập</span>}
-          {anime.year > 0 && <span className="text-muted-foreground">{anime.year}</span>}
+          <span className="text-muted-foreground">Năm phát hành: {anime.year > 0 ? anime.year : 'Chưa có thông tin từ nguồn'}</span>
           {!!anime.rating && <span className="text-manga-yellow">IMDb {anime.rating}/10</span>}
         </div>
-        {!!anime.directors?.length && <p className="text-xs text-muted-foreground mt-3">Đạo diễn: {anime.directors.join(', ')}</p>}
+        <p className="text-xs text-muted-foreground mt-3">{animeCredits(anime)}</p>
       </div>
     </div>
     {anime.genres.length > 0 && <div className="flex flex-wrap gap-1.5">{anime.genres.map((genre,i) => <Link key={genre} to={'/anime?genre=' + encodeURIComponent(anime.genreSlugs?.[i] || genre)} className="tag-pill hover:bg-primary/15 hover:text-primary transition-colors">{genre}</Link>)}</div>}

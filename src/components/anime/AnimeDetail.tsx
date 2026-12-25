@@ -12,11 +12,13 @@ import ChapterList from '@/components/manga/ChapterList';
 import { type AnimeDetailData, useAnimePreferences } from '@/lib/anime';
 import { animePresentation } from '@/lib/animePresentation';
 import { useUserStore } from '@/store/userStore';
+import { animeCredits, inlineEpisode } from '@/lib/animePlayback';
 
 export default function AnimeDetail({ detail }: {detail: AnimeDetailData}) {
   const stats = useAnimeStats([detail.anime]);
   const anime = withAnimeStats([detail.anime],stats.data)[0];
-  const server = detail.servers.find(s => s.index === detail.defaultServer) || detail.servers[0];
+  const server = detail.servers.find(s => s.index === detail.defaultServer && s.episodes.some(inlineEpisode))
+    || detail.servers.find(s => s.episodes.some(inlineEpisode)) || detail.servers[0];
   const chapters = (server?.episodes || []).map((e, i) => ({id: e.slug, mangaId: anime.id, number: Number(e.name) || i + 1, title: /^\d+$/.test(e.name) ? '' : e.name, pages: [], uploadDate: '', scanlationGroup: server.name}));
   const navigate = useNavigate();
   const owner = useUserStore(s => s.user?.id || '');
@@ -25,13 +27,13 @@ export default function AnimeDetail({ detail }: {detail: AnimeDetailData}) {
   const chapterMap = Object.fromEntries(detail.servers.flatMap(s=>s.episodes.map(e=>[animeEpisodeIdentity(e.name),'Tập '+(Number(e.name)||e.name)])));
   const prefs = useAnimePreferences();
   const saved = prefs.rememberPosition ? prefs.history[owner]?.[anime.id] : undefined;
-  const resumeServer = saved && detail.servers.find(s=>s.index===saved.server && s.episodes.some(e=>e.slug===saved.episode));
+  const resumeServer = saved && detail.servers.find(s=>s.index===saved.server && s.episodes.some(e=>e.slug===saved.episode && inlineEpisode(e)));
   const watchServer = resumeServer || server;
-  const watchEpisode = resumeServer && saved ? saved.episode : server?.episodes[0]?.slug;
+  const watchEpisode = resumeServer && saved ? saved.episode : server?.episodes.find(inlineEpisode)?.slug;
   const manga = animePresentation(anime);
   return <MangaDetailLayout manga={manga} detailCover={manga.cover} description={anime.description}
     coverView={(className, alt) => <img src={manga.cover} alt={alt} className={className} />}
-    authorLabel={anime.directors?.join(', ') || 'Đang cập nhật'} viewsLabel={(anime.views == null ? '…' : anime.views.toLocaleString('vi-VN'))+' lượt xem'} statusLabel={anime.status}
+    authorLabel={animeCredits(anime)} yearLabel={anime.year ? 'Năm phát hành: ' + anime.year : 'Năm phát hành: Chưa có thông tin từ nguồn'} viewsLabel={(anime.views == null ? '…' : anime.views.toLocaleString('vi-VN'))+' lượt xem'} statusLabel={anime.status}
     genrePath={(g, i) => '/anime?genre=' + encodeURIComponent(anime.genreSlugs?.[i] || g)}
     rating={<div className="mt-3 space-y-2"><RatingStars rating={animeStars(anime)} count={anime.ratingCount || 0} size="md" mangaSlug={animeIdentity(anime.id)} interactive userScore={myRating.data?.score} onRated={()=>{void client.invalidateQueries({queryKey:['anime',owner,'stats']});void myRating.refetch();}} /><p className="text-xs text-muted-foreground">{!anime.ratingCount ? 'Chưa có đánh giá trên MangaHub. ' : ''}{anime.rating ? `IMDb ${anime.rating}/10 · ` : ''}{[anime.quality,anime.language].filter(Boolean).join(' · ')}</p></div>}
     actions={<>

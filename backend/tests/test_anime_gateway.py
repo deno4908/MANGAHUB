@@ -50,7 +50,7 @@ def test_catalog_strips_media_urls_without_breaking_episode_identifiers(client):
     assert response.status_code == 200
     data = response.json()
     assert 'playback' not in data
-    assert data['servers'][0]['episodes'][0] == {'name': '1', 'slug': 'tap-1', 'mode': 'hls'}
+    assert data['servers'][0]['episodes'][0] == {'name': '1', 'slug': 'tap-1', 'mode': 'hls', 'canPlayInline': True}
     assert MEDIA not in response.text
     assert WATCH['servers'][0]['episodes'][0]['playbackUrl'] == MEDIA
     assert response.headers['cache-control'] == 'private, no-store'
@@ -61,6 +61,27 @@ def test_play_releases_exactly_the_requested_episode(client):
     assert response.status_code == 200
     assert response.json() == {'mode': 'hls', 'url': MEDIA + '?episode=2', 'episode': 'tap-2', 'server': 0, 'externalOnly': False}
     assert response.headers['cdn-cache-control'] == 'no-store'
+
+
+def test_unframeable_provider_is_flagged_without_exposing_or_releasing_broken_links(client, monkeypatch):
+    data = deepcopy(WATCH)
+    data['servers'][0]['episodes'][0].update(mode='embed', playbackUrl='https://embed14.streamc.xyz/player/example')
+    monkeypatch.setattr(anime, 'read', AsyncMock(return_value=data))
+    catalog = client.get('/api/anime/detail/sample', headers=auth())
+    assert catalog.json()['servers'][0]['episodes'][0]['canPlayInline'] is False
+    assert 'streamc.xyz' not in catalog.text
+    data['servers'][0]['episodes'][0].update(mode='embed', playbackUrl='https://embed14.streamc.xyz/player/example')
+    result = client.post('/api/anime/play/sample', headers=auth(), json={'server': 0, 'episode': 'tap-1'})
+    assert result.status_code == 503
+    assert 'streamc.xyz' not in result.text
+
+
+def test_detail_preserves_real_release_year_and_distinct_author_director_credits(client, monkeypatch):
+    data = deepcopy(WATCH)
+    data.update(year=2024, authors=['Writer'], directors=['Director'])
+    monkeypatch.setattr(anime, 'read', AsyncMock(return_value=data))
+    result = client.get('/api/anime/detail/sample', headers=auth()).json()
+    assert (result['year'], result['authors'], result['directors']) == (2024, ['Writer'], ['Director'])
 
 
 @pytest.mark.parametrize('selection', [{'server': 9, 'episode': 'tap-1'}, {'server': 0, 'episode': 'missing'}])

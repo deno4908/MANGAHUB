@@ -5,11 +5,11 @@ export interface Anime {
   id: string; title: string; originalTitle: string; description: string;
   genres: string[]; year: number; episodes: number; status: string; color: string;
   poster?: string; backdrop?: string; genreSlugs?: string[]; rating?: number | null;
-  episodeLabel?: string; language?: string; quality?: string; directors?: string[];
+  episodeLabel?: string; language?: string; quality?: string; directors?: string[]; authors?: string[];
   localRating?: number; ratingCount?: number; views?: number;
 }
 
-export interface AnimeEpisode { name: string; slug: string; mode: 'hls' | 'embed'; }
+export interface AnimeEpisode { name: string; slug: string; mode: 'hls' | 'embed'; canPlayInline?: boolean; }
 export interface AnimeServer { index: number; name: string; episodes: AnimeEpisode[]; }
 export interface AnimeDetailData { anime: Anime; servers: AnimeServer[]; related: Anime[]; defaultServer: number; }
 export interface AnimeProgress { anime: Anime; episode: string; episodeName: string; server: number; seconds: number; duration: number; updated: number; }

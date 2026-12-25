@@ -119,6 +119,40 @@ it('keeps the same episode when different servers use 02 and 2 labels',async()=>
     await waitFor(()=>expect(vi.mocked(animeRequest).mock.calls.some(([p,o])=>p.startsWith('/play/') && JSON.parse(o?.body as string).episode==='sv2-02')).toBe(true));
   }finally{detail.servers[1].episodes=old;}
 });
+it('recovers a blocked server to the same numbered episode and identifies the actual server',async()=>{
+  const blocked = {...detail, servers:[detail.servers[0],{index:1,name:'SV#3',episodes:[{name:'01',slug:'sv3-1',mode:'embed',canPlayInline:false}]}]};
+  const request = vi.mocked(animeRequest).getMockImplementation()!;
+  vi.mocked(animeRequest).mockImplementation((path, options) => path.startsWith('/detail/') ? Promise.resolve(blocked) : request(path, options));
+  page('/watch/sample-anime/sv3-1?server=1');
+  expect(await screen.findByText('Simulate playback')).toBeInTheDocument();
+  expect(screen.getByRole('status')).toHaveTextContent('SV#3 không hỗ trợ phát tại đây. Đã chuyển cùng tập sang SV1.');
+  expect(screen.getByLabelText('Server phát')).toHaveValue('0');
+  const calls=vi.mocked(animeRequest).mock.calls.filter(([path])=>path.startsWith('/play/'));
+  expect(calls.length).toBeGreaterThan(0);
+  expect(calls.every(([,options])=>JSON.parse(options?.body as string).server===0 && JSON.parse(options?.body as string).episode==='tap-1')).toBe(true);
+  expect(screen.getByRole('option',{name:/SV#3/})).toBeDisabled();
+});
+it('does not guess another episode or open a broken external tab when no matching server exists',async()=>{
+  const blocked={...detail,servers:[detail.servers[0],{index:1,name:'SV#3',episodes:[{name:'99',slug:'sv3-99',mode:'embed',canPlayInline:false}]}]};
+  const request=vi.mocked(animeRequest).getMockImplementation()!;
+  vi.mocked(animeRequest).mockImplementation((path,options)=>path.startsWith('/detail/')?Promise.resolve(blocked):request(path,options));
+  const view=page('/watch/sample-anime/sv3-99?server=1');
+  expect(await screen.findByText(/chưa có server khác cho cùng tập/)).toBeInTheDocument();
+  expect(vi.mocked(animeRequest).mock.calls.some(([path])=>path.startsWith('/play/'))).toBe(false);
+  expect(view.container.querySelector('a[target="_blank"]')).toBeNull();
+});
+it('shows the supplied release year and labels writers separately from directors',async()=>{
+  const request=vi.mocked(animeRequest).getMockImplementation()!;
+  vi.mocked(animeRequest).mockImplementation((path,options)=>path.startsWith('/detail/')?Promise.resolve({...detail,year:2026,authors:['Writer'],directors:['Director']}):request(path,options));
+  page('/anime/sample-anime');
+  expect(await screen.findByText('Năm phát hành: 2026')).toBeInTheDocument();
+  expect(screen.getByText('Tác giả: Writer · Đạo diễn: Director')).toBeInTheDocument();
+});
+it('explicitly marks source metadata as unavailable instead of inventing names or dates',async()=>{
+  page('/anime/sample-anime');
+  expect(await screen.findByText('Tác giả / Đạo diễn: Chưa có thông tin từ nguồn')).toBeInTheDocument();
+  expect(screen.getByText('Năm phát hành: Chưa có thông tin từ nguồn')).toBeInTheDocument();
+});
 it.each(['0','missing','-1'])('does not play or invent a missing episode %s', async episode => {
   page('/watch/sample-anime/'+episode);
   expect(await screen.findByText(/Không tìm thấy tập phim/)).toBeInTheDocument();
