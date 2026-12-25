@@ -1,3 +1,4 @@
+import { siteHosts } from '@/lib/siteHosts';
 /**
  * Adapters — transform OTruyenAPI responses into frontend types.
  */
@@ -7,7 +8,7 @@ import type { Manga, Chapter } from "@/types/manga";
 import { normalizeMangaDexId, toOTruyenRouteId } from "@/lib/mangaLinks";
 
 const IMG_CDN = "https://img.otruyenapi.com/uploads/comics/";
-const API_BASE = import.meta.env.VITE_API_URL || "http://localhost:8000";
+const API_BASE = siteHosts.apiBase;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const TITLE_PLACEHOLDERS = new Set([
   "dang cap nhat",
@@ -840,7 +841,7 @@ export function adaptChapterPages(data: any): string[] {
 export function toImageProxyUrl(url: string): string {
   const raw = String(url || "").trim();
   if (!/^https?:\/\//i.test(raw)) return raw;
-  const API_BASE = import.meta.env.VITE_API_URL || "http://localhost:8000";
+  const API_BASE = siteHosts.apiBase;
   return `${API_BASE}/api/images/img?url=${encodeURIComponent(raw)}`;
 }
 

@@ -1,7 +1,8 @@
+import { siteHosts } from '@/lib/siteHosts';
 // High-volume image reads bypass Workers. Only a real host failure switches
 // subsequent images to the owned standby; healthy images need no extra probe.
-const PRIMARY = 'https://api.mangahub.art';
-const BACKUP = 'https://standby.mangahub.art';
+const PRIMARY = siteHosts.api;
+const BACKUP = siteHosts.standby;
 const ALT_UNTIL = 'mh:image-alt-until:v1';
 const PREFERENCE_MS = 60_000;
 let preferenceUntil = 0;

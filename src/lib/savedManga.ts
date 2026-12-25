@@ -1,8 +1,9 @@
+import { siteHosts } from '@/lib/siteHosts';
 import { repairMojibakeText, thumbUrl } from './adapters';
 import type { Manga } from '@/types/manga';
 import { getMangaDetailPath, normalizeMangaDexId, normalizeOTruyenObjectId } from './mangaLinks';
 
-const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:8000';
+const API_BASE = siteHosts.apiBase;
 const PLACEHOLDER = '/no-cover.svg';
 type SavedRecord = Record<string, any>;
 

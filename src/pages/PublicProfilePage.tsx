@@ -1,3 +1,4 @@
+import { siteHosts } from '@/lib/siteHosts';
 import { Link, useParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { motion } from 'framer-motion';
@@ -44,7 +45,7 @@ type PublicActivityItem = {
   likes?: number;
 };
 
-const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:8000';
+const API_BASE = siteHosts.apiBase;
 const MANGADEX_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const LOCAL_COVER_FALLBACK = '/no-cover.svg';
 

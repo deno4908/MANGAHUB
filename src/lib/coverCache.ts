@@ -1,3 +1,4 @@
+import { siteHosts } from '@/lib/siteHosts';
 // Private, bounded, in-memory cover bytes. Never persist account assets or use a
 // shared CDN cache; SiteAccessGate and logout discard this cache on access loss.
 import { batchEnabled, maxBatch } from './coverBatch';
@@ -7,7 +8,7 @@ import { clearQQRecovery } from './truyenqqRelay';
 import { normalizeMangaDexId } from './mangaLinks';
 import { retryAfterMs } from './retryAfter';
 import { clearImageTiming, hasFastImageBodies, imageHeaderWait, imageNetworkLead, recordImageDownload } from './imageTiming';
-const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:8000';
+const API_BASE = siteHosts.apiBase;
 const TTL = 2 * 60_000;
 const CARD_TTL = 8 * 60_000;
 const PAGE_TTL = 10 * 60_000;

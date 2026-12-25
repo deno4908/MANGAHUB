@@ -1,3 +1,4 @@
+import { siteHosts } from '@/lib/siteHosts';
 import { fetchWithTimeout } from './http';
 import { isSiteAccessRestricted } from './siteAccessState';
 import { retryAfterMs } from './retryAfter';
@@ -209,7 +210,7 @@ export async function fetchWithTruyenQQRelay(url: string, options: RequestInit, 
       let retryUrl = url;
       try {
         const actual = new URL(response.url);
-        if ([apiUrl.origin, 'https://standby.mangahub.art'].includes(actual.origin) &&
+        if ([apiUrl.origin, siteHosts.standby].includes(actual.origin) &&
           actual.pathname === apiUrl.pathname && actual.search === apiUrl.search) retryUrl = actual.href;
       } catch { /* A synthetic response has no origin. Keep the original API. */ }
       response = await fetchWithTimeout(retryUrl, { ...retryOptions, method: 'POST', headers,

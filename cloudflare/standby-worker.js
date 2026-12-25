@@ -1,9 +1,5 @@
 import { denyOutsideVietnam } from './standby-country.js';
 
-const FRONT = 'mangahub.art', API = 'api.mangahub.art', AUTH = 'auth.mangahub.art';
-const STANDBY = 'standby.mangahub.art';
-const additionalFrontend = origin => ['https://' + STANDBY, 'https://anime.mangahub.art'].includes(origin);
-const HOSTS = [FRONT, API, AUTH, STANDBY];
 const SAFE = method => ['GET', 'HEAD'].includes(method);
 // A CORS preflight checks permission only; retrying it never submits the
 // requested mutation. Keep document navigation and body handling GET/HEAD-only.
@@ -16,7 +12,11 @@ const SHARED_READ_TTL = 60_000;
 const BUSY_TTL = 30_000;
 const FRONTEND_LEASE = 120_000;
 
-export function createStandbyWorker(send = fetch, now = Date.now, countryGate = denyOutsideVietnam) {
+export function createStandbyWorker(send = fetch, now = Date.now, countryGate = denyOutsideVietnam, domain = 'mangahub.art') {
+  if (!['mangahub.art', 'mangahub.cloud'].includes(domain)) throw new Error('Invalid site domain');
+  const FRONT = domain, API = 'api.' + domain, AUTH = 'auth.' + domain, STANDBY = 'standby.' + domain;
+  const additionalFrontend = origin => ['https://' + STANDBY, 'https://anime.' + domain].includes(origin);
+  const HOSTS = [FRONT, API, AUTH, STANDBY];
   const regions = new Map();
   const encoder = new TextEncoder();
   async function routeSignature(value, secret) {
@@ -34,7 +34,7 @@ export function createStandbyWorker(send = fetch, now = Date.now, countryGate = 
   }
   async function rememberFrontend(response, target, env) {
     const value = (target === 'backup' ? 'b' : 'p') + '.' + (now() + FRONTEND_LEASE);
-    response.headers.append('Set-Cookie', `mh_front_route=${value}.${await routeSignature(value, env.STANDBY_ORIGIN_SECRET)}; Domain=mangahub.art; Path=/; Max-Age=120; Secure; HttpOnly; SameSite=Lax`);
+    response.headers.append('Set-Cookie', `mh_front_route=${value}.${await routeSignature(value, env.STANDBY_ORIGIN_SECRET)}; Domain=${FRONT}; Path=/; Max-Age=120; Secure; HttpOnly; SameSite=Lax`);
     response.headers.set('Cache-Control', 'private, no-store');
     return response;
   }
@@ -57,7 +57,7 @@ export function createStandbyWorker(send = fetch, now = Date.now, countryGate = 
     // Keep Vercel routing and its daily check on the fixed owned ingress alias.
     // Caller headers, paths and query parameters can never select this target.
     if (!env.PRIMARY_RESOLVE_OVERRIDE) return {};
-    if (env.PRIMARY_RESOLVE_OVERRIDE !== 'primary-origin.mangahub.art') throw new Error('Invalid primary resolution');
+    if (env.PRIMARY_RESOLVE_OVERRIDE !== 'primary-origin.' + FRONT) throw new Error('Invalid primary resolution');
     return { resolveOverride: env.PRIMARY_RESOLVE_OVERRIDE };
   }
   async function timed(url, options = {}, ms = 5000, html = false) {
@@ -114,6 +114,12 @@ export function createStandbyWorker(send = fetch, now = Date.now, countryGate = 
       // A cold edge-to-Sydney TLS connection can exceed 500 ms. This reads
       // only the saved file; it never issues additional application probes.
       }, 1500);
+      // Both domains use the same deployments and the same daily sample.
+      // Reuse it without introducing another health poll for the new zone.
+      if (domain === 'mangahub.cloud' && value?.primary?.['mangahub.art']) {
+        value.primary = Object.fromEntries([FRONT, API, AUTH].map(host =>
+          [host, value.primary[host.replace(/mangahub\.cloud$/, 'mangahub.art')]]));
+      }
       if (!validSnapshot(value)) return null;
       // Measure distance from this edge, not from the VPS writing the file.
       return { ...value, backup: { ...value.backup, milliseconds, frontendMilliseconds: milliseconds } };
@@ -264,7 +270,7 @@ export function createStandbyWorker(send = fetch, now = Date.now, countryGate = 
     }
     const path = new URL(request.url).pathname;
     if (b?.fresh && (new URL(request.url).hostname !== FRONT || request.headers.get('accept')?.includes('text/html')) && !path.startsWith('/assets/')) {
-      result.headers.append('Set-Cookie', `mh_route=${b.id}; Domain=mangahub.art; Path=/; Max-Age=1800; Secure; HttpOnly; SameSite=Lax`);
+      result.headers.append('Set-Cookie', `mh_route=${b.id}; Domain=${FRONT}; Path=/; Max-Age=1800; Secure; HttpOnly; SameSite=Lax`);
     }
     return result;
   }
@@ -352,6 +358,12 @@ export function createStandbyWorker(send = fetch, now = Date.now, countryGate = 
         return new Response(null,{status:308,headers:{Location:incoming.href,'Cache-Control':'no-store'}});
       }
       if ([FRONT, STANDBY].includes(host)) { const denied = countryGate(request); if (denied) return denied; }
+      // The new domain is hosted on the VPS only. Source service bindings
+      // retain their private policy hop without invoking Vercel or health probes.
+      if (env.VPS_ONLY === 'true') {
+        if (!env.STANDBY_ORIGIN_SECRET || !env.BACKUP_ORIGIN) return unavailable(request);
+        return publicResponse(await proxy(request, env, 'backup'), request);
+      }
       if (env.FAILOVER_ENABLED !== 'true') return publicResponse(await send(request), request);
       if (!env.STANDBY_ORIGIN_SECRET || !env.BACKUP_ORIGIN) return publicResponse(await send(request), request);
       const s = state(request), b = bucket(request);
@@ -497,4 +509,14 @@ export function createStandbyWorker(send = fetch, now = Date.now, countryGate = 
     },
   };
 }
-export default createStandbyWorker();
+const current = createStandbyWorker();
+const migrated = createStandbyWorker(fetch, Date.now, denyOutsideVietnam, 'mangahub.cloud');
+const migratedHosts = new Set(['mangahub.cloud', 'standby.mangahub.cloud', 'api.mangahub.cloud', 'auth.mangahub.cloud']);
+export default {
+  fetch(request, env, ctx) {
+    if (migratedHosts.has(new URL(request.url).hostname)) return migrated.fetch(request, {
+      ...env, BACKUP_ORIGIN: 'https://standby.mangahub.cloud', VPS_ONLY: 'true',
+    }, ctx);
+    return current.fetch(request, env, ctx);
+  },
+};

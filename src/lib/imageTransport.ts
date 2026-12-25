@@ -1,3 +1,4 @@
+import { siteHosts } from '@/lib/siteHosts';
 import { getAccessToken, getQQRecoveryAuthorization, isSiteAccessRestricted } from './api';
 import { fetchWithTruyenQQRelay } from './truyenqqRelay';
 import { fetchWithTimeout } from './http';
@@ -6,7 +7,7 @@ import { coverBatchKey, deliverCovers, type CoverJob } from './coverBatch';
 import { savedCardKey } from './cardPreviews';
 import { withImageTiming } from './imageTiming';
 
-const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:8000';
+const API_BASE = siteHosts.apiBase;
 
 export function isProtectedImage(value: string): boolean {
   try {
@@ -39,7 +40,7 @@ export function fetchImageResponse(url: string, options: RequestInit = {}, timeo
 }
 
 export function batchCard(value: string) {
-  if (window.location.origin !== 'https://standby.mangahub.art' || !isProtectedImage(value) ||
+  if (window.location.origin !== siteHosts.standby || !isProtectedImage(value) ||
       !imageOriginRoute(value)?.preferBackup) return;
   const url = new URL(value);
   return coverBatchKey(url) ?? savedCardKey(url);

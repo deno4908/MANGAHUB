@@ -1,3 +1,4 @@
+import { siteHosts } from '@/lib/siteHosts';
 import { useState, useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useMangaDexViCatalog, useMangaList, useTrending } from "@/hooks/useApi";
@@ -87,7 +88,7 @@ type TopRatedGlobalItem = {
   updated_at?: string;
 };
 
-const API_BASE = import.meta.env.VITE_API_URL || "http://localhost:8000";
+const API_BASE = siteHosts.apiBase;
 const DEFAULT_CARD_COVER_FALLBACK = "/no-cover.svg";
 const DEFAULT_TRENDING_THUMB_FALLBACK = "/no-cover.svg";
 const MOJIBAKE_RE = /[ÃÂÄÅÆÐ]/;

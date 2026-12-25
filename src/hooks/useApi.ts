@@ -1,3 +1,4 @@
+import { siteHosts } from '@/lib/siteHosts';
 /**
  * React Query hooks for all API endpoints.
  */
@@ -39,7 +40,7 @@ import { useSettingsStore } from "@/store/settingsStore";
 import { useReaderStore } from '@/store/readerStore';
 import { historyTime, mergeReadingHistory, latestReadingHistory, type ReadingHistory } from '@/lib/readingHistory';
 
-const API_BASE = import.meta.env.VITE_API_URL || "http://localhost:8000";
+const API_BASE = siteHosts.apiBase;
 const LOCAL_COVER_FALLBACK = "/no-cover.svg";
 const USER_DATA_QUERY_OPTIONS = {
   staleTime: 0,

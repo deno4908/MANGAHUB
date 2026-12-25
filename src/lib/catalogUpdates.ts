@@ -1,3 +1,4 @@
+import { siteHosts } from '@/lib/siteHosts';
 import type { QueryClient, QueryKey } from '@tanstack/react-query';
 import { normalizeMangaDexId } from '@/lib/mangaLinks';
 
@@ -39,8 +40,8 @@ export async function applyCatalogUpdates(client: QueryClient, events: CatalogUp
 
 /** One connection per visible tab. Version polling covers proxies without SSE. */
 export function watchCatalogUpdates(client: QueryClient, standbyTicket = false) {
-  const base = standbyTicket ? 'https://standby.mangahub.art'
-    : (import.meta.env.VITE_API_URL || 'http://localhost:8000').replace(/\/$/, '');
+  const base = standbyTicket ? siteHosts.standby
+    : (siteHosts.apiBase).replace(/\/$/, '');
   const revisions = new Map<string, string>();
   const queued = new Map<string, CatalogUpdate>();
   let stream: EventSource | undefined;

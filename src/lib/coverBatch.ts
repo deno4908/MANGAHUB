@@ -1,3 +1,4 @@
+import { siteHosts } from '@/lib/siteHosts';
 import { markImageHeaders, withImageTiming } from './imageTiming';
 import { imageBytesArrived } from './imageOrigin';
 
@@ -68,7 +69,7 @@ export async function deliverCovers(jobs: CoverJob[], auth: string) {
   };
   progress();
   try {
-    const result = await fetch(withImageTiming('https://standby.mangahub.art/api/images/cover-batch?' + params), {
+    const result = await fetch(withImageTiming(siteHosts.standby + '/api/images/cover-batch?' + params), {
       headers: { Accept: 'application/octet-stream; mh-webp=1', ...(auth ? { Authorization: auth } : {}) },
       credentials: 'same-origin', redirect: 'error',
       signal: controller.signal, referrerPolicy: 'no-referrer', cache: 'no-store',

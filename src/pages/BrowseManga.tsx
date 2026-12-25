@@ -1,3 +1,4 @@
+import { siteHosts } from '@/lib/siteHosts';
 import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -85,7 +86,7 @@ const RATING_SORT_BATCH_MAX = 140;
 const MDX_SLOT_DEFAULT = 12;
 const MDX_SLOT_FIRST_WINDOW = 18;
 const CONTINUOUS_SORT_WINDOW_PAGES = 20;
-const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:8000';
+const API_BASE = siteHosts.apiBase;
 const MY_RATED_BATCH_MAX = 180;
 const POPULAR_TRENDING_LIMIT = 300;
 const POPULAR_TRENDING_TIMEOUT_MS = 9_000;

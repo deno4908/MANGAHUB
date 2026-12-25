@@ -1,3 +1,4 @@
+import { siteHosts } from '@/lib/siteHosts';
 import { fetchWithTimeout } from "./http";
 import { libraryBase } from './fmp';
 import { readLibraryLines, readLibrarySuggestions } from './libraryStream';
@@ -14,10 +15,10 @@ export { isSiteAccessRestricted, setSiteAccessRestricted } from './siteAccessSta
  * FastAPI: http://localhost:8000  |  Flask Auth: http://localhost:5000
  */
 
-const animeOrigin = isAnimeSite && window.location.hostname === 'anime.mangahub.art' ? window.location.origin : '';
-const API_BASE = animeOrigin || import.meta.env.VITE_API_URL || "http://localhost:8000";
+const animeOrigin = isAnimeSite && window.location.hostname === siteHosts.animeHost ? window.location.origin : '';
+const API_BASE = animeOrigin || siteHosts.apiBase;
 // All MangaHub frontends restore the same HttpOnly session on the auth host.
-const AUTH_BASE = import.meta.env.VITE_AUTH_URL || "http://localhost:5000";
+const AUTH_BASE = siteHosts.authBase;
 const AUTH_CSRF_HEADER = "X-MangaHub-CSRF";
 export const FORCE_LOGOUT_EVENT = "mb:force-logout";
 export const FORCE_FORBIDDEN_EVENT = "mb:force-forbidden";
@@ -872,7 +873,7 @@ export function animeRequest<T>(path: string, options?: ApiRequestInit) {
 
 function adminURL(path: string) {
   const local = (path.startsWith('/api/admin/library/') || path.startsWith('/api/fmp/')) && typeof window !== 'undefined' &&
-    window.location.origin === 'https://standby.mangahub.art';
+    window.location.origin === siteHosts.standby;
   return (local ? window.location.origin : API_BASE) + path;
 }
 

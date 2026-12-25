@@ -1,3 +1,4 @@
+import { siteHosts } from '@/lib/siteHosts';
 import { useFmpOwner } from '@/hooks/useFmpOwner';
 import { fmpChapterNumber, isFmp, libraryId } from '@/lib/fmp';
 import { lazy, useEffect, useMemo } from 'react';
@@ -65,9 +66,9 @@ function LibraryContent({ owner, book, token }: { owner: string; book: string; t
     if (token) void loadReader().catch(() => {});
   }, [token]);
   const pages = useMemo(() => chapter.data?.pages.map(page => page.startsWith('/api/')
-    ? (window.location.origin === 'https://standby.mangahub.art'
+    ? (window.location.origin === siteHosts.standby
       ? window.location.origin + page
-      : (import.meta.env.VITE_API_URL || 'http://localhost:8000') + page)
+      : (siteHosts.apiBase) + page)
     : page), [chapter.data?.pages]);
   const id = libraryId(book);
   const source = isFmp(book) ? 'fapmanga' : 'damconuong';

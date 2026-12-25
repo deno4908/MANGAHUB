@@ -11,7 +11,11 @@ async function checkSiteAccess(request, env) {
       headers: { Accept: 'application/json', 'User-Agent': 'MangaHub-Access-Relay/1.0', ...(authorization ? { Authorization: authorization } : {}) },
       redirect: 'manual', signal: AbortSignal.timeout(6000),
     };
-    const response = env?.ACCESS_ROUTER ? await env.ACCESS_ROUTER.fetch(new Request(SITE_ACCESS_URL,accessOptions)) : await fetch(SITE_ACCESS_URL,accessOptions);
+    const cloudOrigins = ['https://mangahub.cloud', 'https://standby.mangahub.cloud', 'https://anime.mangahub.cloud'];
+    const cloudHosts = ['mangahub.cloud', 'standby.mangahub.cloud', 'api.mangahub.cloud', 'anime.mangahub.cloud'];
+    const accessUrl = cloudHosts.includes(new URL(request.url).hostname) || cloudOrigins.includes(request.headers.get('Origin'))
+      ? 'https://api.mangahub.cloud/api/site-access' : SITE_ACCESS_URL;
+    const response = env?.ACCESS_ROUTER ? await env.ACCESS_ROUTER.fetch(new Request(accessUrl,accessOptions)) : await fetch(accessUrl,accessOptions);
     // An edge challenge is not a decision by our access policy. Keep access
     // closed without telling an approved reader that their grant was revoked.
     if (response.headers.get('cf-mitigated') === 'challenge' ||

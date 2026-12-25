@@ -1,4 +1,5 @@
-const STANDBY = 'https://standby.mangahub.art';
+import { siteHosts } from '@/lib/siteHosts';
+const STANDBY = siteHosts.standby;
 
 const batchReads = new Set(['/api/manga/metadata/batch', '/api/manga/chapters/latest/batch', '/api/ratings/batch']);
 
@@ -9,7 +10,7 @@ export function batchReadUrl(value: string, method: string, authorization?: stri
       method.toUpperCase() !== 'POST' || !authorization?.startsWith('Bearer ')) return value;
   try {
     const url = new URL(value);
-    if (url.origin === 'https://api.mangahub.art' && !url.username && !url.password && batchReads.has(url.pathname)) {
+    if (url.origin === siteHosts.api && !url.username && !url.password && batchReads.has(url.pathname)) {
       return STANDBY + url.pathname + url.search;
     }
   } catch { /* Leave validation of other URLs to fetch. */ }
@@ -32,27 +33,27 @@ export function bootstrapOriginRoute(value: string, options: RequestInit) {
     const url = new URL(value);
     // This existing public status read runs before session restoration. All
     // account/catalog reads below still require the caller's bearer token.
-    const maintenanceRead = url.origin === 'https://api.mangahub.art' && url.pathname === '/api/maintenance';
+    const maintenanceRead = url.origin === siteHosts.api && url.pathname === '/api/maintenance';
     if (!maintenanceRead && !new Headers(options.headers).get('Authorization')?.startsWith('Bearer ')) return null;
-    const mangaDexRead = url.origin === 'https://api.mangahub.art' &&
+    const mangaDexRead = url.origin === siteHosts.api &&
       url.pathname.startsWith('/api/manga/mangadex/');
-    const qqRead = url.origin === 'https://api.mangahub.art' &&
+    const qqRead = url.origin === siteHosts.api &&
       (['/api/manga/truyenqq-filtered', '/api/manga/homepage', '/api/manga/categories'].includes(url.pathname) ||
        /^\/api\/manga\/(?:chapter\/qq--|detail\/)[a-zA-Z0-9._-]+$/.test(url.pathname));
     // These are the seven authenticated sidebar reads fired together on a
     // detail page. Keep the existing connection and avoid a preflight per URL.
-    const sidebarRead = url.origin === 'https://api.mangahub.art' &&
+    const sidebarRead = url.origin === siteHosts.api &&
       (/^\/api\/(?:bookmarks\/(?:follows\/)?check|history\/manga|comments\/manga|uploads\/published)\/[a-zA-Z0-9._-]+$/.test(url.pathname) ||
        /^\/api\/ratings\/manga\/[a-zA-Z0-9._-]+(?:\/me)?$/.test(url.pathname));
-    const libraryRead = url.origin === 'https://api.mangahub.art' &&
+    const libraryRead = url.origin === siteHosts.api &&
       (['/api/bookmarks/', '/api/bookmarks/follows', '/api/history/'].includes(url.pathname) ||
        /^\/api\/admin\/library\/(?:preview|browse|genres|preferences|(?:detail|chapter)\/[a-zA-Z0-9_-]+)$/.test(url.pathname));
-    const otherCatalogRead = url.origin === 'https://api.mangahub.art' &&
+    const otherCatalogRead = url.origin === siteHosts.api &&
       ['/api/manga/browse-all', '/api/manga/featured', '/api/manga/trending'].includes(url.pathname);
     const indexedPageRead = otherCatalogRead || mangaDexRead && url.pathname.endsWith('/browse');
     if (url.username || url.password || !(
-      url.origin === 'https://api.mangahub.art' && url.pathname === '/api/site-access' ||
-      url.origin === 'https://auth.mangahub.art' && url.pathname === '/auth/me' || mangaDexRead || qqRead || sidebarRead || libraryRead || otherCatalogRead || maintenanceRead
+      url.origin === siteHosts.api && url.pathname === '/api/site-access' ||
+      url.origin === siteHosts.auth && url.pathname === '/auth/me' || mangaDexRead || qqRead || sidebarRead || libraryRead || otherCatalogRead || maintenanceRead
     )) return null;
     const alternate = new URL(url.pathname + url.search, STANDBY);
     return { primary: url.href, backup: alternate.href, preferBackup: true,

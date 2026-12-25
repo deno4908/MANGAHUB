@@ -1,3 +1,4 @@
+import { siteHosts } from '@/lib/siteHosts';
 import { coverBatchKey, mangaDexCardKey } from './coverBatch';
 
 const paths = new Set([
@@ -5,8 +6,8 @@ const paths = new Set([
   '/api/manga/browse-all', '/api/manga/truyenqq-filtered', '/api/manga/mangadex/browse',
   '/api/admin/library/browse', '/api/bookmarks/', '/api/bookmarks/follows', '/api/history/',
 ]);
-const standby = 'https://standby.mangahub.art';
-const api = import.meta.env.VITE_API_URL || 'http://localhost:8000';
+const standby = siteHosts.standby;
+const api = siteHosts.apiBase;
 const previews = new Map<string, { src: string; expires: number; filenameKey?: string }>();
 let epoch = 0;
 

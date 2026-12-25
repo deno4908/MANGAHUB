@@ -4,7 +4,8 @@ compatibility_date = "2026-06-10"
 workers_dev = true
 
 routes = [
-  { pattern = "mangahub.art/api/mangadex-edge/*", zone_name = "mangahub.art" }
+  { pattern = "mangahub.art/api/mangadex-edge/*", zone_name = "mangahub.art" },
+  { pattern = "mangahub.cloud/api/mangadex-edge/*", zone_name = "mangahub.cloud" }
 ]
 
 # Same-zone fetches bypass Worker routes. Use the service binding so source

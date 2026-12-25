@@ -1,11 +1,12 @@
+import { siteHosts } from '@/lib/siteHosts';
 import { mangaApi, getAccessToken, isSiteAccessRestricted } from "@/lib/api";
 
-const API_BASE = import.meta.env.VITE_API_URL || "http://localhost:8000";
+const API_BASE = siteHosts.apiBase;
 const MANGADEX_EDGE_BASE = String(
   import.meta.env.VITE_MANGADEX_EDGE_URL ||
     // The default Worker route exists on the main domain only. Standby
     // serves the chapter API itself, so skip the dead request there.
-    (typeof window !== "undefined" && window.location.hostname !== "standby.mangahub.art"
+    (typeof window !== "undefined" && window.location.hostname !== siteHosts.standbyHost
       ? `${window.location.origin}/api/mangadex-edge`
       : ""),
 ).replace(/\/+$/, "");

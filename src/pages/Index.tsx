@@ -1,3 +1,4 @@
+import { siteHosts } from '@/lib/siteHosts';
 import Section from '@/components/manga/CatalogSection';
 import { useFmpOwner } from '@/hooks/useFmpOwner';
 import { useMixedBrowsePrefetch } from '@/hooks/useMixedBrowsePrefetch';
@@ -329,7 +330,7 @@ type SiteAnnouncement = {
   updated_at?: string;
 };
 
-const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:8000';
+const API_BASE = siteHosts.apiBase;
 const MY_RATED_HOME_LIMIT = 80;
 const DEFAULT_CARD_COVER_FALLBACK = '/no-cover.svg';
 const GUEST_TOP_RATED_LIMIT = 24;

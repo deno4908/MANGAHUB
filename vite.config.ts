@@ -1,4 +1,4 @@
-import { defineConfig, type Plugin } from "vite";
+import { defineConfig, loadEnv, type Plugin } from "vite";
 import react from "@vitejs/plugin-react-swc";
 import path from "path";
 
@@ -34,13 +34,21 @@ function preloadCurrentGrid(): Plugin {
         // An inline script after a stylesheet waits for the CSS to arrive.
         // Keep the hint after the charset and before blocking stylesheets.
         return html.replace("<!-- grid-entry -->", () => `<script>(()=>{const s=new URLSearchParams(location.search).get("source");
-const a=location.hostname==="anime.mangahub.art";
+const a=["anime.mangahub.art","anime.mangahub.cloud"].includes(location.hostname);
 const p=a?(location.pathname==="/"||/^\\/(anime|watch|search|bookmarks|following|history)(\\/|$)/.test(location.pathname)?"AnimePage":null):{"/":"Index","/manga":s==="truyenqq"||s==="mangadex"?"BrowseManga":"MixedBrowseManga","/following":"FollowingPage","/bookmarks":"BookmarksPage","/history":"HistoryPage"}[location.pathname];
 if(!p||navigator.connection?.saveData)return;
 for(const f of (${manifest})[p]||[]){const l=document.createElement("link");l.rel="modulepreload";l.crossOrigin="";l.href="/"+f;l.fetchPriority="low";document.head.append(l)}})();</script>`);
       },
     },
   };
+}
+
+function deploymentHtml(domain?: string): Plugin {
+  if (domain && !['mangahub.art','mangahub.cloud'].includes(domain)) throw new Error('Unsupported public site domain');
+  return {name:'deployment-html-domain',apply:'build',transformIndexHtml:{order:'post',handler(html){
+    return domain === 'mangahub.cloud' ? html.replace(/https:\/\/([a-z]+\.)?mangahub\.art(?=[/"'])/g,
+      (_,prefix='')=>'https://'+prefix+'mangahub.cloud') : html;
+  }}};
 }
 
 // https://vitejs.dev/config/
@@ -52,7 +60,7 @@ export default defineConfig(({ mode }) => ({
       overlay: false,
     },
   },
-  plugins: [react(), preloadCurrentGrid()],
+  plugins: [react(), preloadCurrentGrid(), deploymentHtml(loadEnv(mode, process.cwd(), 'VITE_').VITE_PUBLIC_SITE_DOMAIN)],
   build: { rollupOptions: { output: { experimentalMinChunkSize: 4096 } } },
   resolve: {
     alias: {

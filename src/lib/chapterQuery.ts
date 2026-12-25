@@ -1,3 +1,4 @@
+import { siteHosts } from '@/lib/siteHosts';
 import { mangaApi, uploadApi } from './api';
 import { adaptChapterPages } from './adapters';
 import { normalizeMangaDexId } from './mangaLinks';
@@ -6,7 +7,7 @@ import { parseQQChapter } from './readerMetadata';
 import type { QueryClient } from '@tanstack/react-query';
 import { canCacheReaderImage, pendingCover, warmReaderImages } from './coverCache';
 
-const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:8000';
+const API_BASE = siteHosts.apiBase;
 
 function canLookAhead() {
   const connection = (navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
@@ -47,7 +48,7 @@ export function schedulePrimaryRead(client: QueryClient, id: string) {
   const url = firstQQPage(id);
   // Standby can prime the normal MangaDex backend without invoking the
   // chapter Worker. Only do this once the detail's primary choice is known.
-  const md = window.location.hostname === 'standby.mangahub.art' &&
+  const md = window.location.hostname === siteHosts.standbyHost &&
     !import.meta.env.VITE_MANGADEX_EDGE_URL && !!normalizeMangaDexId(id);
   if (!md && (!url || !canCacheReaderImage(url))) return;
   if (!canLookAhead() || document.hidden || navigator.onLine === false) return;
