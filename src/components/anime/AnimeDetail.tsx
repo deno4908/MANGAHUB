@@ -1,5 +1,11 @@
 import { Link, useNavigate } from 'react-router-dom';
-import { Play, Star, MessageCircle } from 'lucide-react';
+import { Play } from 'lucide-react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { ratingApi } from '@/lib/api';
+import RatingStars from '@/components/manga/RatingStars';
+import CommentSection from '@/components/manga/CommentSection';
+import { animeIdentity, animeEpisodeIdentity } from '@/lib/animeIdentity';
+import { useAnimeStats, withAnimeStats, animeStars } from '@/hooks/useAnimeApi';
 import MangaDetailLayout from '@/components/manga/MangaDetailLayout';
 import LibraryActions from '@/components/manga/LibraryActions';
 import ChapterList from '@/components/manga/ChapterList';
@@ -8,18 +14,22 @@ import { animePresentation } from '@/lib/animePresentation';
 import { useUserStore } from '@/store/userStore';
 
 export default function AnimeDetail({ detail }: {detail: AnimeDetailData}) {
-  const anime = detail.anime;
+  const stats = useAnimeStats([detail.anime]);
+  const anime = withAnimeStats([detail.anime],stats.data)[0];
   const server = detail.servers.find(s => s.index === detail.defaultServer) || detail.servers[0];
-  const chapters = (server?.episodes || []).map((e, i) => ({id: e.slug, mangaId: anime.id, number: Number(e.name) || i + 1, title: e.name, pages: [], uploadDate: '', scanlationGroup: server.name}));
+  const chapters = (server?.episodes || []).map((e, i) => ({id: e.slug, mangaId: anime.id, number: Number(e.name) || i + 1, title: /^\d+$/.test(e.name) ? '' : e.name, pages: [], uploadDate: '', scanlationGroup: server.name}));
   const navigate = useNavigate();
   const owner = useUserStore(s => s.user?.id || '');
+  const client = useQueryClient();
+  const myRating = useQuery({queryKey:['anime',owner,'my-rating',anime.id],enabled:!!owner,staleTime:60_000,retry:false,queryFn:()=>ratingApi.getMyRating(animeIdentity(anime.id))});
+  const chapterMap = Object.fromEntries(detail.servers.flatMap(s=>s.episodes.map(e=>[animeEpisodeIdentity(e.name),'Tập '+(Number(e.name)||e.name)])));
   const prefs = useAnimePreferences();
   const manga = animePresentation(anime);
   return <MangaDetailLayout manga={manga} detailCover={manga.cover} description={anime.description}
     coverView={(className, alt) => <img src={manga.cover} alt={alt} className={className} />}
-    authorLabel={anime.directors?.join(', ') || 'Đang cập nhật'} viewsLabel="— lượt xem" statusLabel={anime.status}
+    authorLabel={anime.directors?.join(', ') || 'Đang cập nhật'} viewsLabel={(anime.views == null ? '…' : anime.views.toLocaleString('vi-VN'))+' lượt xem'} statusLabel={anime.status}
     genrePath={(g, i) => '/anime?genre=' + encodeURIComponent(anime.genreSlugs?.[i] || g)}
-    rating={<div className="flex items-center gap-2 mt-3 text-sm text-muted-foreground"><Star className="w-5 h-5 text-manga-yellow" /><span>{anime.rating || '—'}</span><span className="text-xs">IMDb · {anime.quality} · {anime.language}</span></div>}
+    rating={<div className="mt-3 space-y-2"><RatingStars rating={animeStars(anime)} count={anime.ratingCount || 0} size="md" mangaSlug={animeIdentity(anime.id)} interactive userScore={myRating.data?.score} onRated={()=>{void client.invalidateQueries({queryKey:['anime',owner,'stats']});void myRating.refetch();}} /><p className="text-xs text-muted-foreground">{anime.rating ? `IMDb ${anime.rating}/10 · ` : ''}{[anime.quality,anime.language].filter(Boolean).join(' · ')}</p></div>}
     actions={<>
       {server?.episodes[0] && <Link to={'/watch/' + anime.id + '/' + encodeURIComponent(server.episodes[0].slug) + '?server=' + server.index} className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-primary text-primary-foreground text-sm font-bold comic-shadow hover:brightness-110 transition-all"><Play className="w-4 h-4" />Xem ngay</Link>}
       <LibraryActions isFollowed={(prefs.follows[owner] || []).includes(anime.id)} isBookmarked={(prefs.bookmarks[owner] || []).includes(anime.id)}
@@ -27,6 +37,6 @@ export default function AnimeDetail({ detail }: {detail: AnimeDetailData}) {
     </>}>
     <p className="text-xs text-muted-foreground mt-6">Nguồn CoiAnime · Danh sách đã lưu và theo dõi trên thiết bị này</p>
     <div className="mt-12 bg-card rounded-xl comic-border p-6"><ChapterList chapters={chapters} mangaId={anime.id} mangaTitle={anime.title} unitLabel="Tập" defaultSortAsc onNavigateChapter={ch => navigate('/watch/' + anime.id + '/' + encodeURIComponent(ch.id) + '?server=' + server.index)} /></div>
-    <div id="anime-comments" className="mt-12 mb-16"><h2 className="text-lg font-comic text-gradient flex gap-2 items-center"><MessageCircle className="w-5 h-5" />Bình luận</h2><div className="mt-4 bg-card border border-border rounded-xl p-6 text-sm text-muted-foreground">Chưa có dịch vụ bình luận cho anime.</div></div>
+    <div id="anime-comments" className="mt-12 mb-16 scroll-mt-20"><CommentSection mangaSlug={animeIdentity(anime.id)} chapterMap={chapterMap} /></div>
   </MangaDetailLayout>;
 }

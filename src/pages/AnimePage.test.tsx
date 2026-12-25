@@ -6,9 +6,12 @@ import AnimePage from './AnimePage';
 import AnimeSettings from '@/components/anime/AnimeSettings';
 import { useAnimePreferences } from '@/lib/anime';
 import { useUserStore } from '@/store/userStore';
-import { animeRequest } from '@/lib/api';
+import { animeRequest, commentApi, ratingApi } from '@/lib/api';
 
-vi.mock('@/lib/api', async importOriginal => ({...await importOriginal<typeof import('@/lib/api')>(), animeRequest: vi.fn()}));
+vi.mock('@/lib/api', async importOriginal => ({...await importOriginal<typeof import('@/lib/api')>(), animeRequest: vi.fn(),
+  ratingApi:{getBatchRatings:vi.fn(async()=>({ratings:{},views:{}})),getMyRating:vi.fn(async()=>({score:null})),rate:vi.fn(async()=>({}))},
+  commentApi:{getByManga:vi.fn(async()=>({comments:[],has_more:false})),create:vi.fn(async()=>({}))},
+  mangaApi:{startViewSession:vi.fn(async()=>({session_started:true})),addView:vi.fn(async()=>({counted:true}))}}));
 vi.mock('@/components/anime/AnimeVideo', () => ({default: (p: {save:(s:number,d:number)=>void;next:()=>void;resume?:{seconds:number}}) => <div><button onClick={()=>p.save(123,1200)}>Simulate playback</button><button onClick={p.next}>Simulate ended</button><span>Resume: {p.resume?.seconds || 0}</span></div>}));
 const film = {slug:'sample-anime', title:'Anime mẫu', poster:'https://images.example.test/poster.webp', genres:[{name:'Phiêu lưu',slug:'phieu-luu'}], episodeLabel:'Hoàn tất (2/2)', imdb:'7.1'};
 const detail = {...film, description:'Mô tả anime', defaultServerIndex:0, related:[], servers:[{index:0,name:'SV1',episodes:[{name:'1',slug:'tap-1',mode:'hls'},{name:'2',slug:'tap-2',mode:'hls'}]}, {index:1,name:'SV2',episodes:[{name:'1',slug:'tap-1',mode:'hls'}]}]};
@@ -16,7 +19,7 @@ const initial = useAnimePreferences.getState();
 let client: QueryClient;
 beforeEach(() => {
   useAnimePreferences.setState(initial, true);
-  useUserStore.setState({user: {id: 'viewer'} as never});
+  useUserStore.setState({user: {id: 'viewer'} as never, isLoggedIn:true});
   client = new QueryClient({defaultOptions:{queries:{retry:false}}});
   vi.mocked(animeRequest).mockImplementation(async path => {
     if(path === '/home')return {hero:[film],sections:[{title:'Mới cập nhật',cards:[film]}]};
@@ -89,6 +92,16 @@ it('switches servers without requesting all media links', async () => {
   fireEvent.change(screen.getByLabelText('Server phát'),{target:{value:'1'}});
   await waitFor(()=>expect(vi.mocked(animeRequest).mock.calls.some(([p,o])=>p.startsWith('/play/') && JSON.parse(o?.body as string).server===1)).toBe(true));
 });
+it('keeps the same episode when different servers use 02 and 2 labels',async()=>{
+  const old=detail.servers[1].episodes;
+  detail.servers[1].episodes=[...old,{name:'02',slug:'sv2-02',mode:'hls'}];
+  try{
+    page('/watch/sample-anime/tap-2');
+    await screen.findByText('Simulate playback');
+    fireEvent.change(screen.getByLabelText('Server phát'),{target:{value:'1'}});
+    await waitFor(()=>expect(vi.mocked(animeRequest).mock.calls.some(([p,o])=>p.startsWith('/play/') && JSON.parse(o?.body as string).episode==='sv2-02')).toBe(true));
+  }finally{detail.servers[1].episodes=old;}
+});
 it.each(['0','missing','-1'])('does not play or invent a missing episode %s', async episode => {
   page('/watch/sample-anime/'+episode);
   expect(await screen.findByText(/Không tìm thấy tập phim/)).toBeInTheDocument();
@@ -100,6 +113,21 @@ it('retains anime player preferences in shared settings', () => {
   expect(useAnimePreferences.getState().autoNext).toBe(false);
   fireEvent.change(screen.getByLabelText('Tốc độ phát mặc định'),{target:{value:'1.5'}});
   expect(useAnimePreferences.getState().speed).toBe('1.5');
+});
+it('shows actual local stars and views alongside source genres on a catalog card',async()=>{
+  vi.mocked(ratingApi.getBatchRatings).mockResolvedValueOnce({ratings:{'anime--sample-anime':{average:4.6,count:3}},views:{'anime--sample-anime':123}});
+  page('/anime');
+  expect(await screen.findByText('4.6')).toBeInTheDocument();
+  expect(screen.getByText('123')).toBeInTheDocument();
+  expect(screen.getByRole('link',{name:/Anime mẫu/})).toHaveTextContent('Phiêu lưu');
+});
+it('reuses real comment APIs under a separate film and episode namespace',async()=>{
+  const view=page('/anime/sample-anime');
+  await waitFor(()=>expect(commentApi.getByManga).toHaveBeenCalledWith('anime--sample-anime',undefined,1));
+  view.unmount();
+  page('/watch/sample-anime/tap-1');
+  await waitFor(()=>expect(commentApi.getByManga).toHaveBeenCalledWith('anime--sample-anime','anime-ep--1',1));
+  expect(screen.queryByText('Chưa có dịch vụ bình luận cho anime.')).toBeNull();
 });
 it('renders a catalog retry action after a source failure', async () => {
   vi.mocked(animeRequest).mockRejectedValue(new Error('Source unavailable'));

@@ -124,3 +124,25 @@ def test_upstream_errors_do_not_disclose_internal_details(monkeypatch):
             assert failure.value.status_code == 503
             assert 'private upstream' not in failure.value.detail
     asyncio.run(check())
+
+
+def test_home_enrichment_is_one_snapshot_read_and_preserves_fresh_card_data(monkeypatch):
+    raw = {'hero': [], 'sections': [{'cards': [{'slug': 'one', 'episodeLabel': 'Tập 12', 'genres': [], 'imdb': 0}]}]}
+    monkeypatch.setattr(anime, 'read', AsyncMock(return_value={'movies': [{'slug': 'one', 'rating': 7.1, 'episodeLabel': 'Tập 10', 'genres': [{'name': 'Action', 'slug': 'action'}]}]}))
+    result = asyncio.run(anime.enrich_cards(raw))
+    card = result['sections'][0]['cards'][0]
+    assert card['episodeLabel'] == 'Tập 12'
+    assert card['rating'] == 7.1
+    assert card['genres'][0]['slug'] == 'action'
+    anime.read.assert_awaited_once_with('snapshots')
+
+
+def test_episode_view_validation_uses_anime_catalog_and_matches_zero_padded_names(monkeypatch):
+    from fastapi_app.routers.manga import _validate_view_chapter_owner
+    data = deepcopy(WATCH)
+    data['servers'][0]['episodes'][0]['name'] = '01'
+    monkeypatch.setattr(anime, 'read', AsyncMock(return_value=data))
+    async def check():
+        assert await _validate_view_chapter_owner(None, 'anime--sample', 'anime-ep--1') == 'valid'
+        assert await _validate_view_chapter_owner(None, 'anime--sample', 'anime-ep--99') == 'invalid'
+    asyncio.run(check())

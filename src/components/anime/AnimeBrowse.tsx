@@ -4,7 +4,7 @@ import BrowseLayout from '@/components/manga/BrowseLayout';
 import { FilterPanelView } from '@/components/manga/FilterPanel';
 import MangaPagination from '@/components/manga/MangaPagination';
 import { useMangaStore } from '@/store/mangaStore';
-import { useAnimeBrowse, useAnimeGenres } from '@/hooks/useAnimeApi';
+import { useAnimeBrowse, useAnimeGenres, useAnimeStats, withAnimeStats } from '@/hooks/useAnimeApi';
 import AnimeLoadState from './AnimeLoadState';
 import { AnimeGrid } from './AnimeGrid';
 
@@ -34,7 +34,8 @@ export default function AnimeBrowse() {
   for (const [key, value] of params) if (['page','genre','q','year','sort','country','category'].includes(key)) sourceParams.set(key,value);
   const query = useAnimeBrowse(sourceParams.toString());
   const data = query.data;
-  let visible = data?.items || [];
+  const stats = useAnimeStats(data?.items || []);
+  let visible = withAnimeStats(data?.items || [],stats.data);
   if (filters.status) visible = visible.filter(a => filters.status === 'ongoing' ? a.status === 'Đang phát sóng' : a.status === 'Hoàn thành');
   if (filters.minRating) visible = visible.filter(a => (a.rating || 0) >= filters.minRating * 2);
   const totalPages = data?.totalPages || 1;

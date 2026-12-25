@@ -46,11 +46,16 @@ authorized user from copying a URL. Video URLs are not persisted in watch histor
 
 ## Player
 
-HLS plays directly from the source media CDN, using native HLS when available
-and a lazy-loaded `hls.js` otherwise. Adaptive quality, speed, native controls,
+HLS plays directly from the source media CDN, using native HLS on Safari
+and lazy-loaded `hls.js` on MSE-capable Chromium/Firefox. Chromium's native HLS
+`maybe` response is not treated as reliable support. Adaptive quality, speed, player controls,
 fullscreen, picture-in-picture where supported, server/episode selection and
 automatic next episode are supported. HLS buffers are bounded and destroyed
 on leaving the page. Retries are bounded and an explicit retry is available.
+Balanced mode adjusts to network bandwidth and display size with a 20-second
+target buffer and 24 MiB buffer cap. Saver mode targets 10 seconds and caps at
+480p when variants exist. Quality mode removes display-based capping. A source
+with only one encoded quality cannot be made smaller without transcoding it.
 
 Some source episodes provide only an embedded player. Such players manage their
 own quality/subtitles; their viewing position cannot be read cross-origin.
@@ -59,9 +64,22 @@ decode or rewrite encrypted/obfuscated source readers. Do not proxy HLS segments
 through the VPS: the source media CDN can reject foreign server IPs even when
 Vietnamese viewers can access it directly.
 
+Run `sudo python3 deploy/anime/patch-source.py` on the origin to update the existing
+source parser for genre arrays containing plain strings. This preserves the
+existing source installation and takes a backup before replacing its parser.
+Catalog endpoints merge known snapshot ratings/genres in one loopback read;
+they do not fetch one detail page for each card.
+
+Comments and 1–5 star user ratings reuse MangaHub components and tables under
+the separate `anime--{slug}` namespace. Episode comments use `anime-ep--{number}`,
+normalizing `01` and `1` across servers. Local view counts reuse checked view
+sessions after actual HLS viewing; episode ownership is validated against anime
+metadata. The source does not expose a view count. Cards show local views, with
+source IMDb divided by two only when no local star ratings exist.
+
 Saved/followed anime and HLS viewing positions are currently stored per account
 on the current device, separately from manga lists. Cross-device synchronization,
-anime comments and episode notifications are not implemented by this adapter.
+and episode notifications are not implemented by this adapter.
 Source year cannot be combined with genre/country. Status and rating filters
 apply to the current page only; the interface discloses this limitation.
 

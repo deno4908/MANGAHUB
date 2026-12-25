@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type Hls from 'hls.js';
-import { Loader2, Maximize, PictureInPicture2, RotateCcw, Volume2 } from 'lucide-react';
+import { Loader2, Maximize, Minimize, PictureInPicture2, RotateCcw, Volume2, VolumeX, Play, Pause, Settings2, Gauge, Check, Captions } from 'lucide-react';
 import type { AnimeProgress } from '@/lib/anime';
 import { useAnimePreferences } from '@/lib/anime';
 import type { Playback } from '@/hooks/useAnimeApi';
@@ -9,95 +9,149 @@ interface Props {
   playback: Playback; poster: string; title: string; resume?: AnimeProgress;
   save: (seconds: number, duration: number) => void; next: () => void; retry: () => void;
 }
+const clock = (n: number) => {const value=Number.isFinite(n)?Math.floor(n):0;return (value>=3600?Math.floor(value/3600)+':':'')+String(Math.floor(value/60)%60).padStart(2,'0')+':'+String(value%60).padStart(2,'0');};
+
 export default function AnimeVideo({playback, poster, title, resume, save, next, retry}: Props) {
-  const videoRef = useRef<HTMLVideoElement>(null);
-  const containerRef = useRef<HTMLDivElement>(null);
-  const hlsRef = useRef<Hls>();
-  const [levels, setLevels] = useState<{value: number; label: string}[]>([]);
-  const [quality, setQuality] = useState(-1);
-  const [busy, setBusy] = useState(true);
-  const [error, setError] = useState('');
-  const prefs = useAnimePreferences();
-  const savedAt = useRef(0);
-  const saveRef = useRef(save); saveRef.current = save;
-  const resumeRef = useRef(resume); resumeRef.current = resume;
+  const videoRef=useRef<HTMLVideoElement>(null);
+  const containerRef=useRef<HTMLDivElement>(null);
+  const hlsRef=useRef<Hls>();
+  const saveRef=useRef(save);saveRef.current=save;
+  const resumeRef=useRef(resume);resumeRef.current=resume;
+  const savedAt=useRef(0);
+  const [levels,setLevels]=useState<{value:number;label:string}[]>([]);
+  const [quality,setQuality]=useState(-1);
+  const [busy,setBusy]=useState(true);
+  const [error,setError]=useState('');
+  const [playing,setPlaying]=useState(false);
+  const [muted,setMuted]=useState(false);
+  const [volume,setVolume]=useState(1);
+  const [position,setPosition]=useState(0);
+  const [duration,setDuration]=useState(0);
+  const [buffered,setBuffered]=useState(0);
+  const [controls,setControls]=useState(true);
+  const [menu,setMenu]=useState(false);
+  const [fullscreenActive,setFullscreenActive]=useState(false);
+  const [captions,setCaptions]=useState<{index:number;label:string}[]>([]);
+  const [caption,setCaption]=useState(-1);
+  const prefs=useAnimePreferences();
+  const showControls=()=>setControls(true);
+  useEffect(()=>{if(!playing || menu || !controls)return;const timer=setTimeout(()=>setControls(false),3200);return()=>clearTimeout(timer);},[playing,menu,controls]);
+  useEffect(()=>{const sync=()=>setFullscreenActive(document.fullscreenElement===containerRef.current);document.addEventListener('fullscreenchange',sync);return()=>document.removeEventListener('fullscreenchange',sync);},[]);
 
-  useEffect(() => {
-    const video = videoRef.current;
-    if (!video || playback.mode !== 'hls') return;
-    let disposed = false;
-    setBusy(true); setError(''); setLevels([]); setQuality(-1);
-    video.playbackRate = Number(useAnimePreferences.getState().speed) || 1;
-    video.muted = useAnimePreferences.getState().defaultMuted;
-    const start = async () => {
-      if (video.canPlayType('application/vnd.apple.mpegurl')) {
-        video.src = playback.url; video.load();
-      } else {
-        const {default: HlsClass} = await import('hls.js');
-        if (disposed) return;
-        if (!HlsClass.isSupported()) { setError('Trình duyệt chưa hỗ trợ luồng HLS này. Hãy thử server khác.'); setBusy(false); return; }
-        const hls = new HlsClass({enableWorker: true, capLevelToPlayerSize: true, maxBufferLength: 20, maxMaxBufferLength: 40,
-          backBufferLength: 20, maxBufferSize: 30 * 1024 * 1024, startLevel: -1,
-          manifestLoadPolicy: {default: {maxTimeToFirstByteMs: 8000, maxLoadTimeMs: 12000, timeoutRetry: {maxNumRetry: 1, retryDelayMs: 500, maxRetryDelayMs: 2000}, errorRetry: {maxNumRetry: 1, retryDelayMs: 500, maxRetryDelayMs: 2000}}}});
-        hlsRef.current = hls;
-        hls.on(HlsClass.Events.MANIFEST_PARSED, () => {
-          if (disposed) return;
-          setLevels(hls.levels.map((l, i) => ({value: i, label: l.height ? l.height + 'p' : Math.round(l.bitrate / 1000) + ' kbps'})));
-          setBusy(false);
-        });
-        let recovered = false;
-        hls.on(HlsClass.Events.ERROR, (_, data) => {
-          if (!data.fatal || disposed) return;
-          if (data.type === HlsClass.ErrorTypes.MEDIA_ERROR && !recovered) {recovered = true; hls.recoverMediaError(); return;}
-          hls.stopLoad(); setBusy(false);
-          setError('Không tải được luồng video. Bạn có thể thử lại hoặc đổi server.');
-        });
-        hls.loadSource(playback.url); hls.attachMedia(video);
+  useEffect(()=>{
+    const video=videoRef.current;
+    if(!video || playback.mode!=='hls')return;
+    let disposed=false;
+    setBusy(true);setError('');setQuality(-1);setLevels([]);setPosition(0);setDuration(0);savedAt.current=0;
+    const config=useAnimePreferences.getState();
+    video.playbackRate=Number(config.speed)||1;video.muted=config.defaultMuted;setMuted(video.muted);
+    const start=async()=>{
+      // Chromium can return "maybe" for native HLS while failing to play it.
+      // Prefer MSE/hls.js there; Safari keeps its efficient native path.
+      const safari=/AppleWebKit/.test(navigator.userAgent) && /Safari/.test(navigator.userAgent) && !/Chrome|Chromium|Edg|OPR|Android/.test(navigator.userAgent);
+      const native=()=>{video.src=playback.url;video.load();};
+      if(safari && video.canPlayType('application/vnd.apple.mpegurl')){native();return;}
+      const {default:HlsClass}=await import('hls.js');
+      if(disposed)return;
+      if(!HlsClass.isSupported()){
+        if(video.canPlayType('application/vnd.apple.mpegurl')){native();return;}
+        setError('Trình duyệt chưa hỗ trợ định dạng của server này. Hãy chọn server khác.');setBusy(false);return;
       }
+      const connection=(navigator as Navigator & {connection?:{downlink?:number;saveData?:boolean}}).connection;
+      const saver=config.dataMode==='saver' || config.dataMode!=='quality' && connection?.saveData;
+      const hls=new HlsClass({enableWorker:true,lowLatencyMode:false,capLevelToPlayerSize:config.dataMode!=='quality',
+        maxDevicePixelRatio:config.dataMode==='quality'?3:saver?1:2,
+        maxBufferLength:saver?10:20,maxMaxBufferLength:saver?18:35,backBufferLength:6,maxBufferSize:24*1024*1024,
+        abrEwmaDefaultEstimate:Math.min(5_000_000,Math.max(500_000,(connection?.downlink||2)*700_000)),
+        manifestLoadingTimeOut:12000,manifestLoadingMaxRetry:2,levelLoadingTimeOut:12000,levelLoadingMaxRetry:2,
+        fragLoadingTimeOut:18000,fragLoadingMaxRetry:2});
+      hlsRef.current=hls;
+      hls.on(HlsClass.Events.MANIFEST_PARSED,()=>{
+        if(disposed)return;
+        setLevels(hls.levels.map((l,i)=>({value:i,label:l.height?l.height+'p':l.bitrate?Math.round(l.bitrate/1000)+' kbps':'Nguồn gốc'})));
+        if(saver){const suitable=hls.levels.map((l,i)=>({height:l.height,index:i})).filter(l=>l.height<=480);if(suitable.length)hls.autoLevelCapping=suitable[suitable.length-1].index;}
+        void video.play().catch(()=>{if(!disposed){setBusy(false);setControls(true);}});
+      });
+      let recovered=false;
+      hls.on(HlsClass.Events.ERROR,(_,data)=>{
+        if(!data.fatal || disposed)return;
+        if(data.type===HlsClass.ErrorTypes.MEDIA_ERROR && !recovered){recovered=true;hls.recoverMediaError();return;}
+        hls.stopLoad();setBusy(false);setControls(true);
+        setError(data.type===HlsClass.ErrorTypes.NETWORK_ERROR?'Không kết nối được server phát. Thử lại hoặc chọn server khác bên dưới.':'Server này cung cấp video chưa tương thích. Hãy thử server khác.');
+      });
+      hls.attachMedia(video);
+      hls.loadSource(playback.url);
     };
-    void start().catch(() => {if (!disposed) {setError('Chưa khởi tạo được trình phát. Vui lòng thử lại.');setBusy(false);}});
-    const flush = () => {if (video.currentTime > 0 && Number.isFinite(video.duration)) saveRef.current(video.currentTime, video.duration);};
-    const visibility = () => {if (document.hidden) flush();};
-    document.addEventListener('visibilitychange', visibility); window.addEventListener('pagehide', flush);
-    return () => {
-      disposed = true; flush(); hlsRef.current?.destroy(); hlsRef.current = undefined;
-      video.pause(); video.removeAttribute('src'); video.load();
-      document.removeEventListener('visibilitychange', visibility); window.removeEventListener('pagehide', flush);
-    };
-  }, [playback.url, playback.mode]);
+    void start().catch(()=>{if(!disposed){setError('Chưa khởi tạo được trình phát. Vui lòng thử lại.');setBusy(false);}});
+    const flush=()=>{if(video.currentTime>0 && Number.isFinite(video.duration))saveRef.current(video.currentTime,video.duration);};
+    const visibility=()=>{if(document.hidden)flush();};
+    const tracks=()=>setCaptions(Array.from(video.textTracks).map((t,index)=>({index,label:t.label||t.language||'Phụ đề '+(index+1)})));
+    video.textTracks?.addEventListener?.('addtrack',tracks);
+    document.addEventListener('visibilitychange',visibility);window.addEventListener('pagehide',flush);
+    return()=>{disposed=true;flush();hlsRef.current?.destroy();hlsRef.current=undefined;video.pause();video.removeAttribute('src');video.load();
+      video.textTracks?.removeEventListener?.('addtrack',tracks);document.removeEventListener('visibilitychange',visibility);window.removeEventListener('pagehide',flush);};
+  },[playback.url,playback.mode]);
+  useEffect(()=>{
+    const hls=hlsRef.current;if(!hls)return;
+    const saver=prefs.dataMode==='saver' || prefs.dataMode!=='quality' && (navigator as Navigator & {connection?:{saveData?:boolean}}).connection?.saveData;
+    hls.config.maxBufferLength=saver?10:20;
+    hls.config.maxMaxBufferLength=saver?18:35;
+    hls.capLevelToPlayerSize=prefs.dataMode!=='quality';
+    const available=hls.levels.map((l,index)=>({height:l.height,index})).filter(l=>l.height<=480);
+    hls.autoLevelCapping=saver && available.length ? available[available.length-1].index : -1;
+    hls.nextLevel=-1;setQuality(-1);
+  },[prefs.dataMode]);
 
-  const fullscreen = () => {
-    if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
-    else if (containerRef.current?.requestFullscreen) void containerRef.current.requestFullscreen().catch(() => {});
-    else (videoRef.current as HTMLVideoElement & {webkitEnterFullscreen?: () => void})?.webkitEnterFullscreen?.();
+  const fullscreen=()=>{
+    if(document.fullscreenElement)void document.exitFullscreen().catch(()=>{});
+    else if(containerRef.current?.requestFullscreen)void containerRef.current.requestFullscreen().catch(()=>{});
+    else (videoRef.current as HTMLVideoElement & {webkitEnterFullscreen?:()=>void})?.webkitEnterFullscreen?.();
   };
-  if (playback.mode === 'embed') return <div className="space-y-3">
-    {playback.externalOnly ? <div className="aspect-video bg-black rounded-xl flex items-center justify-center text-center p-6"><div><p className="text-zinc-300 mb-4">Server này chỉ cho phép xem trong cửa sổ riêng.</p><a href={playback.url} target="_blank" rel="noopener noreferrer" className="inline-block px-4 py-2 bg-primary text-primary-foreground rounded-lg font-semibold">Mở trình phát</a><p className="text-xs text-zinc-500 mt-3">Bạn có thể chọn server HLS khác để xem và lưu tiến trình ngay tại MangaHub.</p></div></div>
-      : <iframe key={playback.url} src={playback.url} title={title} referrerPolicy="no-referrer" allow="autoplay; fullscreen; picture-in-picture" sandbox="allow-scripts allow-same-origin allow-presentation" allowFullScreen className="w-full aspect-video bg-black rounded-xl border border-border" />}
-    <p className="text-xs text-muted-foreground">Chất lượng và phụ đề do trình phát của server quản lý. Server nhúng không cung cấp vị trí xem cho MangaHub.</p>
+  const toggle=()=>{const video=videoRef.current;if(!video)return;if(video.paused)void video.play().catch(()=>setBusy(false));else video.pause();showControls();};
+  const seek=(seconds:number)=>{const v=videoRef.current;if(v)v.currentTime=Math.max(0,Math.min(v.duration||Infinity,seconds));showControls();};
+  const visible=controls || !playing || menu || !!error;
+  if(playback.mode==='embed')return <div className="overflow-hidden rounded-xl border border-border bg-black">
+    {playback.externalOnly?<div className="aspect-video flex flex-col items-center justify-center gap-4 p-5 text-center"><Play className="h-9 w-9 text-primary" /><p className="text-sm text-zinc-300">Server này mở trình phát trong tab riêng.</p><a href={playback.url} target="_blank" rel="noopener noreferrer" className="rounded-lg bg-primary px-5 py-2.5 text-sm font-bold text-primary-foreground">Mở trình phát</a></div>
+      :<iframe key={playback.url} src={playback.url} title={title} referrerPolicy="no-referrer" allow="autoplay; fullscreen; picture-in-picture" sandbox="allow-scripts allow-same-origin allow-presentation" allowFullScreen className="w-full aspect-video border-0" />}
   </div>;
-  return <div ref={containerRef} tabIndex={0} className="bg-black rounded-xl overflow-hidden border border-border outline-none" onKeyDown={e => {
-    if ((e.target as HTMLElement).matches('input,select,button') || e.ctrlKey || e.altKey || e.metaKey) return;
-    const video = videoRef.current; if (!video) return;
-    if (['ArrowLeft','ArrowRight','j','l'].includes(e.key)) {e.preventDefault(); video.currentTime = Math.max(0, Math.min(video.duration || Infinity, video.currentTime + (['ArrowLeft','j'].includes(e.key) ? -10 : 10)));}
-    if (e.key === 'f') {e.preventDefault();fullscreen();}
-    if (e.key === 'm') {e.preventDefault();video.muted = !video.muted;}
-  }}>
-    <div className="relative aspect-video"><video ref={videoRef} title={title} poster={poster} controls autoPlay playsInline preload="metadata" className="w-full h-full" onWaiting={() => setBusy(true)} onCanPlay={() => setBusy(false)} onPlaying={() => setBusy(false)}
-      onLoadedMetadata={() => {const v=videoRef.current;if (!v) return;const row=resumeRef.current;if (prefs.rememberPosition && row && row.seconds < v.duration - 5) v.currentTime=Math.max(0,row.seconds);setBusy(false);}}
-      onTimeUpdate={() => {const v=videoRef.current;if (v && v.currentTime > 0 && Number.isFinite(v.duration) && Date.now()-savedAt.current>5000) {savedAt.current=Date.now();save(v.currentTime,v.duration);}}}
-      onPause={() => {const v=videoRef.current;if (v && v.currentTime>0 && Number.isFinite(v.duration)) save(v.currentTime,v.duration);}}
-      onError={() => {setError('Video chưa tải được. Hãy thử lại hoặc chọn server khác.');setBusy(false);}}
-      onEnded={() => {const v=videoRef.current;if(v && Number.isFinite(v.duration)) save(v.duration,v.duration);if(useAnimePreferences.getState().autoNext) next();}} />
-      {busy && !error && <div className="absolute inset-0 pointer-events-none flex items-center justify-center"><Loader2 className="w-10 h-10 animate-spin text-white" /></div>}
-      {error && <div className="absolute inset-0 bg-black/80 flex items-center justify-center p-6 text-center"><div><p className="text-sm text-zinc-200">{error}</p><button onClick={retry} className="inline-flex gap-2 items-center mt-4 px-4 py-2 bg-primary text-primary-foreground rounded-lg"><RotateCcw className="w-4 h-4" />Thử lại</button></div></div>}
+  return <div ref={containerRef} tabIndex={0} className="relative aspect-video overflow-hidden rounded-xl border border-border bg-black text-white outline-none group" onMouseMove={showControls} onMouseLeave={()=>{if(playing && !menu)setControls(false);}} onTouchStart={showControls}
+    onKeyDown={e=>{if((e.target as HTMLElement).matches('input,select,button') || e.ctrlKey || e.altKey || e.metaKey)return;
+      if([' ','k'].includes(e.key)){e.preventDefault();toggle();}
+      if(['ArrowLeft','j','ArrowRight','l'].includes(e.key)){e.preventDefault();seek((videoRef.current?.currentTime||0)+(['ArrowLeft','j'].includes(e.key)?-10:10));}
+      if(['ArrowUp','ArrowDown'].includes(e.key) && videoRef.current){e.preventDefault();videoRef.current.volume=Math.max(0,Math.min(1,videoRef.current.volume+(e.key==='ArrowUp' ? 0.1 : -0.1)));}
+      if(e.key==='f'){e.preventDefault();fullscreen();}if(e.key==='m' && videoRef.current){e.preventDefault();videoRef.current.muted=!videoRef.current.muted;}}}>
+    <video ref={videoRef} title={title} poster={poster} autoPlay playsInline preload="metadata" className="w-full h-full object-contain" onClick={toggle} onDoubleClick={fullscreen}
+      onWaiting={()=>setBusy(true)} onCanPlay={()=>setBusy(false)} onPlaying={()=>{setBusy(false);setPlaying(true);}}
+      onVolumeChange={()=>{setMuted(!!videoRef.current?.muted);setVolume(videoRef.current?.volume || 0);}}
+      onLoadedMetadata={()=>{const v=videoRef.current;if(!v)return;setDuration(v.duration);const row=resumeRef.current;if(useAnimePreferences.getState().rememberPosition && row && row.seconds<v.duration-5)v.currentTime=Math.max(0,row.seconds);setBusy(false);}}
+      onTimeUpdate={()=>{const v=videoRef.current;if(!v)return;setPosition(v.currentTime);if(v.buffered.length)setBuffered(v.buffered.end(v.buffered.length-1));if(v.currentTime>0 && Number.isFinite(v.duration) && Date.now()-savedAt.current>5000){savedAt.current=Date.now();save(v.currentTime,v.duration);}}}
+      onPause={()=>{setPlaying(false);const v=videoRef.current;if(v && v.currentTime>0 && Number.isFinite(v.duration))save(v.currentTime,v.duration);}}
+      onError={()=>{if(!hlsRef.current){setError('Không tải được video từ server này. Vui lòng thử lại hoặc đổi server.');setBusy(false);}}}
+      onEnded={()=>{const v=videoRef.current;if(v && Number.isFinite(v.duration))save(v.duration,v.duration);if(useAnimePreferences.getState().autoNext)next();}} />
+    <div className={`absolute inset-x-0 top-0 bg-gradient-to-b from-black/75 to-transparent px-4 py-3 pointer-events-none transition-opacity ${visible?'opacity-100':'opacity-0'}`}><p className="truncate text-xs sm:text-sm font-semibold">{title}</p></div>
+    {busy && !error && <div className="absolute inset-0 flex items-center justify-center pointer-events-none"><Loader2 aria-label="Đang tải video" className="h-10 w-10 animate-spin text-primary" /></div>}
+    {!playing && !busy && !error && <button onClick={toggle} aria-label="Phát video" className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 flex h-14 w-14 sm:h-20 sm:w-20 items-center justify-center rounded-full bg-primary/90 shadow-xl hover:bg-primary transition"><Play className="ml-1 h-7 w-7 sm:h-10 sm:w-10 fill-current" /></button>}
+    {error && <div className="absolute inset-0 flex items-center justify-center bg-black/85 p-5 text-center"><div className="max-w-md"><p role="alert" className="text-sm text-zinc-200">{error}</p><button onClick={retry} className="mt-4 inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground"><RotateCcw className="h-4 w-4" />Thử lại</button></div></div>}
+    <div className={`absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/95 via-black/65 to-transparent px-3 pb-2 pt-8 transition-opacity ${visible?'opacity-100':'opacity-0 pointer-events-none'}`}>
+      <div className="relative mb-1 h-4 flex items-center"><div className="absolute inset-x-0 h-1 rounded-full bg-white/20"><div className="absolute h-full bg-white/40 rounded-full" style={{width:(duration?100*buffered/duration:0)+'%'}} /><div className="absolute h-full rounded-full bg-primary" style={{width:(duration?100*position/duration:0)+'%'}} /></div><input aria-label="Vị trí phát" type="range" min="0" max={Number.isFinite(duration)?duration:0} step="0.1" value={position} onChange={e=>seek(Number(e.target.value))} className="relative h-1 w-full cursor-pointer appearance-none bg-transparent [&::-webkit-slider-runnable-track]:bg-transparent [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:h-3 [&::-webkit-slider-thumb]:w-3 [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-primary [&::-moz-range-track]:bg-transparent [&::-moz-range-thumb]:border-0 [&::-moz-range-thumb]:h-3 [&::-moz-range-thumb]:w-3 [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:bg-primary" /></div>
+      <div className="flex items-center gap-2 sm:gap-3">
+        <button onClick={toggle} aria-label={playing?'Tạm dừng':'Phát'} className="p-1.5 hover:text-primary">{playing?<Pause className="h-5 w-5 fill-current" />:<Play className="h-5 w-5 fill-current" />}</button>
+        <button onClick={()=>{if(videoRef.current)videoRef.current.muted=!videoRef.current.muted;}} aria-label="Bật hoặc tắt tiếng" className="p-1.5 hover:text-primary">{muted?<VolumeX className="h-5 w-5" />:<Volume2 className="h-5 w-5" />}</button>
+        <input aria-label="Âm lượng" type="range" min="0" max="1" step="0.05" value={muted?0:volume} onChange={e=>{if(videoRef.current){videoRef.current.volume=Number(e.target.value);videoRef.current.muted=false;}}} className="hidden sm:block w-16 h-1 accent-primary" />
+        <span className="text-[10px] sm:text-xs tabular-nums whitespace-nowrap">{clock(position)}<span className="text-white/55"> / {clock(duration)}</span></span>
+        <span className="flex-1" />
+        <button onClick={()=>setMenu(!menu)} aria-label="Cài đặt video" aria-expanded={menu} className="p-1.5 hover:text-primary"><Settings2 className="h-5 w-5" /></button>
+        {document.pictureInPictureEnabled && <button aria-label="Hình trong hình" onClick={()=>{const v=videoRef.current;if(v)void v.requestPictureInPicture().catch(()=>{});}} className="hidden sm:block p-1.5 hover:text-primary"><PictureInPicture2 className="h-5 w-5" /></button>}
+        <button onClick={fullscreen} aria-label="Toàn màn hình" className="p-1.5 hover:text-primary">{fullscreenActive?<Minimize className="h-5 w-5" />:<Maximize className="h-5 w-5" />}</button>
+      </div>
     </div>
-    <div className="flex flex-wrap items-center gap-3 px-3 py-2 text-xs text-zinc-300">
-      <label className="flex gap-2 items-center">Chất lượng<select aria-label="Chất lượng video" value={quality} onChange={e => {const value=Number(e.target.value);setQuality(value);if(hlsRef.current) hlsRef.current.currentLevel=value;}} className="bg-zinc-800 rounded px-2 py-1"><option value={-1}>Tự động</option>{levels.map(l => <option key={l.value} value={l.value}>{l.label}</option>)}</select></label>
-      <label className="flex gap-2 items-center">Tốc độ<select aria-label="Tốc độ phát" value={prefs.speed} onChange={e => {prefs.configure({speed:e.target.value});if(videoRef.current)videoRef.current.playbackRate=Number(e.target.value);}} className="bg-zinc-800 rounded px-2 py-1">{['0.75','1','1.25','1.5','2'].map(v=><option key={v} value={v}>{v}×</option>)}</select></label>
-      <button aria-label="Bật hoặc tắt tiếng" onClick={() => {if(videoRef.current)videoRef.current.muted=!videoRef.current.muted;}} className="p-1.5"><Volume2 className="w-4 h-4" /></button>
-      {document.pictureInPictureEnabled && <button aria-label="Hình trong hình" onClick={() => {const v=videoRef.current;if(v)void v.requestPictureInPicture().catch(()=>{});}} className="p-1.5"><PictureInPicture2 className="w-4 h-4" /></button>}
-      <button aria-label="Toàn màn hình" onClick={fullscreen} className="p-1.5 ml-auto"><Maximize className="w-4 h-4" /></button>
-    </div>
+    {menu && <div className="absolute right-3 bottom-14 z-10 w-60 max-h-[70%] overflow-y-auto scrollbar-hide rounded-xl border border-white/15 bg-zinc-950/95 p-3 shadow-xl backdrop-blur text-xs">
+      <div className="mb-3 flex items-center justify-between font-semibold"><span className="flex items-center gap-2"><Settings2 className="h-4 w-4" />Cài đặt phát</span><button onClick={()=>setMenu(false)} aria-label="Đóng cài đặt video"><Check className="h-4 w-4" /></button></div>
+      <label className="mb-3 flex items-center justify-between gap-2">Chất lượng<select aria-label="Chất lượng video" value={quality} onChange={e=>{const value=Number(e.target.value);setQuality(value);if(hlsRef.current){hlsRef.current.autoLevelCapping=-1;hlsRef.current.nextLevel=value;}}} className="max-w-36 rounded bg-zinc-800 p-1.5"><option value={-1}>Tự động</option>{levels.map(l=><option key={l.value} value={l.value}>{l.label}</option>)}</select></label>
+      <label className="mb-3 flex items-center justify-between gap-2"><span className="flex items-center gap-1"><Gauge className="h-3 w-3" />Tốc độ</span><select aria-label="Tốc độ phát" value={prefs.speed} onChange={e=>{prefs.configure({speed:e.target.value});if(videoRef.current)videoRef.current.playbackRate=Number(e.target.value);}} className="rounded bg-zinc-800 p-1.5">{['0.75','1','1.25','1.5','2'].map(v=><option key={v} value={v}>{v}×</option>)}</select></label>
+      <label className="mb-3 flex items-center justify-between gap-2">Dữ liệu<select aria-label="Chế độ dữ liệu" value={prefs.dataMode} onChange={e=>prefs.configure({dataMode:e.target.value as typeof prefs.dataMode})} className="rounded bg-zinc-800 p-1.5"><option value="balanced">Cân bằng</option><option value="quality">Ưu tiên đẹp</option><option value="saver">Tiết kiệm</option></select></label>
+      {captions.length>0 && <label className="mb-3 flex items-center justify-between gap-2"><span className="flex items-center gap-1"><Captions className="h-3 w-3" />Phụ đề</span><select aria-label="Phụ đề" value={caption} onChange={e=>{const index=Number(e.target.value);setCaption(index);if(videoRef.current)Array.from(videoRef.current.textTracks).forEach((t,i)=>t.mode=i===index?'showing':'disabled');}} className="max-w-36 rounded bg-zinc-800 p-1.5"><option value={-1}>Tắt</option>{captions.map(t=><option key={t.index} value={t.index}>{t.label}</option>)}</select></label>}
+      <p className="hidden sm:block text-[10px] leading-relaxed text-zinc-400">Chế độ cân bằng tự chọn chất lượng theo màn hình và mạng, tải trước có giới hạn.</p>
+    </div>}
   </div>;
 }

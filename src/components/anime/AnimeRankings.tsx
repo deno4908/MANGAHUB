@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import { Trophy, Flame, Clock, Star } from 'lucide-react';
-import { useAnimeBrowse } from '@/hooks/useAnimeApi';
+import { useAnimeBrowse, useAnimeStats, withAnimeStats } from '@/hooks/useAnimeApi';
 import AnimeLoadState from './AnimeLoadState';
 import { animeCover } from '@/lib/animePresentation';
 import { AnimeGrid } from './AnimeGrid';
@@ -11,7 +11,8 @@ const tabs = [{key: 'trending', label: 'Xu hướng', icon: Flame}, {key: 'lates
 export default function AnimeRankings() {
   const [tab, setTab] = useState('trending');
   const query = useAnimeBrowse('sort=' + (tab === 'trending' ? 'popular' : 'latest'));
-  const rows = query.data?.items || [];
+  const stats = useAnimeStats(query.data?.items || []);
+  const rows = withAnimeStats(query.data?.items || [],stats.data);
   const items = tab === 'completed' ? rows.filter(a => a.status === 'Hoàn thành') : tab === 'rating' ? [...rows].sort((a,b)=>(b.rating||0)-(a.rating||0)) : rows;
   if(query.isPending)return <AnimeLoadState />;
   if(query.isError)return <AnimeLoadState error retry={()=>void query.refetch()} />;

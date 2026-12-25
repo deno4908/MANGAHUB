@@ -1,21 +1,34 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, act } from '@testing-library/react';
 import { beforeEach, afterEach, it, expect, vi } from 'vitest';
 import AnimeVideo from './AnimeVideo';
 import { useAnimePreferences, type AnimeProgress } from '@/lib/anime';
 
+const mock=vi.hoisted(()=>({supported:false,instances:[] as {config:Record<string,unknown>;handlers:Record<string,()=>void>;loadSource:ReturnType<typeof vi.fn>;destroy:ReturnType<typeof vi.fn>;levels:{height:number;bitrate:number}[]}[]}));
+vi.mock('hls.js',()=>({default:class FakeHls {
+  static Events={MANIFEST_PARSED:'manifest',ERROR:'error'};
+  static ErrorTypes={MEDIA_ERROR:'media',NETWORK_ERROR:'network'};
+  static isSupported(){return mock.supported;}
+  config;handlers:Record<string,()=>void>={};levels=[{height:360,bitrate:500000},{height:720,bitrate:1500000}];
+  loadSource=vi.fn();destroy=vi.fn();attachMedia=vi.fn();stopLoad=vi.fn();recoverMediaError=vi.fn();
+  constructor(config:Record<string,unknown>){this.config=config;mock.instances.push(this);}
+  on(event:string,fn:()=>void){this.handlers[event]=fn;}
+}}));
+
 const props = () => ({playback:{mode:'hls' as const,url:'https://media.example.test/a.m3u8',episode:'tap-1',server:0,externalOnly:false},poster:'',title:'Anime',save:vi.fn(),next:vi.fn(),retry:vi.fn()});
 beforeEach(()=>{
+  mock.supported=false;mock.instances=[];
   vi.spyOn(HTMLMediaElement.prototype,'canPlayType').mockReturnValue('probably');
   vi.spyOn(HTMLMediaElement.prototype,'load').mockImplementation(()=>{});
   vi.spyOn(HTMLMediaElement.prototype,'pause').mockImplementation(()=>{});
-  useAnimePreferences.setState({rememberPosition:true,autoNext:true,speed:'1',defaultMuted:false});
+  vi.spyOn(HTMLMediaElement.prototype,'play').mockResolvedValue();
+  useAnimePreferences.setState({rememberPosition:true,autoNext:true,speed:'1',defaultMuted:false,dataMode:'balanced'});
 });
 afterEach(()=>{cleanup();vi.restoreAllMocks();});
-it('uses native HLS when available and flushes viewing position before leaving',()=>{
+it('falls back to native HLS when MSE is unavailable and flushes position before leaving',async()=>{
   const p=props();
   const view=render(<AnimeVideo {...p} />);
   const video=view.container.querySelector('video')!;
-  expect(video.src).toBe(p.playback.url);
+  await waitFor(()=>expect(video.src).toBe(p.playback.url));
   expect(video.playsInline).toBe(true);
   expect(p.save).not.toHaveBeenCalled();
   Object.defineProperty(video,'duration',{value:1200,configurable:true});
@@ -27,10 +40,11 @@ it('uses native HLS when available and flushes viewing position before leaving',
   expect(p.save).toHaveBeenLastCalledWith(131,1200);
   expect(video.getAttribute('src')).toBeNull();
 });
-it('restores position and moves to the next episode only when playback ends',()=>{
+it('restores position and moves to the next episode only when playback ends',async()=>{
   const p=props();
   const view=render(<AnimeVideo {...p} resume={{seconds:123} as AnimeProgress} />);
   const video=view.container.querySelector('video')!;
+  await waitFor(()=>expect(video.src).toBe(p.playback.url));
   Object.defineProperty(video,'duration',{value:1200,configurable:true});
   fireEvent.loadedMetadata(video);
   expect(video.currentTime).toBe(123);
@@ -38,15 +52,40 @@ it('restores position and moves to the next episode only when playback ends',()=
   fireEvent.ended(video);
   expect(p.next).toHaveBeenCalledTimes(1);
 });
-it('offers a bounded retry action on media failure and applies speed changes',()=>{
+it('offers a bounded retry action on media failure and applies speed changes',async()=>{
   const p=props();
   const view=render(<AnimeVideo {...p} />);
   const video=view.container.querySelector('video')!;
+  await waitFor(()=>expect(video.src).toBe(p.playback.url));
+  fireEvent.click(screen.getByRole('button',{name:'Cài đặt video'}));
   fireEvent.change(screen.getByLabelText('Tốc độ phát'),{target:{value:'1.5'}});
   expect(video.playbackRate).toBe(1.5);
   fireEvent.error(video);
   fireEvent.click(screen.getByRole('button',{name:'Thử lại'}));
   expect(p.retry).toHaveBeenCalledTimes(1);
+});
+it('prefers hls.js on Chromium even when native HLS claims maybe, and releases its resources',async()=>{
+  mock.supported=true;
+  vi.mocked(HTMLMediaElement.prototype.canPlayType).mockReturnValue('maybe');
+  const p=props();const view=render(<AnimeVideo {...p} />);
+  await waitFor(()=>expect(mock.instances).toHaveLength(1));
+  expect(mock.instances[0].loadSource).toHaveBeenCalledWith(p.playback.url);
+  expect(view.container.querySelector('video')!.getAttribute('src')).toBeNull();
+  act(()=>mock.instances[0].handlers.manifest());
+  expect(HTMLMediaElement.prototype.play).toHaveBeenCalled();
+  view.unmount();
+  expect(mock.instances[0].destroy).toHaveBeenCalledTimes(1);
+});
+it('bounds buffering and changes data mode without restarting playback',async()=>{
+  mock.supported=true;
+  render(<AnimeVideo {...props()} />);
+  await waitFor(()=>expect(mock.instances).toHaveLength(1));
+  act(()=>mock.instances[0].handlers.manifest());
+  expect(mock.instances[0].config.maxBufferSize).toBe(24*1024*1024);
+  fireEvent.click(screen.getByRole('button',{name:'Cài đặt video'}));
+  fireEvent.change(screen.getByLabelText('Chế độ dữ liệu'),{target:{value:'saver'}});
+  expect(mock.instances).toHaveLength(1);
+  expect(mock.instances[0].config.maxBufferLength).toBe(10);
 });
 it('does not invent progress for external embeds or try to reimplement their reader',()=>{
   const p=props();

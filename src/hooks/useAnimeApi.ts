@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
-import { animeRequest } from '@/lib/api';
+import { animeRequest, ratingApi } from '@/lib/api';
+import { animeIdentity } from '@/lib/animeIdentity';
 import { useUserStore } from '@/store/userStore';
 import type { Anime, AnimeDetailData, AnimeServer } from '@/lib/anime';
 
@@ -14,7 +15,7 @@ export type SourceDetail = SourceCard & {servers: AnimeServer[]; related: Source
 export function adaptAnime(row: SourceCard): Anime {
   const label = row.episodeLabel || row.status || '';
   const count = row.episodeCount || Number(label.match(/\((\d+)\//)?.[1] || label.match(/\d+/)?.[0]) || 0;
-  const rating = Number(row.rating ?? row.imdb);
+  const rating = Number(row.rating || row.imdb);
   return {id: row.slug, title: row.title || row.name || row.slug, originalTitle: row.altTitle || row.originTitle || '',
     description: (row.description || '').replace(/<[^>]+>/g, ''), genres: (row.genres || []).map(g => g.name),
     genreSlugs: (row.genres || []).map(g => g.slug), year: Number(row.year) || 0, episodes: count,
@@ -22,6 +23,20 @@ export function adaptAnime(row: SourceCard): Anime {
     poster: row.poster || row.thumb || row.thumb_url, backdrop: row.backdrop, rating: rating > 0 && rating <= 10 ? rating : null,
     episodeLabel: label || 'Đang cập nhật', language: row.lang, quality: row.quality, directors: row.directors};
 }
+
+export type AnimeStats = Record<string, {average: number; count: number; views?: number}>;
+export function useAnimeStats(items: Anime[]) {
+  const owner = useUserStore(s => s.user?.id || '');
+  const ids = [...new Set(items.map(a=>a.id))].sort();
+  return useQuery<AnimeStats>({queryKey:['anime',owner,'stats',ids.join(',')],enabled:!!owner && ids.length>0,staleTime:60_000,retry:false,
+    queryFn:async()=>{
+      const result=await ratingApi.getBatchRatings(ids.map(animeIdentity),undefined,true);
+      return Object.fromEntries(ids.map(id=>[id,{...(result.ratings?.[animeIdentity(id)] || {average:0,count:0}),views:result.views?.[animeIdentity(id)]}]));
+    }});
+}
+export const withAnimeStats = (items: Anime[], stats?: AnimeStats) => items.map(a=>({...a,
+  localRating:stats?.[a.id]?.average,ratingCount:stats?.[a.id]?.count,views:stats?.[a.id]?.views}));
+export const animeStars = (a: Anime) => a.ratingCount ? (a.localRating || 0) : (a.rating || 0)/2;
 
 export function useAnimeHome(enabled = true) {
   const owner = useUserStore(s => s.user?.id || '');

@@ -61,9 +61,32 @@ def checked(slug):
         raise HTTPException(404)
     return slug
 
+async def enrich_cards(data):
+    # Snapshot metadata is read locally in one request, never N upstream pages.
+    try:
+        snapshots = await read('snapshots')
+    except HTTPException:
+        return data
+    known = {row['slug']: row for row in snapshots.get('movies', []) if row.get('slug')}
+    def fill(row):
+        saved = known.get(row.get('slug'), {})
+        if not row.get('genres'):
+            row['genres'] = saved.get('genres', [])
+        if not (row.get('rating') or row.get('imdb')):
+            row['rating'] = saved.get('rating') or 0
+        return row
+    for row in data.get('hero', []) + data.get('items', []) + data.get('related', []):
+        fill(row)
+    for section in data.get('sections', []):
+        for row in section.get('cards', []):
+            fill(row)
+    if data.get('slug'):
+        fill(data)
+    return data
+
 @router.get('/home')
 async def home():
-    return private(await read('home'))
+    return private(await enrich_cards(await read('home')))
 
 @router.get('/genres')
 async def genres():
@@ -79,7 +102,7 @@ async def browse(page: int = Query(1, ge=1, le=10000), q: str = Query('', max_le
                  genre: str = Query('', max_length=100), country: str = Query('', max_length=80),
                  year: str = Query('', pattern=r'^(19\d{2}|20\d{2})?$'), sort: str = Query('', max_length=30)):
     params = httpx.QueryParams(dict(page=page, q=q, category=category, genre=genre, country=country, year=year, sort=sort))
-    return private(await read('browse', str(params)))
+    return private(await enrich_cards(await read('browse', str(params))))
 
 @router.get('/detail/{slug}')
 async def detail(slug: str):

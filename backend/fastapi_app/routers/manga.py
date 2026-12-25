@@ -358,6 +358,22 @@ async def _validate_view_chapter_owner(db: Any, manga_slug: str, chapter_id: str
     if not manga_slug or not chapter_id:
         return "invalid"
 
+    if manga_slug.startswith('anime--'):
+        # Anime shares checked view sessions, but validates episodes against its
+        # own catalog instead of sending anime identifiers to the manga sources.
+        from fastapi_app.routers.anime import read, checked
+        try:
+            movie = await read('watch/' + checked(manga_slug[7:]))
+            for server in movie.get('servers', []):
+                for episode in server.get('episodes', []):
+                    name = str(episode.get('name') or '')
+                    canonical = str(int(name)) if name.isdigit() else name
+                    if chapter_id == 'anime-ep--' + canonical:
+                        return 'valid'
+            return 'invalid'
+        except Exception:
+            return 'unavailable'
+
     cache_key = _view_chapter_validation_cache_key(manga_slug, chapter_id)
     cached = str(cache.get(cache_key) or "").strip().lower()
     if cached in {"valid", "invalid"}:
