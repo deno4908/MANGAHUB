@@ -40,17 +40,59 @@ it('falls back to native HLS when MSE is unavailable and flushes position before
   expect(p.save).toHaveBeenLastCalledWith(131,1200);
   expect(video.getAttribute('src')).toBeNull();
 });
-it('restores position and moves to the next episode only when playback ends',async()=>{
+it('asks before resuming and moves to the next episode only when playback ends',async()=>{
   const p=props();
   const view=render(<AnimeVideo {...p} resume={{seconds:123} as AnimeProgress} />);
   const video=view.container.querySelector('video')!;
   await waitFor(()=>expect(video.src).toBe(p.playback.url));
   Object.defineProperty(video,'duration',{value:1200,configurable:true});
   fireEvent.loadedMetadata(video);
+  expect(video.currentTime).toBe(0);
+  expect(p.save).not.toHaveBeenCalled();
+  expect(screen.getByRole('dialog')).toHaveTextContent('02:03');
+  fireEvent.click(screen.getByRole('button',{name:'Tiếp tục xem từ 02:03'}));
   expect(video.currentTime).toBe(123);
   expect(p.next).not.toHaveBeenCalled();
   fireEvent.ended(video);
   expect(p.next).toHaveBeenCalledTimes(1);
+});
+it('can restart instead of resuming and does not overwrite progress before a choice',async()=>{
+  const p=props();const view=render(<AnimeVideo {...p} resume={{seconds:123} as AnimeProgress} />);
+  const video=view.container.querySelector('video')!;
+  await waitFor(()=>expect(video.src).toBe(p.playback.url));
+  Object.defineProperty(video,'duration',{value:1200,configurable:true});
+  fireEvent.loadedMetadata(video);
+  fireEvent.pause(video);fireEvent.timeUpdate(video);
+  expect(p.save).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button',{name:'Xem từ đầu'}));
+  expect(video.currentTime).toBe(0);
+  expect(p.save).toHaveBeenCalledWith(0,1200);
+  expect(screen.queryByRole('dialog')).toBeNull();
+});
+it('skips ten seconds in both directions and bounds seeks to the episode',async()=>{
+  const view=render(<AnimeVideo {...props()} />);const video=view.container.querySelector('video')!;
+  await waitFor(()=>expect(video.src).toContain('a.m3u8'));
+  Object.defineProperty(video,'duration',{value:1200,configurable:true});video.currentTime=30;
+  fireEvent.click(screen.getByRole('button',{name:'Lùi 10 giây'}));expect(video.currentTime).toBe(20);
+  fireEvent.click(screen.getByRole('button',{name:'Tiến 10 giây'}));expect(video.currentTime).toBe(30);
+  video.currentTime=5;fireEvent.click(screen.getByRole('button',{name:'Lùi 10 giây'}));expect(video.currentTime).toBe(0);
+  video.currentTime=1195;fireEvent.click(screen.getByRole('button',{name:'Tiến 10 giây'}));expect(video.currentTime).toBe(1200);
+});
+it('does not auto-play the HLS manifest while waiting for resume consent',async()=>{
+  mock.supported=true;
+  const view=render(<AnimeVideo {...props()} resume={{seconds:123} as AnimeProgress} />);
+  await waitFor(()=>expect(mock.instances).toHaveLength(1));
+  act(()=>mock.instances[0].handlers.manifest());
+  expect(HTMLMediaElement.prototype.play).not.toHaveBeenCalled();
+  view.unmount();expect(HTMLMediaElement.prototype.play).not.toHaveBeenCalled();
+});
+it('preserves the previous timestamp if the viewer closes the resume prompt without choosing',async()=>{
+  const p=props();const view=render(<AnimeVideo {...p} resume={{seconds:123} as AnimeProgress} />);
+  const video=view.container.querySelector('video')!;
+  await waitFor(()=>expect(video.src).toBe(p.playback.url));
+  Object.defineProperty(video,'duration',{value:1200,configurable:true});
+  fireEvent.loadedMetadata(video);video.currentTime=1;view.unmount();
+  expect(p.save).not.toHaveBeenCalled();
 });
 it('offers a bounded retry action on media failure and applies speed changes',async()=>{
   const p=props();

@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
-from fastapi import Request
+from fastapi import Request, HTTPException
 
 from fastapi_app.routers import manga
 
@@ -21,6 +21,31 @@ def _request() -> Request:
 
 
 class ViewTrackingSecurityTests(unittest.IsolatedAsyncioTestCase):
+    async def test_admin_silent_mode_stops_sessions_and_views_before_any_counter_write(self):
+        db = Mock()
+        db.table.return_value.select.return_value.eq.return_value.limit.return_value.execute.return_value.data = [{'silent_view_tracking': True}]
+        user = {'id': 'admin-viewer', 'role': 'admin'}
+        with patch.object(manga, '_start_manga_read_session_rpc') as start, patch.object(manga, '_track_manga_view_checked_rpc') as track:
+            session = await manga.start_view_session(_request(), 'anime--example', manga.ViewSessionPayload(chapter_id='anime-ep--1', read_session_id='fixture'), user=user, db=db)
+            view = await manga.add_view(_request(), 'anime--example', manga.ViewPayload(chapter_id='anime-ep--1', read_session_id='fixture'), user=user, db=db)
+        self.assertFalse(session['session_started'])
+        self.assertFalse(view['counted'])
+        self.assertEqual(view['reason'], 'silent-view-tracking')
+        start.assert_not_called()
+        track.assert_not_called()
+
+    async def test_admin_privacy_lookup_failure_does_not_count_a_view(self):
+        db = Mock()
+        db.table.side_effect = RuntimeError('offline')
+        with self.assertRaises(HTTPException) as failure:
+            await manga._silent_view_tracking({'id': 'admin-viewer', 'role': 'admin'}, db)
+        self.assertEqual(failure.exception.status_code, 503)
+
+    async def test_reader_cannot_activate_admin_silent_mode(self):
+        db = Mock()
+        self.assertFalse(await manga._silent_view_tracking({'id':'reader','role':'reader'}, db))
+        db.table.assert_not_called()
+
     async def test_otruyen_chapter_must_belong_to_requested_manga(self):
         chapter_payload = {
             "data": {

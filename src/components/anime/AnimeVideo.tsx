@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type Hls from 'hls.js';
-import { Loader2, Maximize, Minimize, PictureInPicture2, RotateCcw, Volume2, VolumeX, Play, Pause, Settings2, Gauge, Check, Captions } from 'lucide-react';
+import { Loader2, Maximize, Minimize, PictureInPicture2, RotateCcw, RotateCw, Volume2, VolumeX, Play, Pause, Settings2, Gauge, Check, Captions } from 'lucide-react';
 import type { AnimeProgress } from '@/lib/anime';
 import { useAnimePreferences } from '@/lib/anime';
 import type { Playback } from '@/hooks/useAnimeApi';
@@ -18,6 +18,8 @@ export default function AnimeVideo({playback, poster, title, resume, save, next,
   const saveRef=useRef(save);saveRef.current=save;
   const resumeRef=useRef(resume);resumeRef.current=resume;
   const savedAt=useRef(0);
+  const pendingResume=useRef(useAnimePreferences.getState().rememberPosition && !!resume && Number.isFinite(resume.seconds) && resume.seconds>0);
+  const [resumeTime,setResumeTime]=useState<number|null>(null);
   const [levels,setLevels]=useState<{value:number;label:string}[]>([]);
   const [quality,setQuality]=useState(-1);
   const [busy,setBusy]=useState(true);
@@ -70,7 +72,7 @@ export default function AnimeVideo({playback, poster, title, resume, save, next,
         if(disposed)return;
         setLevels(hls.levels.map((l,i)=>({value:i,label:l.height?l.height+'p':l.bitrate?Math.round(l.bitrate/1000)+' kbps':'Nguồn gốc'})));
         if(saver){const suitable=hls.levels.map((l,i)=>({height:l.height,index:i})).filter(l=>l.height<=480);if(suitable.length)hls.autoLevelCapping=suitable[suitable.length-1].index;}
-        void video.play().catch(()=>{if(!disposed){setBusy(false);setControls(true);}});
+        if(!pendingResume.current)void video.play().catch(()=>{if(!disposed){setBusy(false);setControls(true);}});
       });
       let recovered=false;
       hls.on(HlsClass.Events.ERROR,(_,data)=>{
@@ -83,7 +85,7 @@ export default function AnimeVideo({playback, poster, title, resume, save, next,
       hls.loadSource(playback.url);
     };
     void start().catch(()=>{if(!disposed){setError('Chưa khởi tạo được trình phát. Vui lòng thử lại.');setBusy(false);}});
-    const flush=()=>{if(video.currentTime>0 && Number.isFinite(video.duration))saveRef.current(video.currentTime,video.duration);};
+    const flush=()=>{if(!pendingResume.current && video.currentTime>0 && Number.isFinite(video.duration))saveRef.current(video.currentTime,video.duration);};
     const visibility=()=>{if(document.hidden)flush();};
     const tracks=()=>setCaptions(Array.from(video.textTracks).map((t,index)=>({index,label:t.label||t.language||'Phụ đề '+(index+1)})));
     video.textTracks?.addEventListener?.('addtrack',tracks);
@@ -107,8 +109,9 @@ export default function AnimeVideo({playback, poster, title, resume, save, next,
     else if(containerRef.current?.requestFullscreen)void containerRef.current.requestFullscreen().catch(()=>{});
     else (videoRef.current as HTMLVideoElement & {webkitEnterFullscreen?:()=>void})?.webkitEnterFullscreen?.();
   };
-  const toggle=()=>{const video=videoRef.current;if(!video)return;if(video.paused)void video.play().catch(()=>setBusy(false));else video.pause();showControls();};
-  const seek=(seconds:number)=>{const v=videoRef.current;if(v)v.currentTime=Math.max(0,Math.min(v.duration||Infinity,seconds));showControls();};
+  const toggle=()=>{const video=videoRef.current;if(!video || pendingResume.current)return;if(video.paused)void video.play().catch(()=>setBusy(false));else video.pause();showControls();};
+  const seek=(seconds:number)=>{const v=videoRef.current;if(v && !pendingResume.current)v.currentTime=Math.max(0,Math.min(v.duration||Infinity,seconds));showControls();};
+  const chooseResume=(seconds:number)=>{const v=videoRef.current;if(!v)return;pendingResume.current=false;setResumeTime(null);v.currentTime=seconds;setPosition(seconds);saveRef.current(seconds,v.duration);void v.play().catch(()=>{setBusy(false);showControls();});};
   const visible=controls || !playing || menu || !!error;
   if(playback.mode==='embed')return <div className="overflow-hidden rounded-xl border border-border bg-black">
     {playback.externalOnly?<div className="aspect-video flex flex-col items-center justify-center gap-4 p-5 text-center"><Play className="h-9 w-9 text-primary" /><p className="text-sm text-zinc-300">Server này mở trình phát trong tab riêng.</p><a href={playback.url} target="_blank" rel="noopener noreferrer" className="rounded-lg bg-primary px-5 py-2.5 text-sm font-bold text-primary-foreground">Mở trình phát</a></div>
@@ -120,25 +123,27 @@ export default function AnimeVideo({playback, poster, title, resume, save, next,
       if(['ArrowLeft','j','ArrowRight','l'].includes(e.key)){e.preventDefault();seek((videoRef.current?.currentTime||0)+(['ArrowLeft','j'].includes(e.key)?-10:10));}
       if(['ArrowUp','ArrowDown'].includes(e.key) && videoRef.current){e.preventDefault();videoRef.current.volume=Math.max(0,Math.min(1,videoRef.current.volume+(e.key==='ArrowUp' ? 0.1 : -0.1)));}
       if(e.key==='f'){e.preventDefault();fullscreen();}if(e.key==='m' && videoRef.current){e.preventDefault();videoRef.current.muted=!videoRef.current.muted;}}}>
-    <video ref={videoRef} title={title} poster={poster} autoPlay playsInline preload="metadata" className="w-full h-full object-contain" onClick={toggle} onDoubleClick={fullscreen}
-      onWaiting={()=>setBusy(true)} onCanPlay={()=>setBusy(false)} onPlaying={()=>{setBusy(false);setPlaying(true);}}
+    <video ref={videoRef} title={title} poster={poster} autoPlay={!pendingResume.current} playsInline preload="metadata" className="w-full h-full object-contain" onClick={toggle} onDoubleClick={fullscreen}
+      onWaiting={()=>setBusy(true)} onCanPlay={()=>setBusy(false)} onPlaying={()=>{if(pendingResume.current){videoRef.current?.pause();return;}setBusy(false);setPlaying(true);}}
       onVolumeChange={()=>{setMuted(!!videoRef.current?.muted);setVolume(videoRef.current?.volume || 0);}}
-      onLoadedMetadata={()=>{const v=videoRef.current;if(!v)return;setDuration(v.duration);const row=resumeRef.current;if(useAnimePreferences.getState().rememberPosition && row && row.seconds<v.duration-5)v.currentTime=Math.max(0,row.seconds);setBusy(false);}}
-      onTimeUpdate={()=>{const v=videoRef.current;if(!v)return;setPosition(v.currentTime);if(v.buffered.length)setBuffered(v.buffered.end(v.buffered.length-1));if(v.currentTime>0 && Number.isFinite(v.duration) && Date.now()-savedAt.current>5000){savedAt.current=Date.now();save(v.currentTime,v.duration);}}}
-      onPause={()=>{setPlaying(false);const v=videoRef.current;if(v && v.currentTime>0 && Number.isFinite(v.duration))save(v.currentTime,v.duration);}}
+      onLoadedMetadata={()=>{const v=videoRef.current;if(!v)return;setDuration(v.duration);const row=resumeRef.current;if(pendingResume.current){if(row && Number.isFinite(v.duration) && row.seconds<v.duration-5){v.pause();setResumeTime(row.seconds);}else{pendingResume.current=false;void v.play().catch(()=>{});}}setBusy(false);}}
+      onTimeUpdate={()=>{const v=videoRef.current;if(!v || pendingResume.current)return;setPosition(v.currentTime);if(v.buffered.length)setBuffered(v.buffered.end(v.buffered.length-1));if(v.currentTime>0 && Number.isFinite(v.duration) && Date.now()-savedAt.current>5000){savedAt.current=Date.now();save(v.currentTime,v.duration);}}}
+      onPause={()=>{setPlaying(false);const v=videoRef.current;if(!pendingResume.current && v && v.currentTime>0 && Number.isFinite(v.duration))save(v.currentTime,v.duration);}}
       onError={()=>{if(!hlsRef.current){setError('Không tải được video từ server này. Vui lòng thử lại hoặc đổi server.');setBusy(false);}}}
       onEnded={()=>{const v=videoRef.current;if(v && Number.isFinite(v.duration))save(v.duration,v.duration);if(useAnimePreferences.getState().autoNext)next();}} />
     <div className={`absolute inset-x-0 top-0 bg-gradient-to-b from-black/75 to-transparent px-4 py-3 pointer-events-none transition-opacity ${visible?'opacity-100':'opacity-0'}`}><p className="truncate text-xs sm:text-sm font-semibold">{title}</p></div>
     {busy && !error && <div className="absolute inset-0 flex items-center justify-center pointer-events-none"><Loader2 aria-label="Đang tải video" className="h-10 w-10 animate-spin text-primary" /></div>}
-    {!playing && !busy && !error && <button onClick={toggle} aria-label="Phát video" className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 flex h-14 w-14 sm:h-20 sm:w-20 items-center justify-center rounded-full bg-primary/90 shadow-xl hover:bg-primary transition"><Play className="ml-1 h-7 w-7 sm:h-10 sm:w-10 fill-current" /></button>}
+    {!playing && !busy && !error && resumeTime===null && <button onClick={toggle} aria-label="Phát video" className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 flex h-14 w-14 sm:h-20 sm:w-20 items-center justify-center rounded-full bg-primary/90 shadow-xl hover:bg-primary transition"><Play className="ml-1 h-7 w-7 sm:h-10 sm:w-10 fill-current" /></button>}
     {error && <div className="absolute inset-0 flex items-center justify-center bg-black/85 p-5 text-center"><div className="max-w-md"><p role="alert" className="text-sm text-zinc-200">{error}</p><button onClick={retry} className="mt-4 inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground"><RotateCcw className="h-4 w-4" />Thử lại</button></div></div>}
     <div className={`absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/95 via-black/65 to-transparent px-3 pb-2 pt-8 transition-opacity ${visible?'opacity-100':'opacity-0 pointer-events-none'}`}>
       <div className="relative mb-1 h-4 flex items-center"><div className="absolute inset-x-0 h-1 rounded-full bg-white/20"><div className="absolute h-full bg-white/40 rounded-full" style={{width:(duration?100*buffered/duration:0)+'%'}} /><div className="absolute h-full rounded-full bg-primary" style={{width:(duration?100*position/duration:0)+'%'}} /></div><input aria-label="Vị trí phát" type="range" min="0" max={Number.isFinite(duration)?duration:0} step="0.1" value={position} onChange={e=>seek(Number(e.target.value))} className="relative h-1 w-full cursor-pointer appearance-none bg-transparent [&::-webkit-slider-runnable-track]:bg-transparent [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:h-3 [&::-webkit-slider-thumb]:w-3 [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-primary [&::-moz-range-track]:bg-transparent [&::-moz-range-thumb]:border-0 [&::-moz-range-thumb]:h-3 [&::-moz-range-thumb]:w-3 [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:bg-primary" /></div>
-      <div className="flex items-center gap-2 sm:gap-3">
+      <div className="flex items-center gap-1 sm:gap-3">
         <button onClick={toggle} aria-label={playing?'Tạm dừng':'Phát'} className="p-1.5 hover:text-primary">{playing?<Pause className="h-5 w-5 fill-current" />:<Play className="h-5 w-5 fill-current" />}</button>
+        <button onClick={()=>seek((videoRef.current?.currentTime||0)-10)} aria-label="Lùi 10 giây" title="Lùi 10 giây" className="relative p-1.5 hover:text-primary"><RotateCcw className="h-5 w-5" /><span className="absolute inset-0 flex items-center justify-center pt-0.5 text-[7px] font-bold">10</span></button>
+        <button onClick={()=>seek((videoRef.current?.currentTime||0)+10)} aria-label="Tiến 10 giây" title="Tiến 10 giây" className="relative p-1.5 hover:text-primary"><RotateCw className="h-5 w-5" /><span className="absolute inset-0 flex items-center justify-center pt-0.5 text-[7px] font-bold">10</span></button>
         <button onClick={()=>{if(videoRef.current)videoRef.current.muted=!videoRef.current.muted;}} aria-label="Bật hoặc tắt tiếng" className="p-1.5 hover:text-primary">{muted?<VolumeX className="h-5 w-5" />:<Volume2 className="h-5 w-5" />}</button>
         <input aria-label="Âm lượng" type="range" min="0" max="1" step="0.05" value={muted?0:volume} onChange={e=>{if(videoRef.current){videoRef.current.volume=Number(e.target.value);videoRef.current.muted=false;}}} className="hidden sm:block w-16 h-1 accent-primary" />
-        <span className="text-[10px] sm:text-xs tabular-nums whitespace-nowrap">{clock(position)}<span className="text-white/55"> / {clock(duration)}</span></span>
+        <span className="text-[10px] sm:text-xs tabular-nums whitespace-nowrap">{clock(position)}<span className="hidden min-[360px]:inline text-white/55"> / {clock(duration)}</span></span>
         <span className="flex-1" />
         <button onClick={()=>setMenu(!menu)} aria-label="Cài đặt video" aria-expanded={menu} className="p-1.5 hover:text-primary"><Settings2 className="h-5 w-5" /></button>
         {document.pictureInPictureEnabled && <button aria-label="Hình trong hình" onClick={()=>{const v=videoRef.current;if(v)void v.requestPictureInPicture().catch(()=>{});}} className="hidden sm:block p-1.5 hover:text-primary"><PictureInPicture2 className="h-5 w-5" /></button>}
@@ -152,6 +157,11 @@ export default function AnimeVideo({playback, poster, title, resume, save, next,
       <label className="mb-3 flex items-center justify-between gap-2">Dữ liệu<select aria-label="Chế độ dữ liệu" value={prefs.dataMode} onChange={e=>prefs.configure({dataMode:e.target.value as typeof prefs.dataMode})} className="rounded bg-zinc-800 p-1.5"><option value="balanced">Cân bằng</option><option value="quality">Ưu tiên đẹp</option><option value="saver">Tiết kiệm</option></select></label>
       {captions.length>0 && <label className="mb-3 flex items-center justify-between gap-2"><span className="flex items-center gap-1"><Captions className="h-3 w-3" />Phụ đề</span><select aria-label="Phụ đề" value={caption} onChange={e=>{const index=Number(e.target.value);setCaption(index);if(videoRef.current)Array.from(videoRef.current.textTracks).forEach((t,i)=>t.mode=i===index?'showing':'disabled');}} className="max-w-36 rounded bg-zinc-800 p-1.5"><option value={-1}>Tắt</option>{captions.map(t=><option key={t.index} value={t.index}>{t.label}</option>)}</select></label>}
       <p className="hidden sm:block text-[10px] leading-relaxed text-zinc-400">Chế độ cân bằng tự chọn chất lượng theo màn hình và mạng, tải trước có giới hạn.</p>
+    </div>}
+    {resumeTime!==null && !error && <div role="dialog" aria-modal="true" aria-labelledby="anime-resume-title" className="absolute inset-0 z-20 flex items-center justify-center bg-black/85 p-3 sm:p-6">
+      <div className="w-full max-w-sm text-center"><h2 id="anime-resume-title" className="text-sm sm:text-lg font-bold">Tiếp tục xem?</h2><p className="mt-1.5 text-xs sm:text-sm text-zinc-300">Bạn đã xem đến <strong className="text-white tabular-nums">{clock(resumeTime)}</strong>.</p>
+        <div className="mt-3 sm:mt-5 flex flex-wrap justify-center gap-2"><button autoFocus onClick={()=>chooseResume(Math.min(resumeTime,Math.max(0,duration-1)))} className="rounded-lg bg-primary px-4 py-2 text-xs sm:text-sm font-semibold text-primary-foreground">Tiếp tục xem từ {clock(resumeTime)}</button><button onClick={()=>chooseResume(0)} className="rounded-lg border border-white/20 bg-white/10 px-4 py-2 text-xs sm:text-sm font-semibold">Xem từ đầu</button></div>
+      </div>
     </div>}
   </div>;
 }

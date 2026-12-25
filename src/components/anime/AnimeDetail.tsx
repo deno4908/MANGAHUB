@@ -24,18 +24,21 @@ export default function AnimeDetail({ detail }: {detail: AnimeDetailData}) {
   const myRating = useQuery({queryKey:['anime',owner,'my-rating',anime.id],enabled:!!owner,staleTime:60_000,retry:false,queryFn:()=>ratingApi.getMyRating(animeIdentity(anime.id))});
   const chapterMap = Object.fromEntries(detail.servers.flatMap(s=>s.episodes.map(e=>[animeEpisodeIdentity(e.name),'Tập '+(Number(e.name)||e.name)])));
   const prefs = useAnimePreferences();
+  const saved = prefs.rememberPosition ? prefs.history[owner]?.[anime.id] : undefined;
+  const resumeServer = saved && detail.servers.find(s=>s.index===saved.server && s.episodes.some(e=>e.slug===saved.episode));
+  const watchServer = resumeServer || server;
+  const watchEpisode = resumeServer && saved ? saved.episode : server?.episodes[0]?.slug;
   const manga = animePresentation(anime);
   return <MangaDetailLayout manga={manga} detailCover={manga.cover} description={anime.description}
     coverView={(className, alt) => <img src={manga.cover} alt={alt} className={className} />}
     authorLabel={anime.directors?.join(', ') || 'Đang cập nhật'} viewsLabel={(anime.views == null ? '…' : anime.views.toLocaleString('vi-VN'))+' lượt xem'} statusLabel={anime.status}
     genrePath={(g, i) => '/anime?genre=' + encodeURIComponent(anime.genreSlugs?.[i] || g)}
-    rating={<div className="mt-3 space-y-2"><RatingStars rating={animeStars(anime)} count={anime.ratingCount || 0} size="md" mangaSlug={animeIdentity(anime.id)} interactive userScore={myRating.data?.score} onRated={()=>{void client.invalidateQueries({queryKey:['anime',owner,'stats']});void myRating.refetch();}} /><p className="text-xs text-muted-foreground">{anime.rating ? `IMDb ${anime.rating}/10 · ` : ''}{[anime.quality,anime.language].filter(Boolean).join(' · ')}</p></div>}
+    rating={<div className="mt-3 space-y-2"><RatingStars rating={animeStars(anime)} count={anime.ratingCount || 0} size="md" mangaSlug={animeIdentity(anime.id)} interactive userScore={myRating.data?.score} onRated={()=>{void client.invalidateQueries({queryKey:['anime',owner,'stats']});void myRating.refetch();}} /><p className="text-xs text-muted-foreground">{!anime.ratingCount ? 'Chưa có đánh giá trên MangaHub. ' : ''}{anime.rating ? `IMDb ${anime.rating}/10 · ` : ''}{[anime.quality,anime.language].filter(Boolean).join(' · ')}</p></div>}
     actions={<>
-      {server?.episodes[0] && <Link to={'/watch/' + anime.id + '/' + encodeURIComponent(server.episodes[0].slug) + '?server=' + server.index} className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-primary text-primary-foreground text-sm font-bold comic-shadow hover:brightness-110 transition-all"><Play className="w-4 h-4" />Xem ngay</Link>}
+      {watchEpisode && <Link to={'/watch/' + anime.id + '/' + encodeURIComponent(watchEpisode) + '?server=' + watchServer.index} className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-primary text-primary-foreground text-sm font-bold comic-shadow hover:brightness-110 transition-all"><Play className="w-4 h-4" />{resumeServer ? 'Xem tiếp' : 'Xem ngay'}</Link>}
       <LibraryActions isFollowed={(prefs.follows[owner] || []).includes(anime.id)} isBookmarked={(prefs.bookmarks[owner] || []).includes(anime.id)}
         handleToggleFollow={() => {prefs.remember(owner, anime);prefs.toggle(owner, 'follows', anime.id);}} handleToggleBookmark={() => {prefs.remember(owner, anime);prefs.toggle(owner, 'bookmarks', anime.id);}} bookmarkLabel="Lưu anime" />
     </>}>
-    <p className="text-xs text-muted-foreground mt-6">Nguồn CoiAnime · Danh sách đã lưu và theo dõi trên thiết bị này</p>
     <div className="mt-12 bg-card rounded-xl comic-border p-6"><ChapterList chapters={chapters} mangaId={anime.id} mangaTitle={anime.title} unitLabel="Tập" defaultSortAsc onNavigateChapter={ch => navigate('/watch/' + anime.id + '/' + encodeURIComponent(ch.id) + '?server=' + server.index)} /></div>
     <div id="anime-comments" className="mt-12 mb-16 scroll-mt-20"><CommentSection mangaSlug={animeIdentity(anime.id)} chapterMap={chapterMap} /></div>
   </MangaDetailLayout>;

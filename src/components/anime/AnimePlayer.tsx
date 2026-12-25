@@ -12,6 +12,7 @@ import CommentSection from '@/components/manga/CommentSection';
 import { animeIdentity, animeEpisodeIdentity } from '@/lib/animeIdentity';
 import { mangaApi } from '@/lib/api';
 import AnimeWatchInfo from './AnimeWatchInfo';
+import { useSettingsStore } from '@/store/settingsStore';
 
 export default function AnimePlayer({ detail, episodeSlug }: {detail: AnimeDetailData; episodeSlug: string}) {
   const [open, setOpen] = useState(false);
@@ -30,6 +31,8 @@ export default function AnimePlayer({ detail, episodeSlug }: {detail: AnimeDetai
   const saveProgress = (seconds:number,duration:number) => {
     if(!episode)return;
     useAnimePreferences.getState().progress(owner,{anime,episode:episode.slug,episodeName:episode.name,server:server.index,seconds,duration,updated:Date.now()});
+    const hiddenView=()=>useUserStore.getState().user?.role==='admin' && Boolean(useSettingsStore.getState().settings.privacy.silentViewTracking);
+    if(hiddenView())return;
     if(!viewSession.current){
       const id=crypto.randomUUID();
       viewSession.current={key:episode.slug,id,started:Date.now(),last:seconds,watched:0,counted:false,
@@ -39,7 +42,7 @@ export default function AnimePlayer({ detail, episodeSlug }: {detail: AnimeDetai
     session.watched+=Math.max(0,Math.min(6,seconds-session.last));session.last=seconds;
     if(!session.counted && session.watched>=12 && Date.now()-session.started>=15_000){
       session.counted=true;
-      void session.ready.then(ready=>ready && mangaApi.addView(animeIdentity(anime.id),animeEpisodeIdentity(episode.name),{readSessionId:session.id,elapsedSeconds:Math.floor((Date.now()-session.started)/1000),progress:duration?100*seconds/duration:0,pageSeen:1,totalPages:1})).catch(()=>{});
+      void session.ready.then(ready=>ready && !hiddenView() && mangaApi.addView(animeIdentity(anime.id),animeEpisodeIdentity(episode.name),{readSessionId:session.id,elapsedSeconds:Math.floor((Date.now()-session.started)/1000),progress:duration?100*seconds/duration:0,pageSeen:1,totalPages:1})).catch(()=>{});
     }
   };
   const go = (entry: AnimeEpisode, target = server) => {

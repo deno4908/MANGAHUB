@@ -6,7 +6,8 @@ import AnimePage from './AnimePage';
 import AnimeSettings from '@/components/anime/AnimeSettings';
 import { useAnimePreferences } from '@/lib/anime';
 import { useUserStore } from '@/store/userStore';
-import { animeRequest, commentApi, ratingApi } from '@/lib/api';
+import { animeRequest, commentApi, ratingApi, mangaApi } from '@/lib/api';
+import { useSettingsStore } from '@/store/settingsStore';
 
 vi.mock('@/lib/api', async importOriginal => ({...await importOriginal<typeof import('@/lib/api')>(), animeRequest: vi.fn(),
   ratingApi:{getBatchRatings:vi.fn(async()=>({ratings:{},views:{}})),getMyRating:vi.fn(async()=>({score:null})),rate:vi.fn(async()=>({}))},
@@ -20,6 +21,7 @@ let client: QueryClient;
 beforeEach(() => {
   useAnimePreferences.setState(initial, true);
   useUserStore.setState({user: {id: 'viewer'} as never, isLoggedIn:true});
+  useSettingsStore.setState({settings:{...useSettingsStore.getState().settings,privacy:{...useSettingsStore.getState().settings.privacy,silentViewTracking:false}}});
   client = new QueryClient({defaultOptions:{queries:{retry:false}}});
   vi.mocked(animeRequest).mockImplementation(async path => {
     if(path === '/home')return {hero:[film],sections:[{title:'Mới cập nhật',cards:[film]}]};
@@ -86,6 +88,21 @@ it('saves actual viewing position and opens history at the same episode and serv
   page('/watch/sample-anime/tap-1');
   await waitFor(()=>expect(screen.getByText('Resume: 123')).toBeInTheDocument());
 });
+it('keeps progress without sending view sessions in admin silent mode',async()=>{
+  useUserStore.setState({user:{id:'viewer',role:'admin'} as never});
+  useSettingsStore.setState({settings:{...useSettingsStore.getState().settings,privacy:{...useSettingsStore.getState().settings.privacy,silentViewTracking:true}}});
+  page('/watch/sample-anime/tap-1');
+  fireEvent.click(await screen.findByText('Simulate playback'));
+  expect(useAnimePreferences.getState().history.viewer['sample-anime'].seconds).toBe(123);
+  expect(mangaApi.startViewSession).not.toHaveBeenCalled();
+  expect(mangaApi.addView).not.toHaveBeenCalled();
+});
+it('opens the previously watched episode from detail when watch progress exists',async()=>{
+  const view=page('/watch/sample-anime/tap-2');
+  fireEvent.click(await screen.findByText('Simulate playback'));view.unmount();
+  page('/anime/sample-anime');
+  expect(await screen.findByRole('link',{name:'Xem tiếp'})).toHaveAttribute('href','/watch/sample-anime/tap-2?server=0');
+});
 it('switches servers without requesting all media links', async () => {
   page('/watch/sample-anime/tap-1');
   await screen.findByText('Simulate playback');
@@ -120,6 +137,12 @@ it('shows actual local stars and views alongside source genres on a catalog card
   expect(await screen.findByText('4.6')).toBeInTheDocument();
   expect(screen.getByText('123')).toBeInTheDocument();
   expect(screen.getByRole('link',{name:/Anime mẫu/})).toHaveTextContent('Phiêu lưu');
+});
+it('does not present source IMDb as a MangaHub user rating',async()=>{
+  page('/anime');
+  expect(await screen.findByText('0.0')).toBeInTheDocument();
+  expect(screen.queryByText('3.5')).toBeNull();
+  expect(screen.queryByText('3.6')).toBeNull();
 });
 it('reuses real comment APIs under a separate film and episode namespace',async()=>{
   const view=page('/anime/sample-anime');

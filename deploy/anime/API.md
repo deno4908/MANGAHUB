@@ -51,7 +51,10 @@ and lazy-loaded `hls.js` on MSE-capable Chromium/Firefox. Chromium's native HLS
 `maybe` response is not treated as reliable support. Adaptive quality, speed, player controls,
 fullscreen, picture-in-picture where supported, server/episode selection and
 automatic next episode are supported. HLS buffers are bounded and destroyed
-on leaving the page. Retries are bounded and an explicit retry is available.
+on leaving the page. On reopening a saved episode, playback pauses for a
+Continue/Start-over choice; opening and closing this prompt does not erase the
+saved timestamp. Ten-second back/forward buttons work on desktop and mobile.
+Retries are bounded and an explicit retry is available.
 Balanced mode adjusts to network bandwidth and display size with a 20-second
 target buffer and 24 MiB buffer cap. Saver mode targets 10 seconds and caps at
 480p when variants exist. Quality mode removes display-based capping. A source
@@ -75,7 +78,11 @@ the separate `anime--{slug}` namespace. Episode comments use `anime-ep--{number}
 normalizing `01` and `1` across servers. Local view counts reuse checked view
 sessions after actual HLS viewing; episode ownership is validated against anime
 metadata. The source does not expose a view count. Cards show local views, with
-source IMDb divided by two only when no local star ratings exist.
+source IMDb displayed separately from MangaHub's 1–5 star community ratings.
+No source score is substituted for missing user ratings.
+The admin-only silent-view setting suppresses tracking in the anime frontend;
+both view-session and counter endpoints also read the saved setting before any
+counter write. If this privacy lookup fails, they do not count the view.
 
 Saved/followed anime and HLS viewing positions are currently stored per account
 on the current device, separately from manga lists. Cross-device synchronization,

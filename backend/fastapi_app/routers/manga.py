@@ -5736,6 +5736,19 @@ async def manga_detail(slug: str, db=Depends(get_supabase_public)):
     return detail
 
 
+async def _silent_view_tracking(user, db):
+    if not user or user.get('role') != 'admin':
+        return False
+    try:
+        result = await asyncio.to_thread(lambda: db.table('user_settings')
+            .select('silent_view_tracking').eq('user_id', user['id']).limit(1).execute())
+        rows = result.data or []
+        return bool(rows and rows[0].get('silent_view_tracking') is True)
+    except Exception:
+        # Do not count an admin's view when their privacy choice cannot be read.
+        raise HTTPException(503, 'Chưa kiểm tra được tùy chọn xem ẩn view.') from None
+
+
 @router.post("/{slug}/view-session")
 async def start_view_session(
     request: Request,
@@ -5745,6 +5758,8 @@ async def start_view_session(
     db=Depends(get_supabase),
 ):
     """Start a server-side read session before a view can be counted."""
+    if await _silent_view_tracking(user, db):
+        return {'ok': True, 'session_started': False, 'reason': 'silent-view-tracking'}
     normalized_slug = str(slug or "").strip()
     view_slug = await _canonical_view_slug(normalized_slug)
     if _is_invalid_manga_slug(view_slug):
@@ -5805,6 +5820,8 @@ async def add_view(
     db=Depends(get_supabase),
 ):
     """Tăng view local cho manga khi user mở chapter."""
+    if await _silent_view_tracking(user, db):
+        return {'ok': True, 'counted': False, 'reason': 'silent-view-tracking'}
     normalized_slug = str(slug or "").strip()
     view_slug = await _canonical_view_slug(normalized_slug)
     if _is_invalid_manga_slug(view_slug):

@@ -36,7 +36,7 @@ export function useAnimeStats(items: Anime[]) {
 }
 export const withAnimeStats = (items: Anime[], stats?: AnimeStats) => items.map(a=>({...a,
   localRating:stats?.[a.id]?.average,ratingCount:stats?.[a.id]?.count,views:stats?.[a.id]?.views}));
-export const animeStars = (a: Anime) => a.ratingCount ? (a.localRating || 0) : (a.rating || 0)/2;
+export const animeStars = (a: Anime) => a.ratingCount ? (a.localRating || 0) : 0;
 
 export function useAnimeHome(enabled = true) {
   const owner = useUserStore(s => s.user?.id || '');

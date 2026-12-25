@@ -4,7 +4,7 @@ import BrowseLayout from '@/components/manga/BrowseLayout';
 import { FilterPanelView } from '@/components/manga/FilterPanel';
 import MangaPagination from '@/components/manga/MangaPagination';
 import { useMangaStore } from '@/store/mangaStore';
-import { useAnimeBrowse, useAnimeGenres, useAnimeStats, withAnimeStats } from '@/hooks/useAnimeApi';
+import { useAnimeBrowse, useAnimeGenres, useAnimeStats, withAnimeStats, animeStars } from '@/hooks/useAnimeApi';
 import AnimeLoadState from './AnimeLoadState';
 import { AnimeGrid } from './AnimeGrid';
 
@@ -37,12 +37,12 @@ export default function AnimeBrowse() {
   const stats = useAnimeStats(data?.items || []);
   let visible = withAnimeStats(data?.items || [],stats.data);
   if (filters.status) visible = visible.filter(a => filters.status === 'ongoing' ? a.status === 'Đang phát sóng' : a.status === 'Hoàn thành');
-  if (filters.minRating) visible = visible.filter(a => (a.rating || 0) >= filters.minRating * 2);
+  if (filters.minRating) visible = visible.filter(a => animeStars(a) >= filters.minRating);
   const totalPages = data?.totalPages || 1;
   const page = data?.page || 1;
   const reset = () => { const next = new URLSearchParams(); if (filters.search) next.set('q', filters.search); setParams(next); };
   return <BrowseLayout title="Khám Phá Anime"
-    tabs={<div className="mb-6 flex flex-wrap items-center gap-2" aria-label="Nguồn anime"><button type="button" aria-pressed="true" className="px-3 py-1.5 rounded-lg text-sm font-semibold transition-all bg-primary text-primary-foreground comic-shadow">Tất cả anime</button><span className="text-xs text-muted-foreground">CoiAnime</span></div>}
+    tabs={<div className="mb-6 flex flex-wrap items-center gap-2" aria-label="Nguồn anime"><button type="button" aria-pressed="true" className="px-3 py-1.5 rounded-lg text-sm font-semibold transition-all bg-primary text-primary-foreground comic-shadow">Tất cả anime</button><span className="text-xs text-muted-foreground">MangaHub</span></div>}
     filters={<FilterPanelView filters={filters} setFilter={setFilter} resetFilters={reset} categories={genres.data?.genres || []}
       toggleGenre={genre => setFilter('genres', filters.genres.includes(genre) ? [] : [genre])}
       statusLabels={{ongoing: 'Đang phát sóng', completed: 'Hoàn thành'}} />}>
