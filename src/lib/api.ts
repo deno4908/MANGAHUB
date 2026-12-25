@@ -16,7 +16,8 @@ export { isSiteAccessRestricted, setSiteAccessRestricted } from './siteAccessSta
 
 const animeOrigin = isAnimeSite && window.location.hostname === 'anime.mangahub.art' ? window.location.origin : '';
 const API_BASE = animeOrigin || import.meta.env.VITE_API_URL || "http://localhost:8000";
-const AUTH_BASE = animeOrigin || import.meta.env.VITE_AUTH_URL || "http://localhost:5000";
+// All MangaHub frontends restore the same HttpOnly session on the auth host.
+const AUTH_BASE = import.meta.env.VITE_AUTH_URL || "http://localhost:5000";
 const AUTH_CSRF_HEADER = "X-MangaHub-CSRF";
 export const FORCE_LOGOUT_EVENT = "mb:force-logout";
 export const FORCE_FORBIDDEN_EVENT = "mb:force-forbidden";

@@ -7,7 +7,7 @@ function page(hostname: string, protocol = 'https:') {
   vi.stubGlobal('window', { location: { hostname, protocol } });
 }
 
-it.each(['mangahub.art', 'standby.mangahub.art'])('lets %s restore only by the canonical auth cookie', host => {
+it.each(['mangahub.art', 'standby.mangahub.art', 'anime.mangahub.art'])('lets %s restore only by the canonical auth cookie', host => {
   page(host);
   vi.spyOn(document, 'cookie', 'get').mockReturnValue('other=fixture; mh_session_present=1');
   expect(sharedSessionHint()).toBe(true);

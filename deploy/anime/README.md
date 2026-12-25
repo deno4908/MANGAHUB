@@ -4,6 +4,8 @@
 
 The current release is a UI preview. Anime titles, episode counts and posters are fictional interface samples. Video sources, actual watch history and episode notifications await the anime API. Preview bookmarks and follows are stored per account on the current device. Player preferences are stored on the current device.
 
+The frontends use the canonical `auth.mangahub.art` authentication service and its HttpOnly refresh cookie. Anime reads the shared, non-secret `mh_session_present` hint and asks that service to restore a valid session. It never reads or copies the refresh token in JavaScript. Run `sudo python3 deploy/anime/configure-shared-auth.py` on the VPS to add the exact anime origin to the canonical auth vhost's CORS, CSRF-origin mapping, preflight and OAuth callback maps. The script validates Nginx before reloading it. Existing frontend origins remain supported. A valid session is still checked against account restrictions and the website whitelist.
+
 ## Local development
 
 Run `npm install` and `npm run dev`. Open the printed development URL with `?site=anime` to select the anime interface. Production selects the interface by the exact hostname `anime.mangahub.art`. The normal authentication and site-access checks still apply.

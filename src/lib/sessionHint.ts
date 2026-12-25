@@ -1,7 +1,7 @@
 // This is only a hint to try the canonical auth host's HttpOnly cookie. It
 // contains no token and can never grant access without backend verification.
 const NAME = 'mh_session_present';
-const hosts = new Set(['mangahub.art', 'standby.mangahub.art']);
+const hosts = new Set(['mangahub.art', 'standby.mangahub.art', 'anime.mangahub.art']);
 
 function sharedDomain() {
   return typeof window !== 'undefined' && window.location.protocol === 'https:' && hosts.has(window.location.hostname);
