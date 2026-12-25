@@ -22,6 +22,7 @@ export default function AnimeVideo({playback, poster, title, resume, save, next,
   const pendingResume=useRef(useAnimePreferences.getState().rememberPosition && !!resume && Number.isFinite(resume.seconds) && resume.seconds>0);
   const [resumeTime,setResumeTime]=useState<number|null>(null);
   const [levels,setLevels]=useState<{value:number;label:string}[]>([]);
+  const [nativeHls,setNativeHls]=useState(false);
   const [quality,setQuality]=useState(-1);
   const [busy,setBusy]=useState(true);
   const [error,setError]=useState('');
@@ -74,14 +75,14 @@ export default function AnimeVideo({playback, poster, title, resume, save, next,
     const video=videoRef.current;
     if(!video || playback.mode!=='hls')return;
     let disposed=false;
-    setBusy(true);setError('');setQuality(-1);setLevels([]);setPosition(0);setDuration(0);setActiveQuality('Tự động');savedAt.current=0;
+    setBusy(true);setError('');setQuality(-1);setLevels([]);setNativeHls(false);setPosition(0);setDuration(0);setActiveQuality('Tự động');savedAt.current=0;
     const config=useAnimePreferences.getState();
     video.playbackRate=Number(config.speed)||1;video.muted=config.defaultMuted;setMuted(video.muted);
     const start=async()=>{
       // Chromium can return "maybe" for native HLS while failing to play it.
       // Prefer MSE/hls.js there; Safari keeps its efficient native path.
       const safari=/AppleWebKit/.test(navigator.userAgent) && /Safari/.test(navigator.userAgent) && !/Chrome|Chromium|Edg|OPR|Android/.test(navigator.userAgent);
-      const native=()=>{video.src=playback.url;video.load();};
+      const native=()=>{setNativeHls(true);video.src=playback.url;video.load();};
       if(safari && video.canPlayType('application/vnd.apple.mpegurl')){native();return;}
       const {default:HlsClass}=await import('hls.js');
       if(disposed)return;
@@ -247,9 +248,11 @@ export default function AnimeVideo({playback, poster, title, resume, save, next,
     {menu && <div className="absolute right-3 bottom-14 z-10 w-60 max-h-[70%] overflow-y-auto scrollbar-hide rounded-xl border border-white/15 bg-zinc-950/95 p-3 shadow-xl backdrop-blur text-xs">
       <div className="mb-3 flex items-center justify-between font-semibold"><span className="flex items-center gap-2"><Settings2 className="h-4 w-4" />Cài đặt phát</span><button onClick={()=>setMenu(false)} aria-label="Đóng cài đặt video"><Check className="h-4 w-4" /></button></div>
       <p className="mb-3 text-[10px] text-zinc-400">Đang phát: {qualityLabel}</p>
-      <label className="mb-3 flex items-center justify-between gap-2">Chất lượng<select aria-label="Chất lượng video" value={quality} onChange={e=>{const value=Number(e.target.value);setQuality(value);if(hlsRef.current){hlsRef.current.autoLevelCapping=-1;hlsRef.current.nextLevel=value;}}} className="max-w-36 rounded bg-zinc-800 p-1.5"><option value={-1}>Tự động</option>{levels.map(l=><option key={l.value} value={l.value}>{l.label}</option>)}</select></label>
+      <label className="mb-3 flex items-center justify-between gap-2">Chất lượng<select aria-label="Chất lượng video" aria-describedby={levels.length<2?'anime-quality-note':undefined} disabled={levels.length<2} value={quality} onChange={e=>{const value=Number(e.target.value);const hls=hlsRef.current;if(!hls || (value!==-1 && !levels.some(level=>level.value===value)))return;setQuality(value);hls.autoLevelCapping=-1;hls.nextLevel=value;}} className="max-w-36 rounded bg-zinc-800 p-1.5 disabled:opacity-60"><option value={-1}>{nativeHls?'Trình duyệt':levels.length===1?levels[0].label:'Tự động'}</option>{levels.length>1 && levels.map(l=><option key={l.value} value={l.value}>{l.label}</option>)}</select></label>
+      {levels.length<2 && <p id="anime-quality-note" className="mb-3 text-[10px] leading-relaxed text-zinc-400">{nativeHls?'Trình duyệt đang tự quản lý chất lượng video.':levels.length===1?`Server chỉ cung cấp ${levels[0].label}; không có mức thấp hơn để chọn.`:'Đang đọc các mức chất lượng từ server.'}</p>}
       <label className="mb-3 flex items-center justify-between gap-2"><span className="flex items-center gap-1"><Gauge className="h-3 w-3" />Tốc độ</span><select aria-label="Tốc độ phát" value={prefs.speed} onChange={e=>{prefs.configure({speed:e.target.value});if(videoRef.current)videoRef.current.playbackRate=Number(e.target.value);}} className="rounded bg-zinc-800 p-1.5">{['0.75','1','1.25','1.5','2'].map(v=><option key={v} value={v}>{v}×</option>)}</select></label>
       <label className="mb-3 flex items-center justify-between gap-2">Dữ liệu<select aria-label="Chế độ dữ liệu" value={prefs.dataMode} onChange={e=>prefs.configure({dataMode:e.target.value as typeof prefs.dataMode})} className="rounded bg-zinc-800 p-1.5"><option value="balanced">Cân bằng</option><option value="quality">Ưu tiên đẹp</option><option value="saver">Tiết kiệm</option></select></label>
+      {levels.length===1 && prefs.dataMode==='saver' && <p className="mb-3 text-[10px] leading-relaxed text-zinc-400">Tiết kiệm giảm tải trước; không thay đổi độ phân giải khi nguồn chỉ có một mức.</p>}
       {captions.length>0 && <label className="mb-3 flex items-center justify-between gap-2"><span className="flex items-center gap-1"><Captions className="h-3 w-3" />Phụ đề</span><select aria-label="Phụ đề" value={caption} onChange={e=>{const index=Number(e.target.value);setCaption(index);if(videoRef.current)Array.from(videoRef.current.textTracks).forEach((t,i)=>t.mode=i===index?'showing':'disabled');}} className="max-w-36 rounded bg-zinc-800 p-1.5"><option value={-1}>Tắt</option>{captions.map(t=><option key={t.index} value={t.index}>{t.label}</option>)}</select></label>}
       <p className="hidden sm:block text-[10px] leading-relaxed text-zinc-400">Chế độ cân bằng tự chọn chất lượng theo màn hình và mạng, tải trước có giới hạn.</p>
     </div>}

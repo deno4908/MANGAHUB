@@ -3,7 +3,7 @@ import { beforeEach, afterEach, it, expect, vi } from 'vitest';
 import AnimeVideo from './AnimeVideo';
 import { useAnimePreferences, type AnimeProgress } from '@/lib/anime';
 
-const mock=vi.hoisted(()=>({supported:false,instances:[] as {config:Record<string,unknown>;handlers:Record<string,(event?:string,data?:{level:number})=>void>;loadSource:ReturnType<typeof vi.fn>;destroy:ReturnType<typeof vi.fn>;levels:{height:number;bitrate:number}[]}[]}));
+const mock=vi.hoisted(()=>({supported:false,instances:[] as {config:Record<string,unknown>;handlers:Record<string,(event?:string,data?:{level:number})=>void>;loadSource:ReturnType<typeof vi.fn>;destroy:ReturnType<typeof vi.fn>;levels:{height:number;bitrate:number}[];nextLevel?:number}[]}));
 vi.mock('hls.js',()=>({default:class FakeHls {
   static Events={MANIFEST_PARSED:'manifest',ERROR:'error',LEVEL_SWITCHED:'level'};
   static ErrorTypes={MEDIA_ERROR:'media',NETWORK_ERROR:'network'};
@@ -223,6 +223,31 @@ it('shows decoded quality and changes it when the active HLS level changes',asyn
   const video=view.container.querySelector('video')!;
   Object.defineProperty(video,'videoHeight',{value:1080,configurable:true});fireEvent(video,new Event('resize'));
   expect(screen.getByLabelText('Chất lượng đang phát')).toHaveTextContent('1080p');
+});
+it('explains a single source rendition instead of offering unavailable lower qualities',async()=>{
+  mock.supported=true;
+  render(<AnimeVideo {...props()} />);
+  await waitFor(()=>expect(mock.instances).toHaveLength(1));
+  mock.instances[0].levels=[{height:1080,bitrate:3500000}];
+  act(()=>mock.instances[0].handlers.manifest());
+  fireEvent.click(screen.getByRole('button',{name:'Cài đặt video'}));
+  expect(screen.getByLabelText('Chất lượng video')).toBeDisabled();
+  expect(screen.getByText('Server chỉ cung cấp 1080p; không có mức thấp hơn để chọn.')).toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText('Chế độ dữ liệu'),{target:{value:'saver'}});
+  expect(screen.getByText(/Tiết kiệm giảm tải trước/)).toBeInTheDocument();
+});
+it('applies a lower rendition when the source actually provides multiple levels',async()=>{
+  mock.supported=true;
+  render(<AnimeVideo {...props()} />);
+  await waitFor(()=>expect(mock.instances).toHaveLength(1));
+  act(()=>mock.instances[0].handlers.manifest());
+  fireEvent.click(screen.getByRole('button',{name:'Cài đặt video'}));
+  const quality=screen.getByLabelText('Chất lượng video');
+  expect(quality).not.toBeDisabled();
+  fireEvent.change(quality,{target:{value:'0'}});
+  expect(mock.instances[0].nextLevel).toBe(0);
+  fireEvent.change(quality,{target:{value:'-1'}});
+  expect(mock.instances[0].nextLevel).toBe(-1);
 });
 it('falls back to native iOS fullscreen when element fullscreen is unavailable',async()=>{
   const {view,video}=await readyPlayer();const native=vi.fn();

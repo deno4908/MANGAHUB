@@ -69,6 +69,9 @@ Balanced mode adjusts to network bandwidth and display size with a 20-second
 target buffer and 24 MiB buffer cap. Saver mode targets 10 seconds and caps at
 480p when variants exist. Quality mode removes display-based capping. A source
 with only one encoded quality cannot be made smaller without transcoding it.
+The quality selector is disabled for a single-rendition source with an explicit
+explanation. Multi-rendition HLS still allows manual selection and switching back
+to Auto. Native HLS is labeled as browser-managed rather than offering fake levels.
 
 Some source episodes provide only an embedded player. Such players manage their
 own quality/subtitles; their viewing position cannot be read cross-origin.
