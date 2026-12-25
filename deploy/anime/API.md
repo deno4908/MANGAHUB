@@ -54,6 +54,16 @@ automatic next episode are supported. HLS buffers are bounded and destroyed
 on leaving the page. On reopening a saved episode, playback pauses for a
 Continue/Start-over choice; opening and closing this prompt does not erase the
 saved timestamp. Ten-second back/forward buttons work on desktop and mobile.
+On touch screens, a single tap shows/hides controls; a double tap on the left or
+right skips ten seconds and a double tap in the center toggles fullscreen.
+Scrolling/cancelled touches do not trigger these actions. Safari video fullscreen
+is used when element fullscreen is unavailable. Desktop double-click also toggles
+fullscreen without first pausing the film.
+The timeline shows the hovered/dragged time and commits a drag only on release,
+avoiding repeated media seeks while the thumb is moving. The quality indicator
+tracks decoded video resolution / active HLS level, separately from the quality
+selection. This source's tested HLS manifest does not supply storyboard/image
+tracks, so the tooltip displays time without fabricated preview images.
 Retries are bounded and an explicit retry is available.
 Balanced mode adjusts to network bandwidth and display size with a 20-second
 target buffer and 24 MiB buffer cap. Saver mode targets 10 seconds and caps at

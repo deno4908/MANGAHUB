@@ -3,15 +3,15 @@ import { beforeEach, afterEach, it, expect, vi } from 'vitest';
 import AnimeVideo from './AnimeVideo';
 import { useAnimePreferences, type AnimeProgress } from '@/lib/anime';
 
-const mock=vi.hoisted(()=>({supported:false,instances:[] as {config:Record<string,unknown>;handlers:Record<string,()=>void>;loadSource:ReturnType<typeof vi.fn>;destroy:ReturnType<typeof vi.fn>;levels:{height:number;bitrate:number}[]}[]}));
+const mock=vi.hoisted(()=>({supported:false,instances:[] as {config:Record<string,unknown>;handlers:Record<string,(event?:string,data?:{level:number})=>void>;loadSource:ReturnType<typeof vi.fn>;destroy:ReturnType<typeof vi.fn>;levels:{height:number;bitrate:number}[]}[]}));
 vi.mock('hls.js',()=>({default:class FakeHls {
-  static Events={MANIFEST_PARSED:'manifest',ERROR:'error'};
+  static Events={MANIFEST_PARSED:'manifest',ERROR:'error',LEVEL_SWITCHED:'level'};
   static ErrorTypes={MEDIA_ERROR:'media',NETWORK_ERROR:'network'};
   static isSupported(){return mock.supported;}
-  config;handlers:Record<string,()=>void>={};levels=[{height:360,bitrate:500000},{height:720,bitrate:1500000}];
+  config;handlers:Record<string,(event?:string,data?:{level:number})=>void>={};levels=[{height:360,bitrate:500000},{height:720,bitrate:1500000}];
   loadSource=vi.fn();destroy=vi.fn();attachMedia=vi.fn();stopLoad=vi.fn();recoverMediaError=vi.fn();
   constructor(config:Record<string,unknown>){this.config=config;mock.instances.push(this);}
-  on(event:string,fn:()=>void){this.handlers[event]=fn;}
+  on(event:string,fn:(event?:string,data?:{level:number})=>void){this.handlers[event]=fn;}
 }}));
 
 const props = () => ({playback:{mode:'hls' as const,url:'https://media.example.test/a.m3u8',episode:'tap-1',server:0,externalOnly:false},poster:'',title:'Anime',save:vi.fn(),next:vi.fn(),retry:vi.fn()});
@@ -23,7 +23,21 @@ beforeEach(()=>{
   vi.spyOn(HTMLMediaElement.prototype,'play').mockResolvedValue();
   useAnimePreferences.setState({rememberPosition:true,autoNext:true,speed:'1',defaultMuted:false,dataMode:'balanced'});
 });
-afterEach(()=>{cleanup();vi.restoreAllMocks();});
+afterEach(()=>{cleanup();vi.restoreAllMocks();vi.useRealTimers();});
+const rect={left:0,top:0,width:300,height:169,right:300,bottom:169,x:0,y:0,toJSON:()=>({})} as DOMRect;
+function pointer(target:Element,type:string,x:number,y=30){
+  const event=new Event(type,{bubbles:true,cancelable:true});
+  Object.defineProperties(event,{pointerType:{value:'touch'},pointerId:{value:1},isPrimary:{value:true},clientX:{value:x},clientY:{value:y}});
+  fireEvent(target,event);
+}
+async function readyPlayer(){
+  const p=props();const view=render(<AnimeVideo {...p} />);const video=view.container.querySelector('video')!;
+  await waitFor(()=>expect(video.src).toBe(p.playback.url));
+  Object.defineProperty(video,'duration',{value:1200,configurable:true});
+  vi.spyOn(video,'getBoundingClientRect').mockReturnValue(rect);
+  fireEvent.loadedMetadata(video);
+  return {p,view,video};
+}
 it('falls back to native HLS when MSE is unavailable and flushes position before leaving',async()=>{
   const p=props();
   const view=render(<AnimeVideo {...p} />);
@@ -135,4 +149,85 @@ it('does not invent progress for external embeds or try to reimplement their rea
   expect(view.container.querySelector('video,iframe')).toBeNull();
   expect(screen.getByRole('link',{name:'Mở trình phát'})).toHaveAttribute('rel','noopener noreferrer');
   expect(p.save).not.toHaveBeenCalled();
+});
+it('double taps seek on either side without pausing from the compatibility click',async()=>{
+  const {video}=await readyPlayer();video.currentTime=100;
+  pointer(video,'pointerdown',40);pointer(video,'pointerup',40);
+  pointer(video,'pointerdown',40);pointer(video,'pointerup',40);
+  expect(video.currentTime).toBe(90);
+  fireEvent.click(video);
+  expect(HTMLMediaElement.prototype.pause).not.toHaveBeenCalled();
+  pointer(video,'pointerdown',260);pointer(video,'pointerup',260);
+  pointer(video,'pointerdown',260);pointer(video,'pointerup',260);
+  expect(video.currentTime).toBe(100);
+});
+it('double tapping the center requests fullscreen once without toggling playback',async()=>{
+  const {view,video}=await readyPlayer();const enter=vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(view.container.firstElementChild!,'requestFullscreen',{value:enter,configurable:true});
+  pointer(video,'pointerdown',150);pointer(video,'pointerup',150);
+  pointer(video,'pointerdown',150);pointer(video,'pointerup',150);
+  fireEvent.click(video);fireEvent.doubleClick(video);
+  expect(enter).toHaveBeenCalledTimes(1);
+  expect(HTMLMediaElement.prototype.pause).not.toHaveBeenCalled();
+});
+it('double tapping the central play button also opens fullscreen without two play/pause changes',async()=>{
+  const {view}=await readyPlayer();const enter=vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(view.container.firstElementChild!,'requestFullscreen',{value:enter,configurable:true});
+  const center=screen.getByRole('button',{name:'Phát video'});
+  pointer(center,'pointerdown',150);pointer(center,'pointerup',150);fireEvent.click(center);
+  pointer(center,'pointerdown',150);pointer(center,'pointerup',150);fireEvent.click(center);
+  expect(enter).toHaveBeenCalledTimes(1);
+  expect(HTMLMediaElement.prototype.play).not.toHaveBeenCalled();
+});
+it('ignores scrolling gestures and cancelled touches',async()=>{
+  const {video}=await readyPlayer();video.currentTime=100;
+  pointer(video,'pointerdown',40);pointer(video,'pointermove',40,100);pointer(video,'pointerup',40,100);
+  pointer(video,'pointerdown',40);pointer(video,'pointercancel',40);pointer(video,'pointerup',40);
+  expect(video.currentTime).toBe(100);
+  expect(HTMLMediaElement.prototype.pause).not.toHaveBeenCalled();
+});
+it('single taps toggle controls while playing instead of pausing the film',async()=>{
+  const {view,video}=await readyPlayer();
+  vi.useFakeTimers();fireEvent.playing(video);
+  pointer(video,'pointerdown',150);pointer(video,'pointerup',150);
+  act(()=>vi.advanceTimersByTime(321));
+  expect(view.container.querySelector('[data-player-controls]')).toHaveClass('opacity-0');
+  expect(HTMLMediaElement.prototype.pause).not.toHaveBeenCalled();
+  pointer(video,'pointerdown',150);pointer(video,'pointerup',150);
+  act(()=>vi.advanceTimersByTime(321));
+  expect(view.container.querySelector('[data-player-controls]')).toHaveClass('opacity-100');
+});
+it('shows the hover timestamp without seeking, then commits only when dragging ends',async()=>{
+  const {video}=await readyPlayer();video.currentTime=50;
+  const slider=screen.getByRole('slider',{name:'Vị trí phát'});
+  vi.spyOn(slider.parentElement!,'getBoundingClientRect').mockReturnValue(rect);
+  pointer(slider,'pointermove',150);
+  expect(screen.getByRole('tooltip')).toHaveTextContent('10:00');
+  expect(video.currentTime).toBe(50);
+  pointer(slider,'pointerdown',150);
+  fireEvent.change(slider,{target:{value:'600'}});
+  expect(video.currentTime).toBe(50);
+  expect(slider).toHaveAttribute('aria-valuetext','10:00 / 20:00');
+  pointer(slider,'pointerup',150);
+  expect(video.currentTime).toBe(600);
+  expect(screen.queryByRole('tooltip')).toBeNull();
+});
+it('shows decoded quality and changes it when the active HLS level changes',async()=>{
+  mock.supported=true;
+  const view=render(<AnimeVideo {...props()} />);
+  await waitFor(()=>expect(mock.instances).toHaveLength(1));
+  act(()=>mock.instances[0].handlers.level('level',{level:1}));
+  expect(screen.getByLabelText('Chất lượng đang phát')).toHaveTextContent('720p');
+  fireEvent.click(screen.getByRole('button',{name:'Cài đặt video'}));
+  expect(screen.getByText('Đang phát: Tự động · 720p')).toBeInTheDocument();
+  const video=view.container.querySelector('video')!;
+  Object.defineProperty(video,'videoHeight',{value:1080,configurable:true});fireEvent(video,new Event('resize'));
+  expect(screen.getByLabelText('Chất lượng đang phát')).toHaveTextContent('1080p');
+});
+it('falls back to native iOS fullscreen when element fullscreen is unavailable',async()=>{
+  const {view,video}=await readyPlayer();const native=vi.fn();
+  Object.defineProperty(view.container.firstElementChild!,'requestFullscreen',{value:vi.fn().mockRejectedValue(new Error('unsupported')),configurable:true});
+  Object.defineProperty(video,'webkitEnterFullscreen',{value:native,configurable:true});
+  fireEvent.click(screen.getByRole('button',{name:'Toàn màn hình'}));
+  await waitFor(()=>expect(native).toHaveBeenCalledTimes(1));
 });
