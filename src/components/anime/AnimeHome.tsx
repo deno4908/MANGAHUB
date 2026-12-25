@@ -7,7 +7,7 @@ import { useAnimeHome, useAnimeGenres, useAnimeStats, withAnimeStats, animeStars
 import AnimeLoadState from './AnimeLoadState';
 import { animePresentation, animeCover } from '@/lib/animePresentation';
 import { AnimeGrid } from './AnimeGrid';
-import { uniqueAnime, animeHomeSectionLimit } from '@/lib/animeSort';
+import { uniqueAnime, ANIME_HOME_SECTION_LIMIT } from '@/lib/animeSort';
 
 export default function AnimeHome() {
   const query = useAnimeHome();
@@ -17,7 +17,7 @@ export default function AnimeHome() {
   const adultSections = adultEnabled ? (adultHome.data?.sections || []) : [];
   const adultSectionItems = adultEnabled ? uniqueAnime(adultSections.find(s => s.items.length)?.items || adultHome.data?.hero || [], 12) : [];
   const adultHeroItems = adultEnabled ? (adultHome.data?.hero?.length ? adultHome.data.hero : adultSectionItems) : [];
-  const sections = (query.data?.sections || []).slice(1).map(section => ({...section, items: uniqueAnime(section.items, animeHomeSectionLimit(section.title))}));
+  const sections = (query.data?.sections || []).slice(1).map(section => ({...section, items: uniqueAnime(section.items, ANIME_HOME_SECTION_LIMIT)}));
   const recent = uniqueAnime(query.data?.sections[0]?.items || query.data?.hero || [], 12);
   const heroBase = uniqueAnime(query.data?.hero.length ? query.data.hero : recent, 10);
   const stats = useAnimeStats(uniqueAnime([...heroBase, ...recent, ...sections.flatMap(s => s.items), ...adultSectionItems, ...adultHeroItems.slice(0, 5)]));

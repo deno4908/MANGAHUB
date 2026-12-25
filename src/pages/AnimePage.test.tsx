@@ -193,7 +193,7 @@ it('renders a catalog retry action after a source failure', async () => {
   expect(await screen.findByRole('button',{name:/Thử lại/},{timeout:4000})).toBeInTheDocument();
 });
 
-it('limits the new movie section to ten distinct cards and only requests stats for displayed films', async () => {
+it('limits the new movie section to twelve distinct cards and only requests stats for displayed films', async () => {
   const request = vi.mocked(animeRequest).getMockImplementation()!;
   const cards = Array.from({length: 24}, (_, i) => ({...film, slug:'movie-'+i, title:'Movie '+i}));
   vi.mocked(animeRequest).mockImplementation((path, options) => path === '/home'
@@ -201,9 +201,9 @@ it('limits the new movie section to ten distinct cards and only requests stats f
     : request(path, options));
   page('/');
   const section = (await screen.findByRole('heading', {name:'Phim Lẻ Mới'})).closest('section')!;
-  expect(section.querySelectorAll('a[href^="/anime/movie-"]')).toHaveLength(10);
+  expect(section.querySelectorAll('a[href^="/anime/movie-"]')).toHaveLength(12);
   await waitFor(() => expect(ratingApi.getBatchRatings).toHaveBeenCalled());
-  expect(vi.mocked(ratingApi.getBatchRatings).mock.calls.every(([ids]) => ids.length <= 11)).toBe(true);
+  expect(vi.mocked(ratingApi.getBatchRatings).mock.calls.every(([ids]) => ids.length <= 13)).toBe(true);
 });
 
 it('uses a single globally paginated catalog request rather than merging source pages', async () => {

@@ -30,10 +30,7 @@ export function uniqueAnime(items: Anime[], limit = Infinity): Anime[] {
   return result;
 }
 
-export function animeHomeSectionLimit(title: string): number {
-  const label = title.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
-  return /phim\s+le/.test(label) ? 10 : 12;
-}
+export const ANIME_HOME_SECTION_LIMIT = 12;
 
 // Standard browse order: incoming order is the latest/relevance baseline used for ties.
 export function sortAnimeItems(items: Anime[], sort: string): Anime[] {

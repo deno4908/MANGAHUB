@@ -82,7 +82,7 @@ def test_home_payload_is_limited_before_enrichment_without_mutating_source():
     original = deepcopy(source)
     result = catalog.bounded_home(source)
     assert len(result['hero']) == 10
-    assert [len(section['cards']) for section in result['sections']] == [10, 12]
+    assert [len(section['cards']) for section in result['sections']] == [12, 12]
     assert source == original
 
 

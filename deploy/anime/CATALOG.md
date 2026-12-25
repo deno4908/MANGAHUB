@@ -57,7 +57,7 @@ are cached for one minute. These requests do not add a Cloudflare Worker route.
 ## UI checks
 
 Home sections deduplicate film IDs before applying limits. `Phim Lẻ Mới`
-contains at most 10 cards; other standard grid sections contain at most 12.
+contains at most 12 cards, matching the other standard grid sections.
 Only displayed cards participate in the Home statistics batch. Browse uses
 the shared manga grid skeleton, pagination, sidebar and filter UI. A missing
 film differs from a temporary provider outage and has no misleading retry

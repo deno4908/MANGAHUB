@@ -265,8 +265,7 @@ def bounded_home(data):
     result = {**data, 'hero': take(data.get('hero') or [], 10)}
     result['sections'] = []
     for section in data.get('sections') or []:
-        maximum = 10 if 'phim le' in normalise(section.get('title')) else 12
-        cards = take(section.get('cards') or [], maximum)
+        cards = take(section.get('cards') or [], 12)
         result['sections'].append({**section, 'cards': cards, 'count': len(cards)})
     return result
 
