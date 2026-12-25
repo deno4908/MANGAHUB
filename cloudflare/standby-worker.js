@@ -2,6 +2,7 @@ import { denyOutsideVietnam } from './standby-country.js';
 
 const FRONT = 'mangahub.art', API = 'api.mangahub.art', AUTH = 'auth.mangahub.art';
 const STANDBY = 'standby.mangahub.art';
+const additionalFrontend = origin => ['https://' + STANDBY, 'https://anime.mangahub.art'].includes(origin);
 const HOSTS = [FRONT, API, AUTH, STANDBY];
 const SAFE = method => ['GET', 'HEAD'].includes(method);
 // A CORS preflight checks permission only; retrying it never submits the
@@ -199,7 +200,7 @@ export function createStandbyWorker(send = fetch, now = Date.now, countryGate = 
     // Both frontends are owned by this application. The backend retains its
     // canonical callback and strict CSRF policy; translate only this exact
     // additional frontend origin, then translate its CORS response below.
-    if ([API, AUTH].includes(source.hostname) && headers.get('Origin') === 'https://' + STANDBY) {
+    if ([API, AUTH].includes(source.hostname) && additionalFrontend(headers.get('Origin'))) {
       headers.set('Origin','https://' + FRONT);
       headers.set('Referer','https://' + FRONT + '/');
     }
@@ -234,7 +235,7 @@ export function createStandbyWorker(send = fetch, now = Date.now, countryGate = 
       // Change only that fixed callback for a login begun on our standby UI;
       // PKCE, provider URL, protected verifier cookie and errors stay intact.
       if (source.hostname===AUTH && request.method==='POST' && ['/auth/google','/auth/discord'].includes(source.pathname) &&
-          request.headers.get('Origin')==='https://'+STANDBY && response.ok &&
+          additionalFrontend(request.headers.get('Origin')) && response.ok &&
           response.headers.get('Content-Type')?.includes('application/json')) {
         const value=await response.clone().json().catch(()=>null);
         if (typeof value?.url==='string') {
@@ -242,7 +243,7 @@ export function createStandbyWorker(send = fetch, now = Date.now, countryGate = 
           try { authorize=new URL(value.url); } catch { /* Preserve invalid provider responses. */ }
           if (authorize?.protocol==='https:' && authorize.pathname==='/auth/v1/authorize' &&
               authorize.searchParams.get('redirect_to')==='https://'+FRONT+'/auth/callback') {
-            authorize.searchParams.set('redirect_to','https://'+STANDBY+'/auth/callback');
+            authorize.searchParams.set('redirect_to',request.headers.get('Origin')+'/auth/callback');
             const resultHeaders=new Headers(response.headers);
             for (const h of ['Content-Length','Content-Encoding','ETag']) resultHeaders.delete(h);
             resultHeaders.set('Cache-Control','private, no-store');
@@ -257,8 +258,8 @@ export function createStandbyWorker(send = fetch, now = Date.now, countryGate = 
   function publicResponse(response, request, b) {
     const result = new Response(response.body, response);
     for (const header of ['X-MangaHub-Origin', 'X-MangaHub-Origin-Secret', 'X-MangaHub-Public-Host', 'X-MangaHub-Client-IP']) result.headers.delete(header);
-    if (request.headers.get('Origin') === 'https://' + STANDBY && result.headers.get('Access-Control-Allow-Origin') === 'https://' + FRONT) {
-      result.headers.set('Access-Control-Allow-Origin','https://' + STANDBY);
+    if (additionalFrontend(request.headers.get('Origin')) && result.headers.get('Access-Control-Allow-Origin') === 'https://' + FRONT) {
+      result.headers.set('Access-Control-Allow-Origin',request.headers.get('Origin'));
       result.headers.append('Vary','Origin');
     }
     const path = new URL(request.url).pathname;
@@ -269,7 +270,7 @@ export function createStandbyWorker(send = fetch, now = Date.now, countryGate = 
   }
   function unavailable(request) {
     const headers = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'Retry-After': '5' };
-    if (['https://' + FRONT,'https://' + STANDBY].includes(request.headers.get('Origin'))) {
+    if (request.headers.get('Origin') === 'https://' + FRONT || additionalFrontend(request.headers.get('Origin'))) {
       headers['Access-Control-Allow-Origin'] = request.headers.get('Origin');
       headers['Access-Control-Allow-Credentials'] = 'true';
     }
@@ -354,7 +355,7 @@ export function createStandbyWorker(send = fetch, now = Date.now, countryGate = 
       if (env.FAILOVER_ENABLED !== 'true') return publicResponse(await send(request), request);
       if (!env.STANDBY_ORIGIN_SECRET || !env.BACKUP_ORIGIN) return publicResponse(await send(request), request);
       const s = state(request), b = bucket(request);
-      const standbyReader = [API, AUTH].includes(host) && request.headers.get('Origin') === 'https://' + STANDBY;
+      const standbyReader = [API, AUTH].includes(host) && additionalFrontend(request.headers.get('Origin'));
       const until = Number(env.STANDBY_TEST_UNTIL);
       b.test = !!env.STANDBY_TEST_IP && request.headers.get('CF-Connecting-IP') === env.STANDBY_TEST_IP &&
         until > now() && until <= now() + 15 * 60_000;

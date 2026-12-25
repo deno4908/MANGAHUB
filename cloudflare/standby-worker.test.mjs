@@ -4,6 +4,32 @@ import {webcrypto} from 'node:crypto';
 import {createStandbyWorker} from './standby-worker.js';
 if (!globalThis.crypto) globalThis.crypto = webcrypto;
 const env={FAILOVER_ENABLED:'true',BALANCE_ENABLED:'true',BACKUP_ORIGIN:'https://standby.example',STANDBY_ORIGIN_SECRET:'fixture-origin-secret',HEALTH_PROBE_MODE:'operator'};
+
+for (const method of ['OPTIONS', 'POST']) test('anime '+method+' restores the shared auth session with credentialed CORS', async () => {
+  const f=setup({handle:r=>{
+    assert.equal(r.headers.get('Origin'),'https://mangahub.art');
+    assert.equal(r.headers.get('X-MangaHub-CSRF'),'1');
+    assert.equal(r.headers.get('Cookie'),'mh_refresh_token=fixture');
+    return new Response(null,{headers:{'Access-Control-Allow-Origin':'https://mangahub.art','Access-Control-Allow-Credentials':'true'}});
+  }});
+  const options={method,headers:{Origin:'https://anime.mangahub.art','X-MangaHub-CSRF':'1',cookie:'mh_refresh_token=fixture'}};
+  if (method==='POST') options.body='{}';
+  const r=await f.worker.fetch(request('auth.mangahub.art','/auth/refresh',options),env,f.ctx);
+  assert.equal(r.status,200);
+  assert.equal(r.headers.get('Access-Control-Allow-Origin'),'https://anime.mangahub.art');
+  assert.equal(r.headers.get('Access-Control-Allow-Credentials'),'true');
+  assert.equal(f.calls.length,1);
+});
+
+for (const provider of ['google','discord']) test('anime '+provider+' uses the anime callback while preserving PKCE', async () => {
+  const f=setup({handle:()=>Response.json({url:'https://project.supabase.co/auth/v1/authorize?provider='+provider+'&redirect_to=https%3A%2F%2Fmangahub.art%2Fauth%2Fcallback&code_challenge=fixture&code_challenge_method=s256'}, {headers:{'Set-Cookie':'mh_oauth_code_verifier=fixture; Secure; HttpOnly; Path=/auth'}})});
+  const r=await f.worker.fetch(request('auth.mangahub.art','/auth/'+provider,{method:'POST',body:'{}',headers:{Origin:'https://anime.mangahub.art','X-MangaHub-CSRF':'1'}}),env,f.ctx);
+  const link=new URL((await r.json()).url);
+  assert.equal(link.searchParams.get('redirect_to'),'https://anime.mangahub.art/auth/callback');
+  assert.equal(link.searchParams.get('code_challenge'),'fixture');
+  assert.match(r.headers.get('Set-Cookie'),/HttpOnly/);
+  assert.equal(f.calls.length,1);
+});
 function request(host='api.mangahub.art',path='/api/manga/homepage',options={}) {
   const r=new Request('https://'+host+path,{...options,headers:{cookie:'mh_route=00000063',...options.headers}});
   Object.defineProperty(r,'cf',{value:{country:'VN',colo:'SIN'}});
