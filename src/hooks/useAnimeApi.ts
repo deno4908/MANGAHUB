@@ -209,7 +209,9 @@ export function useAnimeDetail(slug: string) {
   const owner = useUserStore(s => s.user?.id || '');
   const adult = isAdultAnimeId(slug);
   const allowed = useAdultEnabled();
-  return useQuery<AnimeDetailData>({queryKey: ['anime', owner, adult ? 'adult-detail' : 'detail', slug], enabled: !!owner && !!slug && (!adult || allowed), staleTime: 120_000, retry: 1,
+  return useQuery<AnimeDetailData>({queryKey: ['anime', owner, adult ? 'adult-detail' : 'detail', slug], enabled: !!owner && !!slug && (!adult || allowed), staleTime: 120_000,
+    retry: (count, error) => (error as {status?: number})?.status !== 404 && count < 2,
+    retryDelay: count => Math.min(600 * 2 ** count, 3000),
     queryFn: async ({signal}) => {
       if (adult) {
         const data = await animeRequest<AdultDetail>('/adult/detail/' + encodeURIComponent(adultSlugFromId(slug)), {signal});

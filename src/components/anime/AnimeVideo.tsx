@@ -114,18 +114,24 @@ export default function AnimeVideo({playback, poster, title, resume, save, next,
         setError('Trình duyệt chưa hỗ trợ định dạng của server này. Hãy chọn server khác.');setBusy(false);return;
       }
       const connection=(navigator as Navigator & {connection?:{downlink?:number;saveData?:boolean}}).connection;
-      const saver=config.dataMode==='saver' || config.dataMode!=='quality' && connection?.saveData;
-      const hls=new HlsClass({enableWorker:true,lowLatencyMode:false,capLevelToPlayerSize:config.dataMode!=='quality',
-        maxDevicePixelRatio:config.dataMode==='quality'?3:saver?1:2,
-        maxBufferLength:saver?10:20,maxMaxBufferLength:saver?18:35,backBufferLength:6,maxBufferSize:24*1024*1024,
-        abrEwmaDefaultEstimate:Math.min(5_000_000,Math.max(500_000,(connection?.downlink||2)*700_000)),
-        manifestLoadingTimeOut:12000,manifestLoadingMaxRetry:2,levelLoadingTimeOut:12000,levelLoadingMaxRetry:2,
-        fragLoadingTimeOut:18000,fragLoadingMaxRetry:2});
+      const quality=config.dataMode==='quality';
+      const saver=config.dataMode==='saver' || !quality && connection?.saveData;
+      // Keep a deeper buffer and a high starting bandwidth in quality mode so 1080p/high-frame-rate
+      // levels start immediately and stay smooth instead of downshifting on the first fragments.
+      const hls=new HlsClass({enableWorker:true,lowLatencyMode:false,startFragPrefetch:true,
+        capLevelToPlayerSize:config.dataMode!=='quality',
+        maxDevicePixelRatio:quality?3:saver?1:2,
+        maxBufferLength:saver?10:quality?30:20,maxMaxBufferLength:saver?18:quality?60:35,backBufferLength:6,
+        maxBufferSize:(quality?64:24)*1024*1024,maxBufferHole:0.3,maxFragLookUpTolerance:0.25,
+        abrEwmaDefaultEstimate:quality?8_000_000:Math.min(5_000_000,Math.max(500_000,(connection?.downlink||2)*700_000)),
+        manifestLoadingTimeOut:12000,manifestLoadingMaxRetry:3,levelLoadingTimeOut:12000,levelLoadingMaxRetry:3,
+        fragLoadingTimeOut:18000,fragLoadingMaxRetry:4});
       hlsRef.current=hls;
       hls.on(HlsClass.Events.MANIFEST_PARSED,()=>{
         if(disposed)return;
         setLevels(hls.levels.map((l,i)=>({value:i,label:l.height?l.height+'p':l.bitrate?Math.round(l.bitrate/1000)+' kbps':'Nguồn gốc'})));
         if(saver){const suitable=hls.levels.map((l,i)=>({height:l.height,index:i})).filter(l=>l.height<=480);if(suitable.length)hls.autoLevelCapping=suitable[suitable.length-1].index;}
+        if(quality && hls.levels.length > 1)hls.currentLevel=hls.levels.length-1;
         if(!pendingResume.current)void video.play().catch(()=>{if(!disposed){setBusy(false);setControls(true);}});
       });
       hls.on(HlsClass.Events.LEVEL_SWITCHED,(_,data)=>{
@@ -155,13 +161,18 @@ export default function AnimeVideo({playback, poster, title, resume, save, next,
   },[playback.url,playback.mode,playback.playlist,playback.host]);
   useEffect(()=>{
     const hls=hlsRef.current;if(!hls)return;
-    const saver=prefs.dataMode==='saver' || prefs.dataMode!=='quality' && (navigator as Navigator & {connection?:{saveData?:boolean}}).connection?.saveData;
-    hls.config.maxBufferLength=saver?10:20;
-    hls.config.maxMaxBufferLength=saver?18:35;
+    const quality=prefs.dataMode==='quality';
+    const saver=prefs.dataMode==='saver' || !quality && (navigator as Navigator & {connection?:{saveData?:boolean}}).connection?.saveData;
+    hls.config.maxBufferLength=saver?10:quality?30:20;
+    hls.config.maxMaxBufferLength=saver?18:quality?60:35;
+    hls.config.maxBufferSize=(quality?64:24)*1024*1024;
+    hls.config.abrEwmaDefaultEstimate=quality?8_000_000:2_000_000;
     hls.capLevelToPlayerSize=prefs.dataMode!=='quality';
     const available=hls.levels.map((l,index)=>({height:l.height,index})).filter(l=>l.height<=480);
     hls.autoLevelCapping=saver && available.length ? available[available.length-1].index : -1;
-    hls.nextLevel=-1;setQuality(-1);
+    if(quality && hls.levels.length)hls.currentLevel=hls.levels.length-1;
+    else{hls.currentLevel=-1;hls.nextLevel=-1;}
+    setQuality(-1);
   },[prefs.dataMode]);
 
   const fullscreen=()=>{

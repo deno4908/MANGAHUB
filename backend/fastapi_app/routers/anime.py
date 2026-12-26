@@ -55,10 +55,21 @@ def private(data):
 
 @coalesce_reads
 async def read(path: str, query: str = ''):
+    response = None
+    for attempt in range(2):
+        try:
+            response = await client.get(SOURCE + path, params=query)
+            if response.status_code == 404:
+                raise HTTPException(404, 'Không tìm thấy anime hoặc tập phim.')
+            if response.status_code < 500:
+                break
+        except httpx.HTTPError:
+            response = None
+        if attempt == 0:
+            await asyncio.sleep(0.25)
     try:
-        response = await client.get(SOURCE + path, params=query)
-        if response.status_code == 404:
-            raise HTTPException(404, 'Không tìm thấy anime hoặc tập phim.')
+        if response is None:
+            raise httpx.HTTPError('anime source unavailable')
         if response.status_code >= 400:
             raise HTTPException(503, 'Nguồn anime tạm thời không khả dụng. Vui lòng thử lại.')
         if len(response.content) > 4 * 1024 * 1024:

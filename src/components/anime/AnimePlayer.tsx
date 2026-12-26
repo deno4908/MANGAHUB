@@ -4,7 +4,7 @@ import { useState, useRef, useEffect, useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import ChapterList from '@/components/manga/ChapterList';
 import { type AnimeDetailData, type AnimeServer, type AnimeEpisode, useAnimePreferences } from '@/lib/anime';
-import { resolveAnimePlayback } from '@/hooks/useAnimeApi';
+import { isAdultAnimeId, resolveAnimePlayback } from '@/hooks/useAnimeApi';
 import { useUserStore } from '@/store/userStore';
 import AnimeVideo from './AnimeVideo';
 import AnimeLoadState from './AnimeLoadState';
@@ -14,6 +14,23 @@ import { mangaApi } from '@/lib/api';
 import AnimeWatchInfo from './AnimeWatchInfo';
 import { useSettingsStore } from '@/store/settingsStore';
 import { alternativeEpisode, inlineEpisode, matchingEpisode } from '@/lib/animePlayback';
+
+function adultServerForMode(servers: AnimeServer[], mode: string): AnimeServer | undefined {
+  if (!servers?.length) return undefined;
+  const parsed = servers.map(server => ({
+    server,
+    hevc: /^HEVC/i.test(server.name || ''),
+    resolution: Number((server.name || '').match(/(\d+)\s*p/i)?.[1]) || 0,
+  }));
+  const h264 = parsed.filter(entry => !entry.hevc);
+  const pool = h264.length ? h264 : parsed;
+  const connection = typeof navigator !== 'undefined' ? (navigator as Navigator & {connection?: {saveData?: boolean}}).connection : undefined;
+  const small = typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 720px)').matches;
+  let target = 720;
+  if (mode === 'quality') target = 1080;
+  else if (mode === 'saver' || connection?.saveData || (mode === 'balanced' && small)) target = 480;
+  return pool.slice().sort((a, b) => Math.abs(a.resolution - target) - Math.abs(b.resolution - target) || a.server.index - b.server.index)[0]?.server;
+}
 
 export default function AnimePlayer({ detail, episodeSlug }: {detail: AnimeDetailData; episodeSlug: string}) {
   const [open, setOpen] = useState(false);
@@ -57,6 +74,18 @@ export default function AnimePlayer({ detail, episodeSlug }: {detail: AnimeDetai
   const go = (entry: AnimeEpisode, target = server) => {
     if (target) {navigate('/watch/' + anime.id + '/' + encodeURIComponent(entry.slug) + '?server=' + target.index);setOpen(false);}
   };
+  const lastDataMode = useRef(prefs.dataMode);
+  useEffect(() => {
+    const changed = lastDataMode.current !== prefs.dataMode;
+    lastDataMode.current = prefs.dataMode;
+    if (!isAdultAnimeId(anime.id) || !episode || !server) return;
+    const preferred = adultServerForMode(detail.servers, prefs.dataMode);
+    if (!preferred || preferred.index === server.index) return;
+    // Data mode controls automatic quality; an explicit manual server choice is only replaced when data mode changes.
+    if (!changed && server.index !== detail.defaultServer) return;
+    const entry = matchingEpisode(preferred, episode);
+    if (entry) navigate('/watch/' + anime.id + '/' + encodeURIComponent(entry.slug) + '?server=' + preferred.index, {replace: true});
+  }, [prefs.dataMode, anime.id, detail.defaultServer, detail.servers, episode?.slug, episode?.name, server?.index, navigate]);
   const next = () => {if (server?.episodes[index + 1]) go(server.episodes[index + 1]);};
   const playback = useQuery({queryKey: ['anime', owner, 'play', anime.id, server?.index, episode?.slug, episode?.variant],
     enabled: !!owner && !!server && !!episode && inlineEpisode(episode), staleTime: 0, gcTime: 0, retry: false, refetchOnWindowFocus: false,
