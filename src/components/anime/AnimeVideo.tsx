@@ -81,10 +81,19 @@ export default function AnimeVideo({playback, poster, title, resume, save, next,
     const video=videoRef.current;
     if(!video || playback.mode!=='hls')return;
     let disposed=false;
-    // Authenticated HLS playlists are delivered as text; play from a temporary blob URL so segments still load directly from the CDN.
-    const playlistUrl=playback.playlist && typeof URL!=='undefined' && typeof URL.createObjectURL==='function' && typeof Blob!=='undefined'
-      ? URL.createObjectURL(new Blob([playback.playlist],{type:'application/vnd.apple.mpegurl'})) : '';
-    const sourceUrl=playlistUrl || playback.url;
+    // Authenticated playlists are text: use temporary blob URLs (video + optional shared audio) so segments still load directly from the CDN.
+    const blobs:string[]=[];
+    const blobUrl=(text:string)=>{
+      if(!text || typeof URL==='undefined' || typeof URL.createObjectURL!=='function' || typeof Blob==='undefined')return '';
+      const url=URL.createObjectURL(new Blob([text],{type:'application/vnd.apple.mpegurl'}));blobs.push(url);return url;
+    };
+    const videoBlob=blobUrl(playback.playlist || '');
+    const audioBlob=blobUrl(playback.audioPlaylist || '');
+    let sourceUrl=videoBlob || playback.url;
+    if(videoBlob && audioBlob){
+      const master='#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="Audio",DEFAULT=YES,AUTOSELECT=YES,URI="'+audioBlob+'"\n#EXT-X-STREAM-INF:BANDWIDTH=5000000,CODECS="avc1.640020,mp4a.40.2",AUDIO="audio"\n'+videoBlob+'\n';
+      sourceUrl=blobUrl(master) || sourceUrl;
+    }
     const preconnectHost=playback.host && /^[a-z0-9.-]+$/i.test(playback.host) ? playback.host : '';
     if(preconnectHost && !document.querySelector(`link[data-anime-preconnect="${preconnectHost}"]`)){
       const link=document.createElement('link');link.rel='preconnect';link.href='https://'+preconnectHost;link.crossOrigin='anonymous';link.dataset.animePreconnect=preconnectHost;document.head.appendChild(link);
@@ -97,7 +106,7 @@ export default function AnimeVideo({playback, poster, title, resume, save, next,
       // Prefer MSE/hls.js there; Safari keeps its efficient native path.
       const safari=/AppleWebKit/.test(navigator.userAgent) && /Safari/.test(navigator.userAgent) && !/Chrome|Chromium|Edg|OPR|Android/.test(navigator.userAgent);
       const native=()=>{setNativeHls(true);video.src=sourceUrl;video.load();};
-      if(safari && video.canPlayType('application/vnd.apple.mpegurl')){native();return;}
+      if(!videoBlob && safari && video.canPlayType('application/vnd.apple.mpegurl')){native();return;}
       const {default:HlsClass}=await import('hls.js');
       if(disposed)return;
       if(!HlsClass.isSupported()){
@@ -106,8 +115,7 @@ export default function AnimeVideo({playback, poster, title, resume, save, next,
       }
       const connection=(navigator as Navigator & {connection?:{downlink?:number;saveData?:boolean}}).connection;
       const saver=config.dataMode==='saver' || config.dataMode!=='quality' && connection?.saveData;
-      // A blob playlist is not visible to a worker, so keep that manifest load on the page thread.
-      const hls=new HlsClass({enableWorker:!playlistUrl,lowLatencyMode:false,capLevelToPlayerSize:config.dataMode!=='quality',
+      const hls=new HlsClass({enableWorker:true,lowLatencyMode:false,capLevelToPlayerSize:config.dataMode!=='quality',
         maxDevicePixelRatio:config.dataMode==='quality'?3:saver?1:2,
         maxBufferLength:saver?10:20,maxMaxBufferLength:saver?18:35,backBufferLength:6,maxBufferSize:24*1024*1024,
         abrEwmaDefaultEstimate:Math.min(5_000_000,Math.max(500_000,(connection?.downlink||2)*700_000)),
@@ -142,7 +150,7 @@ export default function AnimeVideo({playback, poster, title, resume, save, next,
     video.addEventListener('resize',resolution);video.addEventListener('loadedmetadata',resolution);
     video.textTracks?.addEventListener?.('addtrack',tracks);
     document.addEventListener('visibilitychange',visibility);window.addEventListener('pagehide',flush);
-    return()=>{disposed=true;flush();hlsRef.current?.destroy();hlsRef.current=undefined;video.pause();video.removeAttribute('src');video.load();if(playlistUrl)URL.revokeObjectURL(playlistUrl);
+    return()=>{disposed=true;flush();hlsRef.current?.destroy();hlsRef.current=undefined;video.pause();video.removeAttribute('src');video.load();for(const url of blobs)URL.revokeObjectURL(url);
       video.textTracks?.removeEventListener?.('addtrack',tracks);video.removeEventListener('resize',resolution);video.removeEventListener('loadedmetadata',resolution);document.removeEventListener('visibilitychange',visibility);window.removeEventListener('pagehide',flush);};
   },[playback.url,playback.mode,playback.playlist,playback.host]);
   useEffect(()=>{

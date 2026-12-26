@@ -331,7 +331,7 @@ async def adult_detail(slug: str, _admin: dict = Depends(adult_admin)):
                 variant['canPlayInline'] = True
                 for field in ('source_url', 'playlist_path'):
                     variant.pop(field, None)
-        for field in ('hls_direct', 'playback_url', 'source_host', 'thumbnail_vtt'):
+        for field in ('hls_direct', 'playback_url', 'source_host', 'thumbnail_vtt', 'audio_playlist_url', 'track_layout'):
             stream.pop(field, None)
     data['series'] = await adult_series(data)
     return private(data)
@@ -353,8 +353,14 @@ async def adult_play(slug: str, selection: AdultSelection, request: Request, _ad
     if not chosen:
         raise HTTPException(404, 'Không tìm thấy chất lượng đã chọn cho phim này.')
     text = await adult_playlist(checked_slug, selection.variant)
-    # The playlist is returned after the authenticated selection; media segments stay on the CDN.
-    return private({'mode': 'hls', 'url': '', 'playlist': text, 'host': _playlist_host(text),
+    audio = None
+    if isinstance(stream, dict) and stream.get('audio_playlist_url'):
+        try:
+            audio = await adult_playlist(checked_slug, 'audio')
+        except HTTPException:
+            audio = None
+    # The playlists are returned after the authenticated selection; media segments stay on the CDN.
+    return private({'mode': 'hls', 'url': '', 'playlist': text, 'audioPlaylist': audio, 'host': _playlist_host(text),
                     'episode': checked_slug, 'variant': selection.variant, 'server': 0, 'externalOnly': False})
 
 @router.get('/adult/image')

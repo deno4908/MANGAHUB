@@ -116,8 +116,8 @@ function pickAdultVariant(variants: AdultVariant[], fallback?: string): AdultVar
   const connection = typeof navigator !== 'undefined' ? (navigator as Navigator & {connection?: {saveData?: boolean}}).connection : undefined;
   const small = typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 720px)').matches;
   let target = 720;
-  if (state.dataMode === 'saver' || connection?.saveData || small) target = 480;
-  else if (state.dataMode === 'quality') target = 1080;
+  if (state.dataMode === 'quality') target = 1080;
+  else if (state.dataMode === 'saver' || connection?.saveData || small) target = 480;
   const resolution = (variant: AdultVariant) => Number(variant.resolution || variant.height || 0);
   return pool.find(variant => resolution(variant) === target)
     || pool.slice().sort((a, b) => Math.abs(resolution(a) - target) - Math.abs(resolution(b) - target))[0]
@@ -219,7 +219,7 @@ export function useAnimeDetail(slug: string) {
       return {anime: adaptAnime(data), servers: data.servers || [], related: (data.related || []).map(adaptAnime), defaultServer: data.defaultServerIndex || 0};
     }});
 }
-export interface Playback {mode: 'hls' | 'embed'; url: string; playlist?: string; host?: string; episode: string; server: number; variant?: string; externalOnly: boolean;}
+export interface Playback {mode: 'hls' | 'embed'; url: string; playlist?: string; audioPlaylist?: string | null; host?: string; episode: string; server: number; variant?: string; externalOnly: boolean;}
 export const resolveAnimePlayback = (slug: string, server: number, episode: string, signal: AbortSignal, variant?: string) =>
   isAdultAnimeId(slug)
     ? animeRequest<Playback>('/adult/play/' + encodeURIComponent(episode), {method: 'POST', body: JSON.stringify({variant: variant || ''}), signal, cache: 'no-store'})

@@ -237,6 +237,31 @@ ADULT_ADMIN = {'Authorization': 'Bearer adult-admin', 'Origin': 'https://anime.m
 ADULT_READER = {'Authorization': 'Bearer adult-reader', 'Origin': 'https://anime.mangahub.art'}
 
 
+def test_adult_play_includes_separate_audio_playlist_and_strips_its_url_from_detail(adult_api, monkeypatch):
+    data = deepcopy(ADULT_WATCH)
+    data['stream']['audio_playlist_url'] = '/api/hls/otonari-2/audio.m3u8'
+    async def fake_read(path, query=''):
+        if path.startswith('watch/'):
+            return deepcopy(data)
+        if path == 'browse':
+            return {'items': [{'slug': 'otonari-2', 'title': 'Otonari no Nie', 'episodeNumber': 2}]}
+        raise HTTPException(503)
+    async def fake_playlist(slug, variant):
+        return '#EXTM3U\nhttps://cdn.example.test/audio-1.m4s\n' if variant == 'audio' else '#EXTM3U\nhttps://cdn.example.test/video-1.m4s\n'
+    monkeypatch.setattr(anime, 'read_adult', AsyncMock(side_effect=fake_read))
+    monkeypatch.setattr(anime, 'adult_playlist', AsyncMock(side_effect=fake_playlist))
+    detail = adult_api.get('/api/anime/adult/detail/otonari-2', headers=ADULT_ADMIN)
+    assert detail.status_code == 200
+    assert 'audio_playlist_url' not in detail.json()['stream']
+    assert '/api/hls/otonari-2/audio.m3u8' not in detail.text
+    play = adult_api.post('/api/anime/adult/play/otonari-2', headers=ADULT_ADMIN, json={'variant': 'avc'})
+    assert play.status_code == 200
+    body = play.json()
+    assert body['audioPlaylist'].startswith('#EXTM3U')
+    assert 'video-1.m4s' in body['playlist'] and 'audio-1.m4s' in body['audioPlaylist']
+    assert anime.adult_playlist.await_args_list[-1].args == ('otonari-2', 'audio')
+
+
 def test_adult_catalog_is_hidden_from_non_admins_and_guests(adult_api):
     for path in ('/api/anime/adult/home', '/api/anime/adult/genres', '/api/anime/adult/browse',
                  '/api/anime/adult/detail/otonari-2', '/api/anime/adult/random'):
