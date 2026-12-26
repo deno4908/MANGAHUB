@@ -147,6 +147,38 @@ def test_upstream_errors_do_not_disclose_internal_details(monkeypatch):
     asyncio.run(check())
 
 
+@pytest.mark.parametrize('reader', [anime.read, anime.read_adult])
+def test_details_skip_playlist_warming_and_share_inflight_metadata(reader, monkeypatch):
+    async def check():
+        calls = []
+        async def handler(request):
+            calls.append(request)
+            await asyncio.sleep(0.01)
+            return httpx.Response(200, json={'slug': 'sample'})
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as source:
+            monkeypatch.setattr(anime, 'detail_client', source)
+            first, second = await asyncio.gather(reader('watch/sample'), reader('watch/sample'))
+            assert first == second and first is not second
+            assert len(calls) == 1 and calls[0].url.params['warm'] == '0'
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize('status,expected', [(451, 404), (404, 404), (503, 503)])
+def test_detail_denials_and_failures_do_not_trigger_nested_retries(status, expected, monkeypatch):
+    async def check():
+        calls = []
+        def handler(request):
+            calls.append(request)
+            return httpx.Response(status, text='internal only')
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as source:
+            monkeypatch.setattr(anime, 'detail_client', source)
+            with pytest.raises(HTTPException) as exc:
+                await anime.read_adult('watch/sample')
+            assert exc.value.status_code == expected
+            assert len(calls) == 1 and 'internal only' not in exc.value.detail
+    asyncio.run(check())
+
+
 def test_home_enrichment_is_one_snapshot_read_and_preserves_fresh_card_data(monkeypatch):
     raw = {'hero': [], 'sections': [{'cards': [{'slug': 'one', 'episodeLabel': 'Tập 12', 'genres': [], 'imdb': 0}]}]}
     monkeypatch.setattr(anime, 'read', AsyncMock(return_value={'movies': [{'slug': 'one', 'rating': 7.1, 'episodeLabel': 'Tập 10', 'genres': [{'name': 'Action', 'slug': 'action'}]}]}))

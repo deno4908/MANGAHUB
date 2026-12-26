@@ -22,7 +22,7 @@ export default function AnimePage() {
 }
 
 function AnimeEntry({id, episode}: {id: string; episode?: string}) {
-  const query = useAnimeDetail(id);
+  const query = useAnimeDetail(id, !episode);
   const adultEnabled = useAdultEnabled();
   // Hidden catalog entries must be indistinguishable from missing films for everyone else, including direct URLs.
   if ((isAdultAnimeId(id) && !adultEnabled) || (query.error && 'status' in query.error && query.error.status === 404)) return <div className="container mx-auto px-4 py-20 text-center" role="status">
@@ -32,5 +32,5 @@ function AnimeEntry({id, episode}: {id: string; episode?: string}) {
   if (query.isPending) return <AnimeLoadState />;
   if (!query.data) return <AnimeLoadState error retry={() => void query.refetch()} />;
   if (episode) return <AnimePlayer detail={query.data} episodeSlug={episode} />;
-  return <AnimeDetail key={id} detail={query.data} />;
+  return <AnimeDetail key={id} detail={query.data} pending={query.isPlaceholderData} />;
 }

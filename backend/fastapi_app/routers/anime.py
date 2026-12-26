@@ -26,6 +26,10 @@ client = httpx.AsyncClient(trust_env=False, follow_redirects=False,
     timeout=httpx.Timeout(18, connect=2), limits=httpx.Limits(max_connections=12, max_keepalive_connections=6))
 adult_client = httpx.AsyncClient(trust_env=False, follow_redirects=False,
     timeout=httpx.Timeout(35, connect=2), limits=httpx.Limits(max_connections=12, max_keepalive_connections=6))
+# Keep image downloads and background catalog refreshes out of the detail queue.
+# The two loopback providers already retry transient failures themselves.
+detail_client = httpx.AsyncClient(trust_env=False, follow_redirects=False,
+    timeout=httpx.Timeout(13, connect=2, pool=2), limits=httpx.Limits(max_connections=8, max_keepalive_connections=4))
 
 def _consume(viewer, family, maximum):
     db = security_client()
@@ -53,8 +57,26 @@ router = APIRouter(dependencies=[Depends(viewer)])
 def private(data):
     return JSONResponse(data, headers={'Cache-Control': 'private, no-store', 'CDN-Cache-Control': 'no-store', 'Vary': 'Authorization, Cookie'})
 
+async def _watch_metadata(base, path):
+    try:
+        response = await detail_client.get(base + path, params={'warm': '0'})
+        if response.status_code in (404, 451):
+            raise HTTPException(404, 'Không tìm thấy nội dung.')
+        if response.status_code != 200:
+            raise HTTPException(503, 'Nguồn phim tạm thời không khả dụng.')
+        if len(response.content) > 4 * 1024 * 1024:
+            raise HTTPException(502, 'Dữ liệu phim không hợp lệ.')
+        data = response.json()
+        if not isinstance(data, dict):
+            raise ValueError
+        return data
+    except (httpx.HTTPError, ValueError):
+        raise HTTPException(503, 'Chưa tải được thông tin phim. Vui lòng thử lại.') from None
+
 @coalesce_reads
 async def read(path: str, query: str = ''):
+    if path.startswith('watch/'):
+        return await _watch_metadata(SOURCE, path)
     response = None
     for attempt in range(2):
         try:
@@ -98,6 +120,8 @@ def adult_admin(request: Request):
 
 @coalesce_reads
 async def read_adult(path: str, query: str = ''):
+    if path.startswith('watch/'):
+        return await _watch_metadata(ADULT_SOURCE, path)
     response = None
     for attempt in range(2):
         try:
@@ -137,12 +161,18 @@ async def adult_series(data):
     if title:
         try:
             indexed = await asyncio.to_thread(anime_catalog.series_rows, episode.get('title') or '')
-            listing = {'items': indexed} if indexed else await read_adult('browse', str(httpx.QueryParams(dict(page=1, q=title))))
+            if indexed:
+                listing = {'items': indexed}
+            else:
+                # A new release might not be indexed yet. An optional search
+                # must not block the current episode for a full source timeout.
+                listing = await asyncio.wait_for(
+                    read_adult('browse', str(httpx.QueryParams(dict(page=1, q=title)))), timeout=0.8)
             target = _normalise_title(episode.get('title') or '')
             for row in listing.get('items') or []:
                 if isinstance(row, dict) and row.get('slug') and _normalise_title(row.get('title')) == target:
                     series.append(_adult_episode_row(row))
-        except HTTPException:
+        except (HTTPException, asyncio.TimeoutError):
             series = []
     if not any(row.get('slug') == episode.get('slug') for row in series):
         series.append(_adult_episode_row(episode))

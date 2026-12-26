@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { animeRequest, ratingApi } from '@/lib/api';
 import { animeIdentity } from '@/lib/animeIdentity';
 import { useUserStore } from '@/store/userStore';
@@ -205,19 +205,41 @@ export function useAdultGenres(enabled = true) {
   return useQuery({queryKey: ['anime', owner, 'adult', 'genres'], enabled: !!owner && enabled && allowed, staleTime: 30 * 60_000, retry: 1,
     queryFn: ({signal}) => animeRequest<{genres: {slug: string; name: string}[]}>('/adult/genres', {signal})});
 }
-export function useAnimeDetail(slug: string) {
+type FilmListing = {items?: Anime[]; hero?: Anime[]; sections?: {items: Anime[]}[]};
+
+export function useAnimeDetail(slug: string, preview = false) {
+  const client = useQueryClient();
   const owner = useUserStore(s => s.user?.id || '');
   const adult = isAdultAnimeId(slug);
   const allowed = useAdultEnabled();
-  return useQuery<AnimeDetailData>({queryKey: ['anime', owner, adult ? 'adult-detail' : 'detail', slug], enabled: !!owner && !!slug && (!adult || allowed), staleTime: 120_000,
-    retry: (count, error) => (error as {status?: number})?.status !== 404 && count < 2,
-    retryDelay: count => Math.min(600 * 2 ** count, 3000),
+  const enabled = !!owner && !!slug && (!adult || allowed);
+  return useQuery<AnimeDetailData>({queryKey: ['anime', owner, adult ? 'adult-detail' : 'detail', slug], enabled, staleTime: 120_000,
+    // Observer-only placeholder. Never put incomplete episode data in the player cache.
+    placeholderData: () => {
+      if (!preview || !enabled) return;
+      const listings = client.getQueriesData<FilmListing>({queryKey: ['anime', owner], predicate: ({queryKey: key}) =>
+        key[2] === 'catalog' || key[2] === 'home' || (adult && key[2] === 'adult' && key[3] === 'home')});
+      const matches = (item: Anime) => item.id === slug && !!item.adult === adult;
+      for (const [, list] of listings.reverse()) {
+        const anime = list?.items?.find(matches) || list?.hero?.find(matches)
+          || list?.sections?.flatMap(section => section.items).find(matches);
+        if (anime) return {anime, servers: [], related: [], defaultServer: 0};
+      }
+      const prefs = useAnimePreferences.getState();
+      const anime = prefs.records[owner]?.[slug] || prefs.history[owner]?.[slug]?.anime;
+      if (anime && matches(anime)) return {anime, servers: [], related: [], defaultServer: 0};
+    },
+    retry: (count, error) => {
+      const status = (error as {status?: number}).status;
+      return count < 1 && (!status || status === 408 || status >= 500);
+    },
+    retryDelay: 450,
     queryFn: async ({signal}) => {
       if (adult) {
-        const data = await animeRequest<AdultDetail>('/adult/detail/' + encodeURIComponent(adultSlugFromId(slug)), {signal});
+        const data = await animeRequest<AdultDetail>('/adult/detail/' + encodeURIComponent(adultSlugFromId(slug)), {signal, priority:'high', timeoutMs:16_000});
         return adaptAdultDetail(data);
       }
-      const data = await animeRequest<SourceDetail>('/detail/' + encodeURIComponent(slug), {signal});
+      const data = await animeRequest<SourceDetail>('/detail/' + encodeURIComponent(slug), {signal, priority:'high', timeoutMs:16_000});
       return {anime: adaptAnime(data), servers: data.servers || [], related: (data.related || []).map(adaptAnime), defaultServer: data.defaultServerIndex || 0};
     }});
 }

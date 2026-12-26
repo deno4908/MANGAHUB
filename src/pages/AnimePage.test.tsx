@@ -222,3 +222,27 @@ it('renders a genuine missing film like the manga detail empty state without ret
   expect(await screen.findByText('Không tìm thấy phim này.', {}, {timeout:4000})).toBeInTheDocument();
   expect(screen.queryByRole('button', {name:'Thử lại'})).toBeNull();
 });
+
+it('renders the selected card immediately but waits for real episodes before offering playback', async () => {
+  page('/anime');
+  const link = await screen.findByRole('link', {name:/Anime mẫu/});
+  let finish!: (value: typeof detail) => void;
+  const waiting = new Promise<typeof detail>(resolve => {finish = resolve;});
+  vi.mocked(animeRequest).mockImplementationOnce(() => waiting);
+  fireEvent.click(link);
+  expect(await screen.findByRole('heading', {name:'Anime mẫu'})).toBeInTheDocument();
+  expect(screen.getByText('Đang tải danh sách tập…')).toBeInTheDocument();
+  expect(screen.queryByRole('link', {name:'Xem ngay'})).toBeNull();
+  expect(client.getQueryData(['anime','viewer','detail',film.slug])).toBeUndefined();
+  finish(detail);
+  expect(await screen.findByRole('link', {name:'Xem ngay'})).toHaveAttribute('href','/watch/sample-anime/tap-1?server=0');
+  expect(vi.mocked(animeRequest).mock.calls.filter(([path]) => path.startsWith('/detail/'))).toHaveLength(1);
+});
+
+it('does not show another account’s cached film during a slow detail request', () => {
+  client.setQueryData(['anime','other','catalog','page=1'], {items:[{id:film.slug, title:'Private film'}]});
+  vi.mocked(animeRequest).mockImplementationOnce(() => new Promise(() => {}));
+  page('/anime/sample-anime');
+  expect(screen.queryByText('Private film')).toBeNull();
+  expect(screen.getByLabelText('Đang tải anime')).toBeInTheDocument();
+});
