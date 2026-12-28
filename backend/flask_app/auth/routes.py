@@ -54,7 +54,9 @@ _REFRESH_COOKIE_MAX_AGE_SECONDS = min(30 * 24 * 60 * 60, max(
 _OAUTH_VERIFIER_COOKIE_MAX_AGE_SECONDS = 10 * 60
 _REFRESH_SINGLEFLIGHT_TTL_SECONDS = 20
 _REFRESH_SINGLEFLIGHT_LOCK_SECONDS = 25
-_REFRESH_SINGLEFLIGHT_WAIT_SECONDS = 25
+# The lock lease protects the producer. A second tab should never wait out
+# that lease (the browser aborts a refresh after 20 seconds).
+_REFRESH_SINGLEFLIGHT_WAIT_SECONDS = 1.5
 _REFRESH_ROTATION_GRACE_SECONDS = max(
     _REFRESH_SINGLEFLIGHT_TTL_SECONDS,
     min(60, int(getattr(config, "REFRESH_ROTATION_GRACE_SECONDS", 30))),
@@ -412,13 +414,17 @@ def _release_redis_refresh_lock(client, lock_key: str, owner: str):
         pass
 
 
+class _RefreshInProgress(Exception):
+    """Another worker is still rotating this session."""
+
+
 def _wait_for_cached_refresh_result(cache_key: str) -> dict | None:
     deadline = time.monotonic() + _REFRESH_SINGLEFLIGHT_WAIT_SECONDS
     while time.monotonic() < deadline:
         cached = _load_cached_refresh_result(cache_key)
-        if cached:
+        if cached and _refresh_payload_is_fresh(cached):
             return cached
-        time.sleep(0.12)
+        time.sleep(min(0.12, max(0, deadline - time.monotonic())))
     return None
 
 
@@ -429,7 +435,9 @@ def _refresh_session_singleflight(refresh_token: str) -> dict:
         return cached
 
     lock = _get_refresh_singleflight_lock(cache_key)
-    with lock:
+    if not lock.acquire(timeout=_REFRESH_SINGLEFLIGHT_WAIT_SECONDS):
+        raise _RefreshInProgress()
+    try:
         cached = _load_cached_refresh_result(cache_key)
         if cached and _refresh_payload_is_fresh(cached):
             return cached
@@ -440,7 +448,7 @@ def _refresh_session_singleflight(refresh_token: str) -> dict:
             cached = _wait_for_cached_refresh_result(cache_key)
             if cached and _refresh_payload_is_fresh(cached):
                 return cached
-            raise RuntimeError("Refresh đang được xử lý, vui lòng thử lại")
+            raise _RefreshInProgress()
 
         try:
             payload = _refresh_supabase_session(effective_refresh_token)
@@ -450,6 +458,8 @@ def _refresh_session_singleflight(refresh_token: str) -> dict:
             return payload
         finally:
             _release_redis_refresh_lock(redis_client, redis_lock_key, redis_lock_owner)
+    finally:
+        lock.release()
 
 
 def _client_ip() -> str:
@@ -1377,10 +1387,17 @@ def refresh_token():
         else:
             return jsonify({"error": "Refresh thất bại"}), 401
 
+    except _RefreshInProgress:
+        return _json({"error": "Đang làm mới phiên đăng nhập.", "requires_retry": True}, 409)
     except Exception as e:
         message = str(e)
         normalized = message.lower()
-        if "already used" in normalized or "reuse" in normalized:
+        if isinstance(e, AuthRetryableError) and str(e.status) in {"0", "500", "502", "503", "504"}:
+            _log_auth_exception("Temporary refresh provider failure", e)
+            return _json({"error": _AUTH_INTERNAL_ERROR_MESSAGE,
+                          "code": "AUTH_PROVIDER_TEMPORARY"}, 503)
+        if (getattr(e, "code", None) == "refresh_token_already_used"
+                or ("refresh" in normalized and ("already used" in normalized or "reuse" in normalized))):
             try:
                 cached_session = _wait_for_cached_refresh_result(_refresh_token_cache_key(refresh_token))
                 if cached_session and _refresh_payload_is_fresh(cached_session):
@@ -1398,12 +1415,12 @@ def refresh_token():
                         return jsonify({"error": "Refresh token không khớp phiên đăng nhập"}), 401
 
                     return _refreshed_response(cached_session, cached_payload, cached_user_id)
-            except Exception:
-                pass
-            return _json({
-                "error": "Refresh đang được xử lý, vui lòng thử lại",
-                "requires_retry": True,
-            }, 503)
+            except Exception as recovery_error:
+                return _auth_internal_error("Session recovery failed", recovery_error)
+            # No peer result after a confirmed reuse. Retrying the spent token
+            # cannot restore it. Don't overwrite a newer cookie from another tab.
+            return _json({"error": "Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.",
+                          "requires_relogin": True}, 401)
         if (
             "invalid refresh" in normalized
             or "refresh token not found" in normalized
@@ -1413,10 +1430,6 @@ def refresh_token():
                 "error": "Refresh token không hợp lệ",
                 "requires_relogin": True,
             }, 401, clear_refresh=True)
-        if isinstance(e, AuthRetryableError) and str(e.status) in {"0", "500", "502", "503", "504"}:
-            _log_auth_exception("Temporary refresh provider failure", e)
-            return _json({"error": _AUTH_INTERNAL_ERROR_MESSAGE,
-                          "code": "AUTH_PROVIDER_TEMPORARY"}, 503)
         return _auth_internal_error("Token refresh failed", e)
 
 

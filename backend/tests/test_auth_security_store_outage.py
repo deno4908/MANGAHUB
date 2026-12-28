@@ -165,3 +165,35 @@ def test_transient_provider_failure_preserves_session_and_returns_specific_statu
     assert 'session' not in response.json and not response.json.get('requires_relogin')
     assert not response.headers.getlist('Set-Cookie')
     refresh.assert_called_once()
+
+
+@pytest.mark.parametrize("scenario", ["reuse", "peer", "local"])
+def test_refresh_wait_is_bounded_and_only_rejected_rotation_requires_login(monkeypatch, scenario):
+    monkeypatch.setattr(flask_app, "ensure_security_redis_available", lambda: None)
+    monkeypatch.setattr(redis_runtime, "security_cutover", lambda: 0)
+    monkeypatch.setattr(routes, "_load_cached_refresh_result", lambda key: None)
+    monkeypatch.setattr(routes, "_acquire_redis_refresh_lock",
+                        lambda key: (object(), "busy", "") if scenario == "peer" else (None, "", ""))
+    lock = threading.Lock()
+    if scenario == "local":
+        lock.acquire()
+    monkeypatch.setattr(routes, "_get_refresh_singleflight_lock", lambda key: lock)
+    provider = Mock(side_effect=RuntimeError("Invalid refresh token: Already Used"))
+    monkeypatch.setattr(routes, "_refresh_supabase_session", provider)
+    app = flask_app.create_app()
+    app.config.update(TESTING=True)
+    monkeypatch.setattr(flask_app.limiter, "enabled", False)
+    assert 0 < routes._REFRESH_SINGLEFLIGHT_WAIT_SECONDS <= 2
+    monkeypatch.setattr(routes, "_REFRESH_SINGLEFLIGHT_WAIT_SECONDS", 0.01)
+    response = app.test_client().post("/auth/refresh", json={"refresh_token": "test-only"}, headers={
+        "Origin": config.FRONTEND_URL, "X-MangaHub-CSRF": "1"})
+    assert "session" not in response.json and not response.headers.getlist("Set-Cookie")
+    if scenario == "reuse":
+        provider.assert_called_once()
+        assert response.status_code == 401 and response.json.get("requires_relogin")
+        assert not response.json.get("requires_retry")
+    else:
+        provider.assert_not_called()
+        assert response.status_code == 409 and response.json.get("requires_retry")
+        assert not response.json.get("requires_relogin")
+    assert lock.locked() == (scenario == "local")
