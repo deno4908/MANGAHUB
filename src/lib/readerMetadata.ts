@@ -252,6 +252,8 @@ export function isInvalidMangaSlug(slug?: string | null): boolean {
   if (!slug) return true;
   const s = slug.trim().toLowerCase();
   if (!s || s.length < 3) return true;
+  // A real UUID can start with c0..c9. It is not a chapter shorthand.
+  if (normalizeMangaDexId(s)) return false;
   // All-numeric slugs are invalid (dates like '20231216', IDs, etc.)
   if (/^\d+$/.test(s)) return true;
   // Hex hashes are invalid (MongoDB ObjectIDs, MD5 etc.)

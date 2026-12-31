@@ -15,7 +15,7 @@ vi.mock('@/hooks/useApi', () => ({ useChapter: () => chapter.result }));
 vi.mock('@/hooks/useReaderProgress', () => ({ useReaderProgress: vi.fn() }));
 vi.mock('@/store/userStore', () => ({ useUserStore: () => ({ user: { role: 'admin' }, isLoggedIn: true }) }));
 vi.mock('@/store/settingsStore', () => ({ useSettingsStore: (select: any) => select({ settings: { reader: { imageLoading: 'lazy' }, privacy: { silentViewTracking: true } } }) }));
-vi.mock('@/lib/api', () => ({ mangaApi: { getDetail: vi.fn(), getChapter: vi.fn(), getMangaDexDetail: vi.fn() } }));
+vi.mock('@/lib/api', () => ({ mangaApi: { getDetail: vi.fn(), getChapter: vi.fn(), getMangaDexDetail: vi.fn(), getMangaDexChapterParent: vi.fn() } }));
 vi.mock('@/components/reader/ReaderImage', () => ({ default: ({ index, onVisible }: any) => <button data-testid={`reader-image-${index}`} onClick={() => onVisible?.(index)}>Page</button> }));
 vi.mock('@/components/manga/CommentSection', () => ({ default: () => null }));
 vi.mock('@/components/reader/ReaderSettings', () => ({ default: () => null }));
@@ -52,6 +52,29 @@ const mangaId = 'b1111111-1111-4111-8111-111111111111';
 const first = 'b2222222-2222-4222-8222-222222222222';
 const second = 'b3333333-3333-4333-8333-333333333333';
 const third = 'b4444444-4444-4444-8444-444444444444';
+it('recovers a c4 MangaDex parent, saves under its UUID and restores navigation after reopening', async () => {
+  const { useReaderProgress } = await import('@/hooks/useReaderProgress');
+  const parent = 'c4ca02fb-8378-433b-8049-fbbea5d25cba';
+  const lookup = vi.mocked(mangaApi.getMangaDexChapterParent).mockReset().mockResolvedValue({
+    mangaId: parent, number: '2', title: 'Series', chapterTitle: '',
+  });
+  vi.mocked(mangaApi.getMangaDexDetail).mockReset().mockResolvedValue({ manga: {
+    chapters: [first, second, third].map((id, i) => ({ id, chapter: String(i + 1), group: i === 1 ? 'B' : 'A' })),
+  } });
+  openReader(second);
+  await screen.findByRole('button', { name: 'Chương sau' });
+  expect(lookup).toHaveBeenCalledTimes(1);
+  expect(useReaderProgress).toHaveBeenLastCalledWith(expect.objectContaining({
+    manga: parent, mangaId: parent, chapter: second, chapterName: 'Chương 2', totalPages: 1,
+  }));
+  cleanup(); client.clear(); sessionStorage.clear();
+  openReader(second);
+  expect(screen.getByRole('button', { name: 'Chương trước' })).toBeInTheDocument();
+  expect(screen.getAllByText(/^Ch\. 2/).length).toBeGreaterThan(0);
+  expect(lookup).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByRole('button', { name: 'Chương sau' }));
+  expect(screen.getByTestId('location')).toHaveTextContent('/chapter/' + third);
+});
 const release: Notification = {
   id:'n', type:'new_chapter', title:'Chương mới: Test series', message:'Chương 3.5 đã được cập nhật!',
   mangaId:'mangadex:' + mangaId, chapterId:third, read:false, createdAt:'2026-12-10T10:00:00Z',

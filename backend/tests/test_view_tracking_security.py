@@ -21,6 +21,24 @@ def _request() -> Request:
 
 
 class ViewTrackingSecurityTests(unittest.IsolatedAsyncioTestCase):
+    async def test_bare_chapter_recovers_only_a_matching_visible_parent(self):
+        parent = "c4ca02fb-8378-433b-8049-fbbea5d25cba"
+        chapter = "b3333333-3333-4333-8333-333333333333"
+        row = {"id": chapter, "attributes": {"chapter": 0}, "relationships": [
+            {"type": "manga", "id": parent, "attributes": {"title": {"vi": "Title"}}}]}
+        with (patch.object(manga.mangadex_service, "get_chapter_metadata", new=AsyncMock(return_value={"data": row})),
+              patch.object(manga, "_get_hidden_slugs", new=AsyncMock(return_value={})) as hidden):
+            result = await manga.mangadex_chapter_parent(chapter, db=Mock())
+            self.assertEqual(result, {"mangaId": parent, "title": "Title", "number": "0", "chapterTitle": ""})
+            hidden.return_value = {parent: "Hidden"}
+            with self.assertRaises(HTTPException) as denied:
+                await manga.mangadex_chapter_parent(chapter, db=Mock())
+            self.assertEqual(denied.exception.status_code, 451)
+            row["id"] = parent
+            with self.assertRaises(HTTPException) as mismatch:
+                await manga.mangadex_chapter_parent(chapter, db=Mock())
+            self.assertEqual(mismatch.exception.status_code, 404)
+
     async def test_admin_silent_mode_stops_sessions_and_views_before_any_counter_write(self):
         db = Mock()
         db.table.return_value.select.return_value.eq.return_value.limit.return_value.execute.return_value.data = [{'silent_view_tracking': True}]

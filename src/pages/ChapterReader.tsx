@@ -306,12 +306,27 @@ const ChapterReader = ({ library }: { library?: LibraryReaderData } = {}) => {
     if (fromPath && !isInvalidMangaSlug(fromPath)) return fromPath;
     return qqChapter?.slug || '';
   })();
-  const fallbackMangaTitle = rawItem.comic_name || rawSeo.titleHead || 'Đang tải...';
+  // A bare MangaDex /chapter/:id URL has no parent in the image manifest.
+  // Resolve it independently, so image loading never waits on metadata.
+  const dexChapter = !isPrivate && normalizeMangaDexId(currentChapterId);
+  const knownDexParent = dexChapter && [chapterState.mangaId, chapterState.mangaSlug,
+    persistedMeta.mangaId, persistedMeta.mangaSlug, fallbackMangaSlug]
+    .map(normalizeMangaDexId).find(value => value && value !== dexChapter);
+  const { data: recoveredParent } = useQuery({
+    queryKey: ['manga', 'chapter-parent', currentChapterId],
+    enabled: !!dexChapter && !knownDexParent,
+    queryFn: ({ signal }) => mangaApi.getMangaDexChapterParent(currentChapterId, signal),
+    staleTime: 30 * 60_000,
+    retry: (count, error: Error & { status?: number }) => count < 1 && (!error.status || error.status >= 500),
+  });
+  const recovered = dexChapter && !knownDexParent ? recoveredParent : undefined;
+  const dexParent = knownDexParent || normalizeMangaDexId(recovered?.mangaId);
+  const fallbackMangaTitle = recovered?.title || rawItem.comic_name || rawSeo.titleHead || 'Đang tải...';
   const fallbackMangaThumb = String(rawItem.thumb_url || rawItem.thumb || rawItem.cover_url || '').trim();
-  const fallbackChapterNumber = qqChapter?.number ?? parseChapterNumber(rawItem.chapter_name);
-  const fallbackChapterTitle = rawItem.chapter_title || '';
-  const rawMangaDetailId = String(qqChapter?.slug || chapterState.mangaId || persistedMeta.mangaId || '').trim();
-  const mangaSlug = cleanSlug(qqChapter?.slug || chapterState.mangaSlug || persistedMeta.mangaSlug || fallbackMangaSlug || rawMangaDetailId);
+  const fallbackChapterNumber = qqChapter?.number ?? parseChapterNumber(recovered?.number ?? rawItem.chapter_name);
+  const fallbackChapterTitle = recovered?.chapterTitle || rawItem.chapter_title || '';
+  const rawMangaDetailId = String(dexChapter ? dexParent || '' : qqChapter?.slug || chapterState.mangaId || persistedMeta.mangaId || '').trim();
+  const mangaSlug = dexChapter ? rawMangaDetailId : cleanSlug(qqChapter?.slug || chapterState.mangaSlug || persistedMeta.mangaSlug || fallbackMangaSlug || rawMangaDetailId);
   const safeMangaSlug = isPrivate || isInvalidMangaSlug(mangaSlug) ? '' : mangaSlug;
   const mangaDetailId = rawMangaDetailId || safeMangaSlug;
   const mangaDetailPath = library?.detailPath ?? (mangaDetailId ? getMangaDetailPath(mangaDetailId) : '/manga');
@@ -402,8 +417,8 @@ const ChapterReader = ({ library }: { library?: LibraryReaderData } = {}) => {
     }
   }, [safeMangaSlug, currentChapterId, fallbackChapterList, reloadList, chapterState.fromNotification]);
 
-  const releaseHint = chapterState.fromNotification || Boolean(qqChapter);
-  const releaseTitle = chapterState.fromNotification ? chapterState.chapterTitle : undefined;
+  const releaseHint = chapterState.fromNotification || Boolean(qqChapter || recovered);
+  const releaseTitle = chapterState.fromNotification ? chapterState.chapterTitle : recovered?.chapterTitle;
   const baseChapters = useMemo(() => {
     const rows = mergeReaderChapters([persistedChapters, stateChapters, fallbackChapterList], currentChapterId);
     // The release feed may precede the detail feed. Include only the current
@@ -514,6 +529,12 @@ const ChapterReader = ({ library }: { library?: LibraryReaderData } = {}) => {
       ? inferReaderChapterFilter(currentChapterFromList)
       : chapterSourceFilter;
     const sourceScoped = filterReaderChaptersBySource(chapters, inferredFilter);
+    // On a bare link a translator may have released just one chapter. Keep
+    // explicit group selections, but don't strand automatic navigation there.
+    if (chapterSourceFilter === CHAPTER_SOURCE_ALL && inferredFilter.startsWith('group:mangadex:')
+        && sourceScoped.length === 1 && chapterIdMatches(sourceScoped[0].id, [currentChapterId])) {
+      return filterReaderChaptersBySource(chapters, 'source:mangadex');
+    }
     const candidateList = sourceScoped.length > 0 ? sourceScoped : filteredChapters;
     const hasCurrentInFilter = candidateList.some((chapter) => (
       chapterIdMatches(chapter.id, [currentChapterId, id, normalizedChapterId])

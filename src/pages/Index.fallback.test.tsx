@@ -7,6 +7,7 @@ import { useSettingsStore } from '@/store/settingsStore';
 import Index from './Index';
 import HeroSlider from '@/components/manga/HeroSlider';
 import { adaptListData } from '@/lib/adapters';
+import { clearHomePreview, readHomePreview, saveHomePreview } from '@/lib/homePreview';
 
 const access = vi.hoisted(() => ({ admin: false }));
 vi.mock('@/store/userStore', () => ({ useUserStore: (select: (state: unknown) => unknown) =>
@@ -59,7 +60,7 @@ beforeEach(() => {
   vi.spyOn(mangaApi, 'getMangaDexLatestChapters').mockResolvedValue({ items: {} });
   vi.spyOn(announcementApi, 'getActive').mockResolvedValue({ announcements: [] });
 });
-afterEach(() => { access.admin = false; cleanup(); client.clear(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+afterEach(() => { access.admin = false; cleanup(); client.clear(); clearHomePreview(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 it('merges dated private updates into the existing latest section only for admins', async () => {
   access.admin = true;
   useSettingsStore.setState({ loaded: true, matureViewer: 'admin' });
@@ -130,6 +131,38 @@ function show() {
   return render(<QueryClientProvider client={client}><MemoryRouter><Index /></MemoryRouter></QueryClientProvider>);
 }
 function section(title: string) { return screen.getByRole('heading', { name: title }).closest('section')!; }
+
+it('shows a recent complete home immediately on reload while both catalogs refresh', async () => {
+  access.admin = true;
+  vi.mocked(mangaApi.getMangaDexHomeBanner).mockResolvedValue(page([mdx]));
+  const view = show();
+  await waitFor(() => expect(readHomePreview('admin', false)).toHaveLength(2));
+  view.unmount();
+  client.clear();
+  let finish!: (value: any) => void;
+  vi.mocked(mangaApi.getHomepage).mockReturnValue(new Promise(resolve => { finish = resolve; }));
+  show();
+  const latest = within(section('Mới cập nhật'));
+  expect(latest.getByText(qq.name)).toBeInTheDocument();
+  expect(latest.getByText(mdx.name)).toBeInTheDocument();
+  expect(mangaApi.getHomepage).toHaveBeenCalledTimes(2);
+  expect(mangaApi.getMangaDexHomeBanner).toHaveBeenCalledTimes(2);
+  await act(async () => finish({ latest: page([row('fresh-111', 'Fresh series')]), ongoing: page([qq]) }));
+  expect(await latest.findByText('Fresh series')).toBeInTheDocument();
+  expect(latest.queryByText(qq.name)).toBeNull();
+});
+
+it('scopes the home preview by viewer, age and filter and excludes private titles and scores', () => {
+  const [item] = adaptListData(page([qq])).items;
+  saveHomePreview('a', true, [{ ...item, myRating: 5 }, { ...item, source: 'fapmanga' },
+    { ...item, source: 'damconuong' }], Date.now());
+  expect(readHomePreview('a', true)).toHaveLength(1);
+  expect(readHomePreview('a', true)[0].myRating).toBeUndefined();
+  expect(readHomePreview('b', true)).toEqual([]);
+  expect(readHomePreview('a', false)).toEqual([]);
+  saveHomePreview('a', true, [item], Date.now() - 91_000);
+  expect(readHomePreview('a', true)).toEqual([]);
+});
 
 it.each(['truyenqq', 'mangadex'] as const)('does not show an early hero or cards while %s is still loading', async source => {
   let finish!: (value: any) => void;

@@ -9,6 +9,7 @@ import { fetchWithTruyenQQRelay } from "./truyenqqRelay";
 import { isSiteAccessRestricted, setSiteAccessRestricted } from './siteAccessState';
 import { sharedSessionHint, setSharedSessionHint } from './sessionHint';
 import { isAnimeSite } from './siteMode';
+import { clearHomePreview } from './homePreview';
 export { isSiteAccessRestricted, setSiteAccessRestricted } from './siteAccessState';
 /**
  * API client — centralized HTTP calls to backend.
@@ -178,6 +179,7 @@ export function clearTokens(
   } = {},
 ) {
   accessToken = null;
+  clearHomePreview();
   providerRetryAt = providerFailures = 0;
   setSharedSessionHint(false);
   refreshBlockedUntil = 0;
@@ -1121,7 +1123,7 @@ export const mangaApi = {
     if (options.lightweight) params.set('lightweight', 'true');
     if (options.includeOngoing === false) params.set('include_ongoing', 'false');
     const query = params.toString();
-    return publicApi<any>(`/api/manga/homepage${query ? `?${query}` : ''}`, { timeoutMs: options.timeoutMs ?? 20_000, signal: options.signal });
+    return publicApi<any>(`/api/manga/homepage${query ? `?${query}` : ''}`, { timeoutMs: options.timeoutMs ?? 20_000, signal: options.signal, priority: 'high' });
   },
   getFeatured: (limit = 12) => publicApi<any>(`/api/manga/featured?limit=${limit}`),
   getMangaDexHomeBanner: (
@@ -1143,6 +1145,7 @@ export const mangaApi = {
     if (options.attachRatings === false) query.set('attach_ratings', 'false');
     if (options.lightweight) query.set('lightweight', 'true');
     return publicApi<any>(`/api/manga/mangadex/home-banner?${query.toString()}`, {
+      priority: 'high',
       timeoutMs: options.timeoutMs ?? 15_000,
       signal: options.signal,
     });
@@ -1316,6 +1319,11 @@ export const mangaApi = {
       timeoutMs: options?.timeoutMs ?? 6_000,
       skipAuth: options?.skipAuth ?? true,
     }),
+  getMangaDexChapterParent: (chapterId: string, signal?: AbortSignal) =>
+    publicApi<{ mangaId: string; title: string; number: string; chapterTitle: string }>(
+      `/api/manga/mangadex/chapter-parent/${encodeURIComponent(chapterId)}`,
+      { signal, timeoutMs: 8_000 },
+    ),
   getMangaDexChapterPages: (
     chapterId: string,
     mode: "data" | "saver" = "data",

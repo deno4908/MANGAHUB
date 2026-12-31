@@ -6646,6 +6646,35 @@ async def mangadex_latest_chapters(
     return {"items": items}
 
 
+@router.get("/mangadex/chapter-parent/{chapter_id}")
+async def mangadex_chapter_parent(chapter_id: str, db=Depends(get_supabase_public)):
+    """Recover a bare chapter link without adding work to normal page loads."""
+    chapter_id = _extract_mangadex_id(chapter_id)
+    if not chapter_id:
+        raise HTTPException(status_code=422, detail="Mã chương không hợp lệ")
+    try:
+        payload = await mangadex_service.get_chapter_metadata(chapter_id)
+    except RuntimeError as error:
+        raise _mangadex_upstream_http_exception(error) from error
+    chapter = (payload or {}).get("data") or {}
+    parent = next((rel for rel in chapter.get("relationships") or []
+                   if isinstance(rel, dict) and rel.get("type") == "manga"), {})
+    manga_id = _extract_mangadex_id(parent.get("id"))
+    if not manga_id or _extract_mangadex_id(chapter.get("id")) != chapter_id:
+        raise HTTPException(status_code=404, detail="Không tìm thấy truyện của chương này")
+    hidden_reason = _hidden_reason_for_slug(await _get_hidden_slugs(db), manga_id)
+    if hidden_reason:
+        raise HTTPException(status_code=451, detail={"hidden": True, "reason": hidden_reason})
+    titles = (parent.get("attributes") or {}).get("title") or {}
+    attrs = chapter.get("attributes") or {}
+    return {
+        "mangaId": manga_id,
+        "title": titles.get("vi") or titles.get("en") or next(iter(titles.values()), ""),
+        "number": str(attrs["chapter"]) if attrs.get("chapter") is not None else "",
+        "chapterTitle": attrs.get("title") or "",
+    }
+
+
 @router.get("/mangadex/chapter-pages/{chapter_id}")
 async def mangadex_chapter_pages(
     chapter_id: str,

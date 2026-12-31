@@ -112,7 +112,7 @@ export function useReaderProgress(options: Options) {
   // Read the final viewport before React detaches the reader and RouteScroll
   // resets the new route. A fling can finish before the last scroll event.
   useLayoutEffect(() => () => {
-    if (values.current.privateHistory) captureCurrent.current();
+    captureCurrent.current();
   }, [key]);
 
   useEffect(() => {
@@ -212,6 +212,8 @@ export function useReaderProgress(options: Options) {
       flush(true);
     };
   }, [viewer, key, options.totalPages, ready, client, history.isError, interacted]);
-  useEffect(() => { captureCurrent.current(); }, [options.currentPage, key]);
+  // The chapter manifest/history may arrive after mount without a page change.
+  // Capture that first position before a quick Back detaches the page nodes.
+  useEffect(() => { if (ready) captureCurrent.current(); }, [options.currentPage, key, ready, options.totalPages]);
   return history;
 }

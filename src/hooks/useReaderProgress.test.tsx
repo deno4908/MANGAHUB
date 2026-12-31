@@ -104,6 +104,21 @@ it('keeps a failed write locally, updates actual caches and retries without scro
   unmount();
 });
 
+it('keeps a short MangaDex visit when pages arrive late and Back detaches the reader', async () => {
+  const parent = 'c4ca02fb-8378-433b-8049-fbbea5d25cba';
+  const chapter = '7c6b5fc1-9f7b-4b78-813e-6011c5d67a12';
+  const book = { ...options(chapter), manga: parent, mangaId: parent, chapterName: 'Chương 51.5' };
+  const { rerender, unmount } = renderHook((totalPages: number) =>
+    useReaderProgress({ ...book, totalPages }), { initialProps: 0, wrapper });
+  rerender(20);
+  book.container.current = null;
+  unmount();
+  await tick(0);
+  expect(historyApi.add).toHaveBeenCalledWith(expect.objectContaining({
+    manga_slug: parent, chapter_id: chapter, page: 0,
+  }), expect.objectContaining({ keepalive: true }));
+});
+
 it('records a QQ first-page visit even when the reader leaves before eight seconds', async () => {
   const { unmount } = renderHook(() => useReaderProgress({ ...options('qq--book-23--7'), totalPages: 1 }), { wrapper });
   await tick(1000);unmount();await tick(0);

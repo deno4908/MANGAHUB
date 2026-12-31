@@ -9,6 +9,7 @@ import { Link } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { loadHomeCardMetadata, cardMetadataRetryInterval } from '@/lib/homeCardMetadata';
 import { useHomepageCombined } from '@/hooks/useApi';
+import { readHomePreview, saveHomePreview } from '@/lib/homePreview';
 import { useSettingsStore } from '@/store/settingsStore';
 import { useLibraryOwner, useLibraryPreview } from '@/hooks/usePrivateLibrary';
 import { useUserStore } from '@/store/userStore';
@@ -1005,6 +1006,7 @@ const Index = () => {
   const {
     data,
     isLoading: isInitialMergedLoading,
+    dataUpdatedAt: homeUpdatedAt,
     isError: isHomepageError,
     isFetching: isHomepageFetching,
     errorUpdateCount: homepageErrorCount,
@@ -1482,26 +1484,36 @@ const Index = () => {
     };
   };
 
+  const previewViewer = canUseUserRatings ? authUser.id : '';
+  const preview = useMemo(() => isInitialMergedLoading && !hasHomepageLoadFailed
+    ? readHomePreview(previewViewer, showMatureContent) : [],
+  [previewViewer, showMatureContent, isInitialMergedLoading, hasHomepageLoadFailed]);
+  useEffect(() => {
+    if (!data?.latestFeed || data.unavailableSources.length || !previewViewer) return;
+    saveHomePreview(previewViewer, showMatureContent,
+      dedupeById([...data.latestFeed].sort(compareHomeUpdates)), homeUpdatedAt);
+  }, [data?.latestFeed, data?.unavailableSources, previewViewer, showMatureContent, homeUpdatedAt]);
+
   const latestHomeDisplay = useMemo(() => {
     // The preview also contains discovery widgets. Only releases belong in this feed.
     const privateReleases = [...(libraryUpdates || []), ...(fmp && fmpUpdates?.latest || [])].filter(m =>
       (!m.libraryGroups?.length || m.libraryGroups.includes('latest')) && chapterRecencyTime(m) > 0);
-    const recent = [...applyBatchRatings(data?.latestFeed || []), ...privateReleases]
+    const recent = [...applyBatchRatings(data?.latestFeed || preview), ...privateReleases]
       .filter(m => showMatureContent || !isMatureManga(m))
       .sort(compareHomeUpdates);
     return dedupeById(recent).slice(0, 10);
-  }, [data?.latestFeed, applyBatchRatings, showMatureContent, libraryUpdates, fmp, fmpUpdates]);
+  }, [data?.latestFeed, preview, applyBatchRatings, showMatureContent, libraryUpdates, fmp, fmpUpdates]);
 
   const bannerSlides = useMemo(() => {
     const eligible = (m: Manga) => showMatureContent || !isEcchiManga(m);
     const recent = latestHomeDisplay.filter(eligible);
-    if (data?.latestFeed && recent.length) return recent.slice(0, 5);
+    if ((data?.latestFeed || preview.length) && recent.length) return recent.slice(0, 5);
 
     // Keep the surviving source usable during an incomplete home refresh.
     const fallback = [...latestMergedRated, ...applyBatchRatings(homeBannerItems), ...featuredRated, ...ongoingMergedRated]
       .filter(eligible).sort(compareHomeUpdates);
     return dedupeById([...recent, ...fallback]).slice(0, 5);
-  }, [latestHomeDisplay, data?.latestFeed, latestMergedRated, homeBannerItems, featuredRated,
+  }, [latestHomeDisplay, data?.latestFeed, preview, latestMergedRated, homeBannerItems, featuredRated,
     ongoingMergedRated, showMatureContent, applyBatchRatings]);
 
   const { data: trendingPayload, isLoading: isTrendingLoading, isError: isTrendingError,
@@ -1729,7 +1741,7 @@ const Index = () => {
   const isHomeSynchronizedLoading = isInitialMergedLoading && !hasHomepageLoadFailed;
   const isTopRatedSectionLoading = isHomeSynchronizedLoading;
 
-  const isHeroBannerLoading = isHomeSynchronizedLoading;
+  const isHeroBannerLoading = isHomeSynchronizedLoading && !preview.length;
 
   return (
     <div className="min-h-screen">
@@ -1754,7 +1766,7 @@ const Index = () => {
 
       <div className="container mx-auto px-4 mt-10 space-y-10 pb-16">
         <Section title="Mới cập nhật" link="/manga?sort=latest">
-          {isHomeSynchronizedLoading ? (
+          {isHomeSynchronizedLoading && !preview.length ? (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-x-4">
               <SkeletonHorizontal />
               <SkeletonHorizontal />
